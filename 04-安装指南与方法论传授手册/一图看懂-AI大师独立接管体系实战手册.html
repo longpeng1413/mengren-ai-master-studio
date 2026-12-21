@@ -3,47 +3,50 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>一图看懂 · 土豆姐 AI 大师独立接管研发体系实战手册</title>
+  <title>一图看懂 · 土豆姐 AI 大师研发体系一站式实战与指令速查手册（v1.1.0）</title>
   <style>
     :root {
-      --bg: #0b1120;
-      --bg-soft: #111a2e;
-      --card: #162137;
-      --card-2: #1c2a44;
-      --border: #2a3b5c;
+      --bg: #090f1d;
+      --bg-soft: #10192d;
+      --card: #141f36;
+      --card-hover: #192845;
+      --border: #253657;
       --text: #f1f5f9;
       --muted: #94a3b8;
+      --sub: #cbd5e1;
       --accent: #38bdf8;
-      --accent-2: #818cf8;
+      --gold: #f59e0b;
+      --gold-light: #fde047;
       --green: #34d399;
-      --amber: #fbbf24;
       --rose: #fb7185;
-      --code-bg: #080e1c;
+      --purple: #c084fc;
+      --code-bg: #070c17;
     }
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
     body {
       margin: 0;
       font-family: "Microsoft YaHei", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: radial-gradient(circle at top right, rgba(56,189,248,0.12), transparent 36%),
-                  radial-gradient(circle at top left, rgba(129,140,248,0.10), transparent 32%),
-                  var(--bg);
+      background:
+        radial-gradient(circle at 88% 0%, rgba(245, 158, 11, 0.12), transparent 34%),
+        radial-gradient(circle at 10% 4%, rgba(56, 189, 248, 0.12), transparent 34%),
+        var(--bg);
       color: var(--text);
-      line-height: 1.72;
+      line-height: 1.68;
       padding: 0 16px 72px;
     }
-    .topnav {
+    .topbar {
       position: sticky;
       top: 0;
-      z-index: 50;
-      backdrop-filter: blur(10px);
-      background: rgba(11, 17, 32, 0.86);
-      border-bottom: 1px solid rgba(42, 59, 92, 0.75);
-      margin: 0 -16px 26px;
+      z-index: 60;
+      backdrop-filter: blur(12px);
+      background: rgba(9, 15, 29, 0.90);
+      border-bottom: 1px solid rgba(37, 54, 87, 0.85);
+      margin: 0 -16px 24px;
       padding: 10px 16px;
     }
-    .topnav-inner {
-      max-width: 1060px;
+    .topbar-inner {
+      max-width: 1120px;
       margin: 0 auto;
       display: flex;
       flex-wrap: wrap;
@@ -52,20 +55,23 @@
       gap: 10px;
     }
     .brand {
-      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
       font-size: 14.5px;
-      color: var(--accent);
-      letter-spacing: 0.2px;
+      color: var(--gold-light);
+      white-space: nowrap;
     }
     .nav-links {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: 6px;
     }
     .nav-links a {
       color: #cbd5e1;
       text-decoration: none;
-      font-size: 13px;
+      font-size: 12.8px;
       padding: 4px 10px;
       border-radius: 999px;
       border: 1px solid transparent;
@@ -73,54 +79,104 @@
     }
     .nav-links a:hover {
       color: #fff;
-      background: rgba(56,189,248,0.14);
-      border-color: rgba(56,189,248,0.35);
+      background: rgba(56, 189, 248, 0.15);
+      border-color: rgba(56, 189, 248, 0.35);
     }
-    .wrap { max-width: 1060px; margin: 0 auto; }
-    header.hero {
-      background: linear-gradient(135deg, rgba(56,189,248,0.16), rgba(52,211,153,0.10), rgba(129,140,248,0.12));
-      border: 1px solid rgba(56,189,248,0.38);
-      border-radius: 20px;
-      padding: 30px 32px;
-      margin-bottom: 28px;
-    }
-    .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-    .badge {
-      display: inline-block;
-      background: rgba(52,211,153,0.16);
-      color: var(--green);
-      border: 1px solid rgba(52,211,153,0.4);
-      padding: 3px 12px;
-      border-radius: 999px;
-      font-size: 12.5px;
-      font-weight: 600;
-    }
-    .badge.blue {
-      background: rgba(56,189,248,0.16);
-      color: var(--accent);
-      border-color: rgba(56,189,248,0.4);
-    }
-    .badge.amber {
-      background: rgba(251,191,36,0.14);
-      color: var(--amber);
-      border-color: rgba(251,191,36,0.38);
-    }
-    h1 { margin: 4px 0 10px; font-size: 30px; line-height: 1.3; }
-    header.hero p { margin: 0; color: #d8e2ef; font-size: 15.5px; max-width: 860px; }
-    section { scroll-margin-top: 70px; margin-top: 34px; }
-    h2 {
-      font-size: 21px;
-      margin: 0 0 14px;
-      padding-left: 12px;
-      border-left: 4px solid var(--accent);
+    .search-wrap {
       display: flex;
       align-items: center;
+      gap: 6px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 10px 4px 14px;
+      min-width: 240px;
+      flex: 0 1 300px;
+    }
+    .search-wrap:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18);
+    }
+    .search-wrap input {
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--text);
+      font-size: 13px;
+      width: 100%;
+    }
+    .search-wrap input::placeholder { color: #64748b; }
+    .clear-btn {
+      display: none;
+      background: #1e293b;
+      color: #cbd5e1;
+      border: none;
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .clear-btn.show { display: inline-block; }
+
+    .wrap { max-width: 1120px; margin: 0 auto; }
+    .search-status {
+      display: none;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      border-radius: 12px;
+      padding: 10px 16px;
+      margin-bottom: 18px;
+      font-size: 14px;
+      color: #e0f2fe;
+      align-items: center;
+      justify-content: space-between;
       gap: 10px;
     }
-    .sub { color: var(--muted); font-size: 14.5px; margin: -6px 0 16px 16px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    .search-status.show { display: flex; }
+
+    .hero {
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.14) 0%, rgba(20, 31, 54, 0.96) 55%, rgba(56, 189, 248, 0.12) 100%);
+      border: 1px solid rgba(245, 158, 11, 0.40);
+      border-radius: 20px;
+      padding: 26px 30px;
+      margin-bottom: 24px;
+      box-shadow: 0 16px 38px rgba(0, 0, 0, 0.32);
+    }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .badge {
+      display: inline-block;
+      padding: 3px 11px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 700;
+      border: 1px solid;
+    }
+    .badge.green { background: rgba(52, 211, 153, 0.16); color: var(--green); border-color: rgba(52, 211, 153, 0.42); }
+    .badge.gold { background: rgba(245, 158, 11, 0.16); color: var(--gold-light); border-color: rgba(245, 158, 11, 0.42); }
+    .badge.blue { background: rgba(56, 189, 248, 0.16); color: var(--accent); border-color: rgba(56, 189, 248, 0.42); }
+    h1 { margin: 4px 0 8px; font-size: 27px; line-height: 1.3; }
+    .hero p { margin: 0; color: #dbeafe; font-size: 15px; }
+    .hero strong { color: var(--gold-light); }
+
+    section { scroll-margin-top: 74px; margin-top: 32px; }
+    h2 {
+      font-size: 20px;
+      margin: 0 0 10px;
+      padding-left: 12px;
+      border-left: 4px solid var(--gold);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .sec-sub { color: var(--muted); font-size: 13.8px; margin: 0 0 14px 16px; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(265px, 1fr)); gap: 14px; }
     .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 12px; }
+    .grid-5 { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 12px; }
+
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -128,131 +184,247 @@
       padding: 18px 20px;
     }
     .card h3 { margin: 0 0 8px; font-size: 16px; color: var(--accent); }
-    .card p, .card li { color: #cbd5e1; font-size: 14.2px; margin: 6px 0; }
-    ul, ol { padding-left: 20px; margin: 8px 0; }
+    .card p, .card li { color: var(--sub); font-size: 14px; margin: 5px 0; }
+    ul, ol { padding-left: 20px; margin: 6px 0; }
+
+    .ok-card { border-color: rgba(52, 211, 153, 0.45); }
+    .ok-card h3 { color: var(--green); }
+    .warn-card { border-color: rgba(251, 113, 133, 0.48); }
+    .warn-card h3 { color: var(--rose); }
+    .gold-card { border-color: rgba(245, 158, 11, 0.45); }
+    .gold-card h3 { color: var(--gold-light); }
+
+    .qa-banner {
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.34);
+      border-radius: 16px;
+      padding: 18px 20px;
+    }
+    .qa-item {
+      background: rgba(9, 15, 29, 0.72);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 15px;
+    }
+    .qa-q { font-weight: 800; color: var(--gold-light); font-size: 14.5px; margin-bottom: 5px; }
+    .qa-a { font-size: 13.5px; color: #dbeafe; }
+
     .flow {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
       align-items: center;
-      background: var(--bg-soft);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 16px 18px;
-      margin: 12px 0;
+      gap: 7px;
+      background: var(--code-bg);
+      border: 1px solid #1e2d4a;
+      border-radius: 12px;
+      padding: 13px 16px;
+      margin-top: 14px;
     }
     .step-pill {
-      background: rgba(56,189,248,0.14);
-      border: 1px solid rgba(56,189,248,0.32);
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.32);
       color: #e0f2fe;
-      padding: 6px 12px;
-      border-radius: 9px;
-      font-size: 13.5px;
-      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
     }
-    .arrow { color: var(--muted); font-weight: bold; }
-    .role-tag {
-      display: inline-block;
-      font-size: 12px;
-      padding: 2px 8px;
+    .arrow { color: var(--gold); font-weight: 900; }
+
+    .table-wrap {
+      overflow-x: auto;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--card);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td {
+      text-align: left;
+      padding: 11px 14px;
+      border-bottom: 1px solid rgba(37, 54, 87, 0.85);
+      vertical-align: middle;
+    }
+    th { background: #101a30; color: var(--accent); font-weight: 700; white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(56, 189, 248, 0.04); }
+
+    code {
+      font-family: Consolas, "Cascadia Mono", Menlo, monospace;
+      font-size: 13px;
+      background: #0a1224;
+      border: 1px solid #243452;
+      padding: 2px 7px;
       border-radius: 6px;
-      background: rgba(129,140,248,0.16);
-      color: #c7d2fe;
-      border: 1px solid rgba(129,140,248,0.35);
+      color: #bae6fd;
+    }
+    .cmd-chip {
+      font-family: Consolas, "Cascadia Mono", Menlo, monospace;
+      font-size: 13.5px;
+      font-weight: 700;
+      background: #0a1326;
+      border: 1px solid rgba(56, 189, 248, 0.42);
+      color: #7dd3fc;
+      padding: 3px 10px;
+      border-radius: 7px;
+      display: inline-block;
+      white-space: nowrap;
+    }
+    .mini-copy {
+      background: #1b2a47;
+      color: var(--gold-light);
+      border: 1px solid rgba(245, 158, 11, 0.42);
+      border-radius: 7px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: 0.15s ease;
+    }
+    .mini-copy:hover { background: rgba(245, 158, 11, 0.22); }
+    .mini-copy.copied { background: var(--green); color: #052e16; border-color: var(--green); }
+
+    .filter-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .filter-btn {
+      background: var(--card);
+      color: var(--sub);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+    .filter-btn:hover { border-color: var(--accent); color: #fff; }
+    .filter-btn.active {
+      background: rgba(245, 158, 11, 0.2);
+      color: var(--gold-light);
+      border-color: var(--gold);
+    }
+
+    .prompt-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 14px;
+    }
+    @media (max-width: 560px) { .prompt-grid { grid-template-columns: 1fr; } }
+    .p-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .p-card:hover { border-color: #3b5587; background: var(--card-hover); }
+    .p-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
       margin-bottom: 6px;
     }
+    .p-title { font-size: 16px; font-weight: 800; color: #fff; }
+    .tag { font-size: 11.8px; font-weight: 700; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+    .tag-green { background: rgba(52, 211, 153, 0.16); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.4); }
+    .tag-red { background: rgba(251, 113, 133, 0.16); color: #fb7185; border: 1px solid rgba(251, 113, 133, 0.42); }
+    .tag-purple { background: rgba(192, 132, 252, 0.16); color: #d8b4fe; border: 1px solid rgba(192, 132, 252, 0.42); }
+    .tag-blue { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.42); }
+    .tag-gold { background: rgba(245, 158, 11, 0.16); color: #fde047; border: 1px solid rgba(245, 158, 11, 0.42); }
+
+    .p-when { font-size: 13.2px; color: var(--muted); margin-bottom: 10px; }
+    .p-box {
+      background: var(--code-bg);
+      border: 1px solid #1e2d4a;
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 13.8px;
+      color: #e2e8f0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin-bottom: 12px;
+    }
+    .copy-btn {
+      align-self: flex-end;
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+      color: #0b1120;
+      border: none;
+      font-weight: 800;
+      font-size: 13.2px;
+      padding: 7px 16px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: transform 0.1s, opacity 0.15s;
+    }
+    .copy-btn:hover { opacity: 0.92; }
+    .copy-btn:active { transform: scale(0.97); }
+    .copy-btn.copied { background: var(--green); color: #052e16; }
+
     .skill-card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 14px 16px;
+      padding: 13px 15px;
     }
-    .skill-card code {
-      display: inline-block;
-      color: var(--green);
-      background: rgba(52,211,153,0.1);
-      padding: 2px 7px;
-      border-radius: 6px;
-      font-size: 12.5px;
-      margin-bottom: 6px;
-    }
-    .skill-card .stitle { font-weight: 700; font-size: 14.5px; color: #f8fafc; margin-bottom: 4px; }
-    .skill-card p { margin: 0; font-size: 13.3px; color: #b8c7dc; }
-    .prompt-card {
+    .skill-card code { display: inline-block; color: var(--green); border-color: rgba(52, 211, 153, 0.35); margin-bottom: 5px; }
+    .skill-card .stitle { font-weight: 700; font-size: 14.2px; color: #f8fafc; margin-bottom: 3px; }
+    .skill-card p { margin: 0; font-size: 13px; color: #b8c7dc; }
+
+    details.fold {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 16px 18px;
-      margin-bottom: 12px;
+      padding: 14px 18px;
+      margin-top: 12px;
     }
-    .prompt-card h3 { margin: 0 0 6px; font-size: 15.5px; color: #f8fafc; }
-    .prompt-card .hint { margin: 0 0 8px; font-size: 13.5px; color: var(--muted); }
-    .prompt-box {
-      position: relative;
-      background: var(--code-bg);
-      border: 1px solid #263552;
-      border-radius: 10px;
-      padding: 13px 86px 13px 15px;
-      font-size: 14px;
-      color: #e2e8f0;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .copy-btn {
-      position: absolute;
-      top: 9px;
-      right: 9px;
-      background: #1e293b;
-      color: var(--accent);
-      border: 1px solid rgba(56,189,248,0.45);
-      border-radius: 8px;
-      padding: 5px 12px;
-      font-size: 12.5px;
+    details.fold summary {
       cursor: pointer;
+      font-weight: 800;
+      font-size: 15.5px;
+      color: var(--accent);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
     }
-    .copy-btn:hover { background: #334155; }
-    .ok-card { border-color: rgba(52,211,153,0.48); }
-    .ok-card h3 { color: var(--green); }
-    .warn-card { border-color: rgba(251,113,133,0.48); }
-    .warn-card h3 { color: var(--rose); }
-    .amber-card { border-color: rgba(251,191,36,0.45); }
-    .amber-card h3 { color: var(--amber); }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      background: var(--card);
-      border-radius: 12px;
-      overflow: hidden;
-      border: 1px solid var(--border);
-      font-size: 14px;
-    }
-    th, td {
-      text-align: left;
-      padding: 11px 14px;
-      border-bottom: 1px solid var(--border);
-      vertical-align: top;
-    }
-    th { background: var(--card-2); color: var(--accent); }
-    tr:last-child td { border-bottom: none; }
-    code {
-      font-family: Consolas, "Cascadia Mono", Menlo, monospace;
-      font-size: 13px;
-      background: rgba(15, 23, 42, 0.85);
-      padding: 1px 6px;
-      border-radius: 5px;
-      color: #bae6fd;
-    }
+    details.fold summary::-webkit-details-marker { display: none; }
+    details.fold summary::after { content: "点击展开 ▾"; font-size: 12.5px; color: var(--muted); font-weight: 600; }
+    details.fold[open] summary::after { content: "点击收起 ▴"; }
+    details.fold .fold-body { margin-top: 14px; }
+
     .callout {
-      background: rgba(251,191,36,0.10);
-      border: 1px solid rgba(251,191,36,0.36);
+      background: rgba(245, 158, 11, 0.10);
+      border: 1px solid rgba(245, 158, 11, 0.36);
       color: #fef3c7;
       border-radius: 12px;
       padding: 14px 18px;
       margin-top: 14px;
-      font-size: 14px;
+      font-size: 13.8px;
     }
+    .cmd-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--code-bg);
+      border: 1px solid #1e2d4a;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-top: 8px;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 12.8px;
+      color: #e2e8f0;
+      word-break: break-all;
+    }
+    .hidden-by-search { display: none !important; }
+    .search-hit { outline: 2px solid rgba(245, 158, 11, 0.7); outline-offset: 2px; }
+
     footer {
-      margin-top: 42px;
+      margin-top: 40px;
       padding-top: 18px;
       border-top: 1px solid var(--border);
       text-align: center;
@@ -262,295 +434,539 @@
   </style>
 </head>
 <body>
-  <nav class="topnav">
-    <div class="topnav-inner">
-      <div class="brand">土豆姐 AI 大师研发体系 · v1.1.0 (3ef5e4629792)</div>
+  <nav class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">👑 AI 大师速查手册 · v1.1.0 (3ef5e4629792)</div>
       <div class="nav-links">
-        <a href="#flow">核心闭环</a>
-        <a href="#team">五岗与12技能</a>
-        <a href="#anti-fake">防假通过原理</a>
-        <a href="#install">3分钟部署</a>
-        <a href="#prompts">8大派活模板</a>
-        <a href="#teach">传授他人大纲</a>
-        <a href="#boundaries">红线与边界</a>
+        <a href="#quick-qa">3秒上手</a>
+        <a href="#slash">9大斜杠命令</a>
+        <a href="#prompts">11大派活口令</a>
+        <a href="#verify">30秒验货&amp;红线</a>
+        <a href="#architecture">4层自动工厂</a>
+        <a href="#deploy">3分钟部署&amp;传授</a>
+      </div>
+      <div class="search-wrap">
+        <input id="searchInput" type="text" placeholder="搜指令/场景：如 /compact、过夜、DeepSeek、回滚..." oninput="applySearch()" />
+        <button id="clearSearchBtn" class="clear-btn" onclick="clearSearch()">清空</button>
       </div>
     </div>
   </nav>
 
   <div class="wrap">
+    <div id="searchStatus" class="search-status">
+      <span id="searchStatusText"></span>
+      <button class="mini-copy" onclick="clearSearch()">显示全部内容</button>
+    </div>
+
     <header class="hero">
       <div class="pill-row">
-        <span class="badge">独立复审通过版 · v1.1.0 (3ef5e4629792)</span>
-        <span class="badge blue">脱敏跨机便携包 · Windows / macOS / Linux</span>
-        <span class="badge amber">可自用 · 可直接传授他人</span>
+        <span class="badge green">独立复审通过版 · v1.1.0（基线 3ef5e4629792 · 33/33 回归全绿）</span>
+        <span class="badge blue">脱敏跨机开源版 · Windows / macOS / Linux</span>
+        <span class="badge gold">可自用 · 可直接传授他人</span>
       </div>
-      <h1>一图看懂：AI 大师独立接管研发体系实战手册</h1>
-      <p>灵感源自 Lauren Tan（土豆姐 / Poteto）的 <code>pstack</code> 工程体系，经深度汉化与确定性代码门禁引擎硬化。装好以后，你不需要懂代码、不用背英文指令、不用当 AI 之间的传话员——<strong>你只管像老板一样用大白话提需求，最后 30 秒验货拍板。</strong></p>
+      <h1>一图看懂：AI 大师研发体系一站式实战与指令速查手册</h1>
+      <p>灵感源自 Lauren Tan（土豆姐 / Poteto）的 <code>pstack</code> 工程体系，经深度汉化与<strong>确定性代码门禁引擎</strong>硬化。它不只是“几份规则文字”，而是 <strong>Hooks 自动门禁 + 确定性代码裁判 + 五岗大师编制 + 项目独立档案</strong> 组成的 4 层自动工厂——<strong>您只管像老板一样用大白话提需求，最后 30 秒看真机结果验货拍板。</strong></p>
     </header>
 
-    <section id="flow">
-      <h2>一、老板说一句人话，后台会自动走完什么？</h2>
-      <p class="sub">把原本靠人盯着催的 8 个工程环节，变成全自动确定性流水线：</p>
-      <div class="flow">
-        <span class="step-pill">1. 大白话转逐条合同</span><span class="arrow">→</span>
-        <span class="step-pill">2. 自动读项目与旧坑</span><span class="arrow">→</span>
-        <span class="step-pill">3. 一次定齐测试矩阵</span><span class="arrow">→</span>
-        <span class="step-pill">4. 先抓坏证据(首败)</span><span class="arrow">→</span>
-        <span class="step-pill">5. 根因修改+内部评审</span><span class="arrow">→</span>
-        <span class="step-pill">6. 除草冻结+真入口实测</span><span class="arrow">→</span>
-        <span class="step-pill">7. 放回旧错必败入库</span><span class="arrow">→</span>
-        <span class="step-pill">8. 三行清爽老板简报</span>
-      </div>
+    <!-- 1. 三秒上手 -->
+    <section id="quick-qa">
+      <h2>一、老板上手 3 个最关心的问题 &amp; 8 步自动闭环</h2>
+      <div class="qa-banner">
+        <div class="grid-3">
+          <div class="qa-item searchable" data-kw="窗口 开几个 撞车 总管">
+            <div class="qa-q">① 平时开 1 个窗口还是开 5 个窗口？</div>
+            <div class="qa-a"><strong>只开 1 个窗口！</strong>同一个项目永远只在 <strong>1 个窗口</strong>里跟“总管”说话（防同项目多窗改代码撞车）。另外 4 位大师由总管在后台自动召唤接力，绝不用您开 5 个窗口传话。</div>
+          </div>
+          <div class="qa-item searchable" data-kw="激活 特殊窗口 全局 自动生效 工作区">
+            <div class="qa-q">② 需要专门激活或背英文技能名吗？</div>
+            <div class="qa-a"><strong>完全不用！</strong>装好后全局自动生效。打开对应项目文件夹新建任意窗口，直接说大白话，钩子会自动注入项目画像、历史旧坑与断点状态。</div>
+          </div>
+          <div class="qa-item searchable" data-kw="进度 流程图 卡片 怎么看">
+            <div class="qa-q">③ 进度条、后台大师和流程图在哪看？</div>
+            <div class="qa-a">就在当前窗口里自动显示：顶部实时出现<strong>步骤打勾清单</strong>；派后台大师时会出现可点开的<strong>折叠卡片</strong>；复杂流程自动画图（也可随口说“画个流程图给我看”）。</div>
+          </div>
+        </div>
 
-      <div class="grid-2" style="margin-top:14px;">
-        <div class="card ok-card">
-          <h3>🟢 日常稳健档（默认自动启用）</h3>
-          <p>适合常规功能开发、UI 调整、普通排障。单路精锐研发 + 门禁全检 + 真实入口验收，<strong>速度快、质量稳、省额度</strong>。</p>
+        <div class="flow">
+          <span class="step-pill">1. 1个窗口说大白话</span><span class="arrow">→</span>
+          <span class="step-pill">2. 自动读项目与旧坑</span><span class="arrow">→</span>
+          <span class="step-pill">3. 定合同与测试矩阵</span><span class="arrow">→</span>
+          <span class="step-pill">4. 先抓首败红灯</span><span class="arrow">→</span>
+          <span class="step-pill">5. 根因修改+内部评审</span><span class="arrow">→</span>
+          <span class="step-pill">6. 除草冻结+真机实测</span><span class="arrow">→</span>
+          <span class="step-pill">7. 放回旧错必败入库</span><span class="arrow">→</span>
+          <span class="step-pill">8. 三行清爽老板简报</span>
         </div>
-        <div class="card amber-card">
-          <h3>🔴 极致重装档（遇高危或口令「上重火力」自动升档）</h3>
-          <p>适合资金/核心数据安全、多端底层重构、顽固卡顿，或过夜无人值守。自动启用<strong>多方案比武嫁接 + 混乱猴子压测 + TSV 决策账本</strong>。</p>
-        </div>
-      </div>
-    </section>
 
-    <section id="team">
-      <h2>二、五岗大师编制 &amp; 12 个内置核心技能全景</h2>
-      <p class="sub">装完插件后全自动挂载，不需要老板手动点名，AI 总管会按任务性质自动调度：</p>
-      <div class="grid-3">
-        <div class="card">
-          <span class="role-tag">主会话默认担当</span>
-          <h3>1. 研发总管（pstack-mode）</h3>
-          <p>听懂老板需求、拆解验收合同、切换日常/重装挡位、调用确定性引擎把关并输出三行大白话简报。</p>
-        </div>
-        <div class="card">
-          <span class="role-tag">专岗子智能体</span>
-          <h3>2. 首席架构师（pstack-architect）</h3>
-          <p>跨模块改动前先定强类型数据结构与状态机，从设计上让“非法状态写不出来”。</p>
-        </div>
-        <div class="card">
-          <span class="role-tag">专岗子智能体</span>
-          <h3>3. 主力研发大师（pstack-builder）</h3>
-          <p>先减后加、修根因不贴创可贴、零杂草注释，用小步可验证单元稳妥写代码。</p>
-        </div>
-        <div class="card">
-          <span class="role-tag">专岗子智能体</span>
-          <h3>4. 真机混乱猴子（pstack-qa-monkey）</h3>
-          <p>代表最挑剔的真实用户，按功能地图实机狂点、边界挤压、查日志截屏取证，只认真实证据。</p>
-        </div>
-        <div class="card">
-          <span class="role-tag">专岗子智能体</span>
-          <h3>5. 代码除草园丁（pstack-comment-sicko）</h3>
-          <p>交付前清剿废话注释、历史日记和死代码，抓出试图掩盖坏设计的借口并推动根治。</p>
-        </div>
-        <div class="card">
-          <span class="role-tag">代码级硬门禁</span>
-          <h3>6. 确定性治理引擎（studio-engine.mjs）</h3>
-          <p>不靠 AI 口头自觉，用代码铁面检查合同条款、首败红灯、冻结指纹、反事实复发与打包哈希。</p>
-        </div>
-      </div>
-
-      <h3 style="margin:22px 0 12px; color:#e2e8f0; font-size:16.5px;">内置 12 个专业技能速查</h3>
-      <div class="grid-4">
-        <div class="skill-card"><code>pstack-mode</code><div class="stitle">研发总管主控</div><p>六大作战剧本路由，全程统筹闭环交付。</p></div>
-        <div class="skill-card"><code>pstack-architect</code><div class="stitle">架构与波及半径</div><p>跨模块设计前先查上下游影响与状态机漏洞。</p></div>
-        <div class="skill-card"><code>pstack-clarify</code><div class="stitle">老板意图锐化</div><p>把模糊灵感翻译成专业方案与清晰验收项。</p></div>
-        <div class="skill-card"><code>pstack-arena</code><div class="stitle">多方案比武（重装）</div><p>并发多路独立方案同题竞技，择优嫁接。</p></div>
-        <div class="skill-card"><code>pstack-swarm</code><div class="stitle">混乱猴子军团（重装）</div><p>多视口、多极端破坏场景并行压测巡检。</p></div>
-        <div class="skill-card"><code>pstack-audit-log</code><div class="stitle">TSV 决策账本</div><p>长耗时或过夜跑通时留存可一键审阅决策轨迹。</p></div>
-        <div class="skill-card"><code>pstack-correct</code><div class="stitle">五级防复发硬化</div><p>把反复犯的错从文档升级为 Lint/类型/架构护栏。</p></div>
-        <div class="skill-card"><code>pstack-no-prose</code><div class="stitle">文档瘦身与除草</div><p>防止规则文件无限膨胀被截断，清扫杂草注释。</p></div>
-        <div class="skill-card"><code>pstack-perf-bench</code><div class="stitle">科学性能基准</div><p>查卡顿/提速前先抓基线与真正瓶颈，拒拍脑袋。</p></div>
-        <div class="skill-card"><code>pstack-verify-builder</code><div class="stitle">项目验证技能生成器</div><p>为每个软件项目建立专属 <code>verify-*</code> 与功能地图。</p></div>
-        <div class="skill-card"><code>pstack-boss-brief</code><div class="stitle">老板 1 分钟简报</div><p>随时把复杂改动翻译成清爽大白话进度汇报。</p></div>
-        <div class="skill-card"><code>pstack-handoff</code><div class="stitle">跨模型应急交接包</div><p>额度紧张或换新窗口/换工具时一键打包上下文。</p></div>
-      </div>
-    </section>
-
-    <section id="anti-fake">
-      <h2>三、为什么它能杜绝 AI“骗你说修好了”？</h2>
-      <p class="sub">把最容易糊弄人的 5 个漏洞全部改成了代码硬锁：</p>
-      <div class="grid-3">
-        <div class="card">
-          <h3>1. 严禁库函数通过顶替坏入口</h3>
-          <p>单元测试过了不算完，必须直接运行用户真正触达的命令/界面入口并读回可见输出；打包产物须空目录解压逐文件校验 SHA-256。</p>
-        </div>
-        <div class="card">
-          <h3>2. 冻结防漂移 + 零 SKIP/TODO</h3>
-          <p>测试通过后只要源码又改了哪怕 1 个字节，旧通过记录立即作废；测试中只要混入跳过或待办用例，引擎直接亮红灯拦截。</p>
-        </div>
-        <div class="card">
-          <h3>3. 放回旧错必须重现红灯</h3>
-          <p>每沉淀一条历史错误经验，引擎都在沙箱里故意把旧错误代码放回去重跑一次——只有测试真的报警拦截，才证明防复发有效！</p>
-        </div>
-        <div class="card">
-          <h3>4. 追加需求自动作废旧合格</h3>
-          <p>做到一半你想起新限制，只要补一句，系统立刻修订合同并作废旧验证单，绝不拿旧绿灯蒙混过关。</p>
-        </div>
-        <div class="card">
-          <h3>5. 两败拆前提（防死循环）</h3>
-          <p>同一故障连改 2 次还不通过，强制停手质疑隐含前提并做实验验证，严禁无脑叠第 3 层创可贴补丁。</p>
-        </div>
-        <div class="card">
-          <h3>6. 跨窗/跨模型自动接力</h3>
-          <p>开新窗时 <code>SessionStart</code> 钩子自动读项目画像、历史经验与 <code>.audit/checkpoints/latest.json</code> 断点，且绝不自动继承高危资金/发布权限。</p>
+        <div class="grid-2" style="margin-top:12px;">
+          <div class="card ok-card searchable" data-kw="日常 稳健档 默认 省额度">
+            <h3>🟢 日常稳健档（默认自动启用）</h3>
+            <p>适合平时 80% 的新功能、改界面、普通排障。单路精锐研发 + 门禁全检 + 真实入口验收，<strong>快、准、稳、省额度</strong>。</p>
+          </div>
+          <div class="card gold-card searchable" data-kw="极致 重装档 上重火力 比武 压测 过夜">
+            <h3>🔴 极致重装档（遇高危或说「上重火力」自动升档）</h3>
+            <p>适合资金/核心数据安全、多端底层重构、顽固卡顿或过夜挂机。自动触发<strong>多方案比武嫁接（Arena）+ 混乱猴子并发压测（Swarm）+ TSV 决策账本</strong>。</p>
+          </div>
         </div>
       </div>
     </section>
 
-    <section id="install">
-      <h2>四、新电脑 3 分钟部署步骤</h2>
-      <div class="grid-2">
-        <div class="card">
-          <h3>Windows 电脑（双击一键装）</h3>
-          <ol>
-            <li>确认已安装 <strong>Node.js 20+</strong> 与 <strong>Antigravity</strong>。</li>
-            <li>解压本压缩包到普通目录，双击根目录 <strong><code>一键安装.bat</code></strong>。</li>
-            <li>询问是否一并安装推荐中文体验规则时按回车（绝不覆写已有 <code>GEMINI.md</code>）。</li>
-            <li>等自检跑通 33/33 官方全量回归后，<strong>彻底关闭并重启 Antigravity</strong> 即可开始派活！</li>
-          </ol>
-        </div>
-        <div class="card">
-          <h3>macOS / Linux &amp; 批量接旧项目</h3>
-          <ol>
-            <li>终端进入解压目录执行：<code>node scripts/install.mjs --with-recommended-rules --yes</code></li>
-            <li>给已有旧项目批量补齐基础设施（零改业务代码）：<code>node scripts/bootstrap-batch.mjs "&lt;开发目录&gt;"</code></li>
-            <li>随时检查环境健康度：<code>node scripts/verify-install.mjs</code></li>
-            <li>随时无损还原旧环境：<code>node scripts/uninstall.mjs --restore-backup</code></li>
-          </ol>
-        </div>
+    <!-- 2. 九大斜杠命令速查表 -->
+    <section id="slash">
+      <h2>二、9 个常用斜杠命令「大白话速查表」</h2>
+      <p class="sec-sub">平时不用死记硬背，需要触发平台专属底层能力时扫一眼、点右侧按钮直接复制发在消息最开头就行（普通需求直接说人话即可）：</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:15%;">斜杠命令</th>
+              <th style="width:20%;">大白话含义</th>
+              <th>什么时候最顺手</th>
+              <th style="width:12%;">快捷复制</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="searchable" data-kw="/grill-me 深度访谈 抠细节 规则化 流程化 想法 模糊">
+              <td><span class="cmd-chip">/grill-me</span></td>
+              <td><strong>深度访谈抠细节</strong></td>
+              <td>适合把脑子里模糊的产品想法或主观经验规则化、流程化，一轮轮追问榨出严密方案</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/grill-me ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/plan 先出计划 再动手 复杂大改动 方案 风险 同意">
+              <td><span class="cmd-chip">/plan</span></td>
+              <td><strong>先出计划再动手</strong></td>
+              <td>复杂大改动，先把方案、波及范围和风险全摊开、你点头同意后再动代码</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/plan ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/boost 火力全开 严密施工 硬核 架构升级 棘手 bug 根治 重火力">
+              <td><span class="cmd-chip">/boost</span></td>
+              <td><strong>火力全开严密施工</strong></td>
+              <td>硬核架构升级、棘手 Bug 根治，让 AI 深度思考 + 多角度严查，质量拉满</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/boost ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/goal 死磕到底 不半途停 过夜 挂机 睡前 大目标 无人值守">
+              <td><span class="cmd-chip">/goal</span></td>
+              <td><strong>死磕到底不半途停</strong></td>
+              <td>耗时很久（甚至过夜跑）的大目标，不彻底达标绝不收工</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/goal ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/teamwork 多智能体 组队 并行 大工程 分头干">
+              <td><span class="cmd-chip">/teamwork</span></td>
+              <td><strong>多智能体组队并行</strong></td>
+              <td>大工程能拆成好几个独立大块同时分头干的时候</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/teamwork ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/compact 一键瘦身 提速 变慢 费额度 上下文 压缩 精华">
+              <td><span class="cmd-chip">/compact</span></td>
+              <td><strong>一键瘦身提速</strong></td>
+              <td>一个窗口聊太久变慢或费额度时，把前面聊天压成精华总结继续聊</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/compact', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/schedule 定时 周期 自动跑 盯进度 每天">
+              <td><span class="cmd-chip">/schedule</span></td>
+              <td><strong>定时/周期自动跑</strong></td>
+              <td>需要隔几分钟盯一次进度，或每天固定时间自动跑的任务</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/schedule ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/browser 操控 网页 浏览器 点击 填表 动态页面">
+              <td><span class="cmd-chip">/browser</span></td>
+              <td><strong>操控网页浏览器</strong></td>
+              <td>需要真实打开网页去点按钮、查动态页面或填表</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/browser ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/learn 永久记住 新规矩 纠正 毛病 习惯 所有窗口">
+              <td><span class="cmd-chip">/learn</span></td>
+              <td><strong>永久记住新规矩</strong></td>
+              <td>刚纠正了 AI 的毛病或定下新习惯，想让以后所有窗口都永远记住</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/learn ', this)">复制命令</button></td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
+    <!-- 3. 11 大高频派活口令库 -->
     <section id="prompts">
-      <h2>五、老板极简派活 8 大高频模板（点右上角一键复制）</h2>
-      <p class="sub">日常完全不用背术语，按场景直接复制改几个字发出去就行：</p>
+      <h2>三、高频场景「11 大一键复制派活口令库」（改括号里的字就能发）</h2>
+      <p class="sec-sub">按场景点标签快速筛选，点右下角橙色按钮直接复制去聊天框粘贴发送：</p>
 
-      <div class="prompt-card">
-        <h3>1. 直接派新功能（常规稳健档）</h3>
-        <p class="hint">直接说清“要什么效果 + 边界”，不要教 AI 怎么写代码。</p>
-        <div class="prompt-box" id="p1">帮我加一个新功能：普通订单满 100 元免运费，不满 100 元收 10 元运费；VIP 会员一律免运费。请一次性把边界情况、异常输入和原有功能回归全部测透再交给我。<button class="copy-btn" onclick="copyText('p1', this)">复制</button></div>
+      <div class="filter-row">
+        <button class="filter-btn active" onclick="filterPrompts('all', this)">全部模板（11）</button>
+        <button class="filter-btn" onclick="filterPrompts('daily', this)">🟢 日常派活 &amp; 修 Bug</button>
+        <button class="filter-btn" onclick="filterPrompts('heavy', this)">🔴 重火力 / 过夜 / 访谈</button>
+        <button class="filter-btn" onclick="filterPrompts('handoff', this)">🔄 换窗接手 &amp; 新项目</button>
+        <button class="filter-btn" onclick="filterPrompts('backup', this)">🐋 外援顶班 &amp; 瘦身</button>
       </div>
 
-      <div class="prompt-card">
-        <h3>2. 反馈 Bug 让 AI 自己查根因（别替它猜原因）</h3>
-        <p class="hint">只告诉它“你在哪点什么、看到了什么错”，让它先抓首败再根治。</p>
-        <div class="prompt-box" id="p2">我发现一个问题：在导出报表页面点击“按月汇总”后，金额栏出现空白且偶尔卡死。你先复现抓出首败证据，查清真正根因修好，再把防复发测试加进项目里交给我。<button class="copy-btn" onclick="copyText('p2', this)">复制</button></div>
-      </div>
+      <div class="prompt-grid">
+        <div class="p-card searchable" data-cat="daily" data-kw="日常 稳健档 新功能 改界面 小毛病">
+          <div>
+            <div class="p-head">
+              <span class="p-title">1. 🟢 日常稳健档（新功能 / 改界面）</span>
+              <span class="tag tag-green">默认最常用 · 快准稳</span>
+            </div>
+            <div class="p-when">适用：平时 80% 的日常需求。直接说清“要什么效果 + 边界”，不要教 AI 怎么写代码。</div>
+            <div class="p-box" id="p1">我想做这个需求：【用大白话写您的目标、界面效果与边界规则，例如：普通订单满 100 元免运费，VIP 全免】。
+请按大师稳健档全自动闭环：先定干净方案，把边界情况、异常输入和原有功能回归一次性测透，跑通硬门禁与真实入口实测后，用 1 分钟大白话给我汇报结果。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p1', this)">📋 一键复制口令</button>
+        </div>
 
-      <div class="prompt-card">
-        <h3>3. 核心/高风险任务开启重装档</h3>
-        <p class="hint">多加一句「上重火力」，自动触发多方案比武 + 混乱猴子并发压测。</p>
-        <div class="prompt-box" id="p3">上重火力！把这套核心结算与并发锁重构彻底，多方案比选出最稳设计，极端异常和并发边界全压测通过，带真实运行证据再交给我。<button class="copy-btn" onclick="copyText('p3', this)">复制</button></div>
-      </div>
+        <div class="p-card searchable" data-cat="daily" data-kw="bug 报错 卡死 排查 根因 首败 防复发">
+          <div>
+            <div class="p-head">
+              <span class="p-title">2. 🐞 反馈 Bug（让 AI 自己抓首败修根因）</span>
+              <span class="tag tag-green">只报现象 · 别替它猜原因</span>
+            </div>
+            <div class="p-when">适用：软件报错、空白、卡顿或逻辑不对。只说“在哪点什么、出了什么错”。</div>
+            <div class="p-box" id="p2">我发现一个问题：在【页面/功能】执行【操作】时，出现了【具体报错或异常现象】。
+请你先复现抓出首败证据，查清真正根因修彻底（不要贴创可贴），再把防复发回归测试加进项目里、真机验完交给我。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p2', this)">📋 一键复制排障口令</button>
+        </div>
 
-      <div class="prompt-card">
-        <h3>4. 做到一半想起新限制（中途追加需求）</h3>
-        <p class="hint">系统会自动合并进原合同并作废旧合格记录，强制重新验真。</p>
-        <div class="prompt-box" id="p4">再追加一条限制：金额为 0、负数或非数字时必须安全拦截且给出明确提示，原有规则不能改坏，重新验完再给我。<button class="copy-btn" onclick="copyText('p4', this)">复制</button></div>
-      </div>
+        <div class="p-card searchable" data-cat="daily" data-kw="中途 追加 限制 补充 需求 废止旧合格">
+          <div>
+            <div class="p-head">
+              <span class="p-title">3. ➕ 做到一半想起新限制（随时中途追加）</span>
+              <span class="tag tag-gold">自动作废旧合格 · 强制重验</span>
+            </div>
+            <div class="p-when">适用：中途突然想起新边界或禁止项，引擎会自动修订合同并废止旧合格记录。</div>
+            <div class="p-box" id="p3">再追加一条限制：【写新增规则或禁止项，例如：金额为 0、负数或非数字时必须安全拦截并给出明确提示】。
+原有规则不能改坏，请按新合同重新全量验证通过后再交给我。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p3', this)">📋 一键复制追加口令</button>
+        </div>
 
-      <div class="prompt-card">
-        <h3>5. 换新窗口 / 换别的 AI 模型无缝接手</h3>
-        <p class="hint">无需重新介绍项目，新窗口会自动读画像、旧坑与断点续跑。</p>
-        <div class="prompt-box" id="p5">接手这个项目继续推进：先自己读项目画像、历史错误经验和最新断点，接管未完成部分，跑完历史回归和真实入口验证后交给我。<button class="copy-btn" onclick="copyText('p5', this)">复制</button></div>
-      </div>
+        <div class="p-card searchable" data-cat="heavy" data-kw="/boost 极致 重装档 上重火力 核心 资金 卡顿 架构 重构 比武 压测">
+          <div>
+            <div class="p-head">
+              <span class="p-title">4. 🔴 极致火力全开档（重装比武 + 混乱猴子压测）</span>
+              <span class="tag tag-red">核心模块 / 顽固 Bug / 大重构</span>
+            </div>
+            <div class="p-when">适用：涉及资金/核心数据安全、多端大重构、顽固卡顿，或修过两次还没断根的硬骨头。</div>
+            <div class="p-box" id="p4">/boost 上重火力解决这个核心任务：【在这里写您的重磅需求或顽固 Bug】。
+启动极致重装档：先派多路方案比武择优嫁接（Arena），再派混乱猴子并发压测（Swarm）与真机全量体检，极端异常和边界全部测透，修到 100% 全绿零报错、带实测铁证再交给我验收！</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p4', this)">📋 一键复制重火力口令</button>
+        </div>
 
-      <div class="prompt-card">
-        <h3>6. 新项目首次开工</h3>
-        <p class="hint">打开新文件夹直接发业务目标，AI 第 1 步会自动建齐项目规则与验证技能。</p>
-        <div class="prompt-box" id="p6">这是一个新项目，请先帮我自动初始化项目研发基础设施（不改业务代码），然后按照下面的目标开始第一版开发：……<button class="copy-btn" onclick="copyText('p6', this)">复制</button></div>
-      </div>
+        <div class="p-card searchable" data-cat="heavy" data-kw="/goal 睡前 过夜 挂机 无人值守 死磕到底 决策账本 tsv">
+          <div>
+            <div class="p-head">
+              <span class="p-title">5. 🌙 睡前无人值守通宵档（死磕到底 + 晨间账本）</span>
+              <span class="tag tag-purple">大工程 / 批量改造 / 过夜挂机</span>
+            </div>
+            <div class="p-when">适用：去休息或出门前布置长任务，让 AI 自主做实验拍板、绝不半途停下等您。</div>
+            <div class="p-box" id="p5">/goal 我要去休息了，请启动无人值守模式死磕完成这个目标：【在这里写大目标】。
+全程开启决策账本（.audit/*.tsv），遇到技术分叉你们自己做实验实测选最优，绝不要半途停下等我；必须把所有代码硬门禁和真机巡检全部跑绿，留好账本和 1 分钟晨间简报明早我看！</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p5', this)">📋 一键复制过夜挂机口令</button>
+        </div>
 
-      <div class="prompt-card">
-        <h3>7. 过夜无人值守死磕大目标</h3>
-        <p class="hint">适合睡前布置复杂长任务，AI 会留存 TSV 决策账本供明早 1 分钟复盘。</p>
-        <div class="prompt-box" id="p7">我要去休息了，你启动无人值守模式把这项改造死磕到底，直到所有门禁和真实回归全绿，全程记好决策账本，明早给我 1 分钟大白话简报。<button class="copy-btn" onclick="copyText('p7', this)">复制</button></div>
-      </div>
+        <div class="p-card searchable" data-cat="heavy" data-kw="/grill-me 新想法 策略 规则化 访谈 对齐 流程图 先别动手">
+          <div>
+            <div class="p-head">
+              <span class="p-title">6. 💬 新想法 / 规则化构想（先访谈对齐，先别动手）</span>
+              <span class="tag tag-blue">新产品构想 / 复杂业务规则化</span>
+            </div>
+            <div class="p-when">适用：脑子里有个模糊构想，让 AI 先一轮轮问透、画直观流程图再开工。</div>
+            <div class="p-box" id="p6">/grill-me 我有一个新想法：【在这里随便聊您的初步构想】。
+先别动手改代码！先用你自己的话复述我的目标、对标行业最顶尖标杆补齐专业细节、画出直观流程图，并把需要我拍板的业务取舍列成简单选择题问我。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p6', this)">📋 一键复制访谈对齐口令</button>
+        </div>
 
-      <div class="prompt-card">
-        <h3>8. 对话变长变慢时一键瘦身</h3>
-        <p class="hint">感觉窗口变慢或上下文快满时，直接发这一行平台快捷命令。</p>
-        <div class="prompt-box" id="p8">/compact<button class="copy-btn" onclick="copyText('p8', this)">复制</button></div>
+        <div class="p-card searchable" data-cat="handoff" data-kw="换新窗口 换模型 接手 断点 续跑 latest.json 不失忆">
+          <div>
+            <div class="p-head">
+              <span class="p-title">7. 🔄 换新窗口 / 换别的 AI 模型无缝接手</span>
+              <span class="tag tag-blue">免复述背景 · 自动读断点续跑</span>
+            </div>
+            <div class="p-when">适用：原窗口上下文太满换新窗，或换其他模型继续推进同一个项目。</div>
+            <div class="p-box" id="p7">接手这个项目继续推进：请先自己读取项目规则、.agents/studio-project.json 画像、历史错误经验（.audit/lessons-regression-index.json）和最新断点（.audit/checkpoints/latest.json），按规矩接管未完成部分，跑完历史回归和真机验证后交给我。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p7', this)">📋 一键复制无缝接手口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="handoff" data-kw="新项目 首次 开工 自动初始化 接入">
+          <div>
+            <div class="p-head">
+              <span class="p-title">8. 🆕 全新项目首次开工（自动初始化基础设施）</span>
+              <span class="tag tag-green">零改业务码 · 自动建护栏</span>
+            </div>
+            <div class="p-when">适用：新建或首次打开尚未接入的代码项目文件夹，AI 第 1 步会自动补齐规则与验证技能。</div>
+            <div class="p-box" id="p8">这是一个新项目，请先帮我自动初始化项目研发基础设施（补齐 .agents/ 画像、验证技能和 .audit/ 经验库，不改原有业务代码、跳过私密目录），然后按照下面的目标开始第一版开发：【在这里写第一版目标】。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p8', this)">📋 一键复制新项目口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="backup" data-kw="deepseek 外援 顶班 额度不够 硬护栏">
+          <div>
+            <div class="p-head">
+              <span class="p-title">9. 🐋 主力额度不够：DeepSeek 安全顶班口令</span>
+              <span class="tag tag-blue">靠本地代码铁门管住外援</span>
+            </div>
+            <div class="p-when">适用：主力额度临时见底，切去 DeepSeek 干活并用项目硬门禁兜底。</div>
+            <div class="p-box" id="p9">你现在接手我的项目【填入你的项目目录路径】。开工前必须先完整阅读根目录的 AGENTS.md、CLAUDE.md 以及 .agents/skills/ 下的验证技能。
+本次任务：【在这里写具体任务】。
+铁律：① 严禁破坏工作区已有未提交改动，严禁写废话注释或绕过测试，严禁裸 rm -rf；② 改完后必须亲自跑通项目硬门禁与真实回归测试，全部 PASS 且零报错后，用通俗简体中文向我汇报！</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p9', this)">📋 一键复制 DeepSeek 口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="backup" data-kw="chatgpt 普通会员 省流 救急 单点攻坚 交接包">
+          <div>
+            <div class="p-head">
+              <span class="p-title">10. 🧠 ChatGPT 省流救急（精准单点攻坚）</span>
+              <span class="tag tag-green">好钢用在刀刃上 · 防扫全盘</span>
+            </div>
+            <div class="p-when">适用：ChatGPT 额度少，先在原窗说“生成外援交接包”，或直接发这段只打单个报错点。</div>
+            <div class="p-box" id="p10">我的额度有限，请不要废话、不要盲目全仓搜索。直接阅读项目【填入路径】的 AGENTS.md 关键红线，并只针对这一个具体问题做精准根因分析与最小代码修复：【在这里粘贴卡住的单个报错或问题】。
+改完立即运行项目验证命令确认通过，然后用 5 句以内大白话告诉我改了哪、为什么稳。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p10', this)">📋 一键复制 ChatGPT 口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="backup" data-kw="/compact 瘦身 变慢 上下文满 提速">
+          <div>
+            <div class="p-head">
+              <span class="p-title">11. ⚡ 对话太长变慢时：一键瘦身加速</span>
+              <span class="tag tag-gold">省额度 · 立马提速</span>
+            </div>
+            <div class="p-when">适用：一个窗口聊了十几二十轮、刚发过很多大图，或 AI 主动提醒容量吃紧时直接发这一行。</div>
+            <div class="p-box" id="p11">/compact</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p11', this)">📋 一键复制 /compact</button>
+        </div>
       </div>
     </section>
 
-    <section id="teach">
-      <h2>六、30 分钟教会朋友的 5 步传授大纲</h2>
-      <p class="sub">把本压缩包直接发给朋友后，按这 5 步带练一遍就能彻底上手：</p>
-      <table>
-        <thead>
-          <tr>
-            <th style="width:16%;">阶段</th>
-            <th style="width:12%;">时长</th>
-            <th>现场带练内容</th>
-            <th style="width:26%;">过关标准</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr><td><strong>1. 转变角色</strong></td><td>5 分钟</td><td>打开本网页手册，强调“老板只管提业务目标和验收结果，不替 AI 改代码、不传话”。</td><td>理解五岗大师与防假通过逻辑</td></tr>
-          <tr><td><strong>2. 一键装好</strong></td><td>5 分钟</td><td>解压压缩包并双击 <code>一键安装.bat</code>，现场看 33 项官方回归全绿，重启客户端。</td><td><code>一键检查环境.bat</code> 全部通过</td></tr>
-          <tr><td><strong>3. 接入项目</strong></td><td>5 分钟</td><td>打开对方一个练习项目或旧项目，演示开窗自动识别并生成 <code>.agents/</code> 与 <code>.audit/</code>。</td><td>零修改业务代码完成项目画像</td></tr>
-          <tr><td><strong>4. 实操闭环</strong></td><td>10 分钟</td><td>用模板 1 下达一个含边界规则的小需求，中途用模板 4 追加限制，观察 AI 抓首败、返修、复测。</td><td>AI 自主交出三行清爽简报</td></tr>
-          <tr><td><strong>5. 学会验货</strong></td><td>5 分钟</td><td>教三看口诀：① 看简报有无“未验证”；② 看真实界面/入口实测结果；③ 发现问题直接报现象打回入库。</td><td>对方独立完成验货并沉淀一条经验</td></tr>
-        </tbody>
-      </table>
-    </section>
+    <!-- 4. 30 秒验货 & 放权红线 -->
+    <section id="verify">
+      <h2>四、成果交回来怎么 30 秒验货 &amp; 放权红线</h2>
+      <div class="grid-3" style="margin-bottom:14px;">
+        <div class="card searchable" data-kw="验货 三行简报 未验证 skip todo">
+          <h3>👀 1. 看三行简报</h3>
+          <p>只看三件事：<strong>① 改完了什么；② 实测通过几项（必须 0 跳过 / 0 待办）；③ 有没有未验证缺口。</strong>只要还有未验证项，v1.1.0 引擎硬性禁止签发合格。</p>
+        </div>
+        <div class="card searchable" data-kw="验货 真机 截图 编译通过 边界">
+          <h3>🖥️ 2. 看真机/真实输出</h3>
+          <p>界面改动看真实截图或双击测试版体验；逻辑/算法看边界输入输出，<strong>绝不轻信“编译通过”或“只查了语法”</strong>。</p>
+        </div>
+        <div class="card searchable" data-kw="验货 打回 现象 经验库 防复发">
+          <h3>🔁 3. 遇错直接说现象打回</h3>
+          <p>不用自己找代码，直接说「我在 XX 页面点 XX 出现了 XX 现象」。AI 会修好并经“放回旧错必败”验证写入项目经验库，<strong>同类坑永不再犯</strong>。</p>
+        </div>
+      </div>
 
-    <section id="boundaries">
-      <h2>七、放权红线 &amp; 已知技术边界（透明披露）</h2>
       <div class="grid-2">
-        <div class="card ok-card">
-          <h3>AI 必须全自动拍板（绝不拿技术题烦老板）</h3>
+        <div class="card ok-card searchable" data-kw="放权 全自动 拍板 不打扰 两败拆前提">
+          <h3>✅ AI 必须全自动一竿子到底（绝不拿技术题烦老板）</h3>
           <ul>
-            <li>拆需求、想边界、列测试矩阵、选技术方案与写代码</li>
-            <li>内部评审、找根因、连败 2 次拆前提、自动返修</li>
-            <li>跑本地脚本降本、固化防复发测试、清理临时缓存</li>
+            <li>拆解需求、想清边界与异常、一次性定齐完整测试矩阵；</li>
+            <li>选技术方案、写代码、内部评审、查根因与自动返修；</li>
+            <li>遇到两个写法拿不准，自己写小实验实测选出胜者；</li>
+            <li>同类连败 2 次自动停手拆前提（绝不盲贴第 3 层创可贴）；</li>
+            <li>自动跑代码硬门禁、真机巡检、固化回归测试并清理过期缓存。</li>
           </ul>
         </div>
-        <div class="card warn-card">
-          <h3>以下红线必须带真实证据请老板拍板</h3>
+        <div class="card warn-card searchable" data-kw="红线 拍板 资金 实盘 正式发版 删除 布局">
+          <h3>🛑 必须带实测证据请老板拍板（最高安全红线）</h3>
           <ul>
-            <li>触碰<strong>真实资金 / 实盘交易账号</strong>或修改风控阈值</li>
-            <li><strong>正式发布上线</strong>（推生产服务器 / 发正式公开版）</li>
-            <li><strong>不可逆删除</strong>用户数据、备份目录或正式产物</li>
-            <li>大改您已习惯的<strong>核心界面布局与交互方式</strong></li>
+            <li>触碰<strong>真实资金 / 实盘交易账号</strong>或修改风控阈值；</li>
+            <li><strong>正式发布上线</strong>（推生产服务器 / 覆盖正式版 / 发公开正式版，物理封死 <code>rm -rf</code>）；</li>
+            <li><strong>不可逆删除</strong>用户正式数据、配置或历史备份；</li>
+            <li>大幅改变您已习惯的<strong>核心操作方式或界面布局</strong>。</li>
           </ul>
         </div>
       </div>
+    </section>
+
+    <!-- 5. 4 层自动工厂原理 & 五岗大师 & 12 技能 -->
+    <section id="architecture">
+      <h2>五、它不只是改规则文件：4 层联动自动工厂 &amp; 五岗大师全景</h2>
+      <p class="sec-sub">普通 AI 靠贴墙规则“求自觉”，本体系用「系统钩子 + 确定性引擎 + 五岗编制 + 独立项目档案」把流程真正程序化锁死：</p>
+
+      <div class="grid-4" style="margin-bottom:14px;">
+        <div class="card searchable" data-kw="钩子 hooks 打卡机 安检门 SessionStart PreToolUse">
+          <h3>1️⃣ 门口打卡与安检（Hooks 真程序）</h3>
+          <p><code>SessionStart</code> 开窗自动注入项目画像与断点；<code>PreToolUse</code> 护栏从底层硬拦截强推与删库命令，AI 绕不过去。</p>
+        </div>
+        <div class="card searchable" data-kw="确定性引擎 studio-engine 裁判 铅封">
+          <h3>2️⃣ 铁面质检裁判（<code>studio-engine.mjs</code>）</h3>
+          <p>13000+ 行确定性代码：合同修订作废旧单、源码哈希铅封、多语言逐条需求验收、反事实“放回旧错必败”入库与私密防绕入。</p>
+        </div>
+        <div class="card searchable" data-kw="五岗大师 技能 agents skills">
+          <h3>3️⃣ 五岗编制与 12 技能（全局插件）</h3>
+          <p>1 个前台总管对接您，后台自动调遣架构师、主力研发、真机混乱猴子与除草园丁接力协作。</p>
+        </div>
+        <div class="card searchable" data-kw="项目病历本 .agents .audit 隔离 不串味">
+          <h3>4️⃣ 项目独立档案（<code>.agents/</code> &amp; <code>.audit/</code>）</h3>
+          <p>每个项目有自己的身份证、专属体检手册、错题本与断点进度条，零改业务代码、跨项目绝对不串味。</p>
+        </div>
+      </div>
+
+      <div class="grid-5">
+        <div class="card searchable" data-kw="研发总管 pstack-mode 前台">
+          <h3>🎩 1. 研发总管</h3>
+          <p>唯一前台对接您。拆合同、切稳健/重装档、派活并交 1 分钟简报。</p>
+        </div>
+        <div class="card searchable" data-kw="首席架构师 pstack-architect 状态机">
+          <h3>📐 2. 首席架构师</h3>
+          <p>写码前先定强类型结构与状态机，从设计上封死错路。</p>
+        </div>
+        <div class="card searchable" data-kw="主力研发 pstack-builder 根因">
+          <h3>🛠️ 3. 主力研发大师</h3>
+          <p>先减后加、修根因不贴创可贴、零废话注释，小步过门禁。</p>
+        </div>
+        <div class="card searchable" data-kw="混乱猴子 qa-monkey 真机 截屏">
+          <h3>🐒 4. 真机混乱猴子</h3>
+          <p>按功能地图实机狂点、边界挤压、查日志截高清图取证。</p>
+        </div>
+        <div class="card searchable" data-kw="除草园丁 comment-sicko 护栏">
+          <h3>🌿 5. 代码除草园丁</h3>
+          <p>清杂草注释，把踩过第 2 次的坑锻造成代码级永久红牌。</p>
+        </div>
+      </div>
+
+      <details class="fold">
+        <summary>🛡️ 展开查看：v1.1.0 引擎 6 大防假通过硬锁 &amp; 12 个内置技能速查</summary>
+        <div class="fold-body">
+          <div class="grid-3" style="margin-bottom:14px;">
+            <div class="card searchable" data-kw="多语言 逐条需求 cargo flutter pytest unittest 绑定">
+              <h3>1. 多语言逐条需求绑定验收（v1.1.0）</h3>
+              <p>Node、Rust (<code>cargo</code>)、Flutter、Python (<code>pytest</code>/<code>unittest</code>) 均按每条需求绑定真实执行的用例、输入、预期与结果，无关测试、只测一半、仅语法检查（<code>py_compile</code>/<code>cargo check</code>）一律拒交。</p>
+            </div>
+            <div class="card searchable" data-kw="私密路径 排除 junction 符号链接 安全">
+              <h3>2. 私密禁区 &amp; 防链接/Junction 绕入（v1.1.0）</h3>
+              <p>枚举、快照、断点、外部结果核验前统一执行段级真实路径检查，死锁私密目录及父目录符号链接/Junction 绕入。</p>
+            </div>
+            <div class="card searchable" data-kw="冻结 防漂移 skip todo">
+              <h3>3. 冻结防漂移 + 零 SKIP/TODO</h3>
+              <p>验收后哪怕又改了 1 个字节源码，旧通过记录立即作废；测试混入跳过或待办用例直接拦截。</p>
+            </div>
+            <div class="card searchable" data-kw="反事实 经验库 放回旧错 必败">
+              <h3>4. 放回旧错必须重现红灯</h3>
+              <p>每条错误经验入库前，沙箱故意放回旧错代码重跑，只有真的亮红灯拦截才算防复发有效。</p>
+            </div>
+            <div class="card searchable" data-kw="追加需求 合同 修订">
+              <h3>5. 追加限制自动作废旧合格</h3>
+              <p>中途追加任何要求，自动递增合同修订号并作废旧验收单，杜绝拿旧绿灯交差。</p>
+            </div>
+            <div class="card searchable" data-kw="跨窗 断点 latest.json 租约 权限不继承">
+              <h3>6. 统一断点契约 &amp; 权限绝不跨窗继承</h3>
+              <p>全链路统一对齐 <code>.audit/checkpoints/latest.json</code>，已完结不误续、损坏明示告警，且绝不自动继承旧窗口资金/发布权限或令牌。</p>
+            </div>
+          </div>
+
+          <div class="grid-4">
+            <div class="skill-card searchable" data-kw="pstack-mode 研发总管"><code>pstack-mode</code><div class="stitle">研发总管主控</div><p>六大作战剧本路由，统筹闭环交付。</p></div>
+            <div class="skill-card searchable" data-kw="pstack-architect 架构 波及半径"><code>pstack-architect</code><div class="stitle">架构与波及半径</div><p>跨模块改动前查影响面与状态机漏洞。</p></div>
+            <div class="skill-card searchable" data-kw="pstack-clarify 意图锐化"><code>pstack-clarify</code><div class="stitle">老板意图锐化</div><p>把模糊灵感翻译成专业方案与选择题。</p></div>
+            <div class="skill-card searchable" data-kw="pstack-arena 比武 重装"><code>pstack-arena</code><div class="stitle">多方案比武（重装）</div><p>并发多路独立方案竞技，择优嫁接。</p></div>
+            <div class="skill-card searchable" data-kw="pstack-swarm 混乱猴子 压测"><code>pstack-swarm</code><div class="stitle">混乱猴子军团（重装）</div><p>多视口、多极端破坏场景并行压测。</p></div>
+            <div class="skill-card searchable" data-kw="pstack-audit-log 账本 过夜"><code>pstack-audit-log</code><div class="stitle">TSV 决策账本</div><p>过夜跑通时留存可一键审阅决策轨迹。</p></div>
+            <div class="skill-card searchable" data-kw="pstack-correct 防复发 五级硬化"><code>pstack-correct</code><div class="stitle">五级防复发硬化</div><p>把旧错从文档升级为 Lint/类型/架构护栏。</p></div>
+            <div class="skill-card searchable" data-kw="pstack-no-prose 瘦身 除草"><code>pstack-no-prose</code><div class="stitle">文档瘦身与除草</div><p>防规则膨胀截断，清扫源码杂草注释。</p></div>
+            <div class="skill-card searchable" data-kw="pstack-perf-bench 性能 基准 卡顿"><code>pstack-perf-bench</code><div class="stitle">科学性能基准</div><p>查卡顿前先抓真实基线与瓶颈，拒拍脑袋。</p></div>
+            <div class="skill-card searchable" data-kw="pstack-verify-builder 验证技能 功能地图"><code>pstack-verify-builder</code><div class="stitle">项目验证技能生成器</div><p>为每个项目建专属 <code>verify-*</code> 与功能地图。</p></div>
+            <div class="skill-card searchable" data-kw="pstack-boss-brief 简报 汇报"><code>pstack-boss-brief</code><div class="stitle">老板 1 分钟简报</div><p>把复杂改动翻译成清爽大白话汇报。</p></div>
+            <div class="skill-card searchable" data-kw="pstack-handoff 交接包 外援"><code>pstack-handoff</code><div class="stitle">跨模型应急交接包</div><p>额度紧张或切外援模型时一键打包上下文。</p></div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 6. 3 分钟部署、升级、回滚与 30 分钟传授 -->
+    <section id="deploy">
+      <h2>六、3 分钟跨电脑部署、一键更新/回滚 &amp; 30 分钟传授大纲</h2>
+      <div class="grid-2">
+        <div class="card searchable" data-kw="windows 安装 一键安装 33 回归">
+          <h3>🪟 Windows 一键双击安装 / 更新</h3>
+          <ol>
+            <li>确认已安装 <strong>Node.js 20+</strong>、<strong>Git</strong> 与 <strong>Antigravity</strong>。</li>
+            <li>克隆或下载解压本仓库，双击根目录 <strong><code>一键安装.bat</code></strong>（推荐规则选回车或 <code>Y</code>，绝不覆盖已有 <code>GEMINI.md</code>）。</li>
+            <li>等待自动校验 28 文件指纹（<code>3ef5e4629792</code>）并跑通 <strong>33/33 官方全量回归</strong>，彻底重启 Antigravity 生效！</li>
+            <li>日后同步 GitHub 新版：直接双击 <strong><code>一键更新并重装.bat</code></strong>；随时还原旧环境双击 <strong><code>一键卸载与回滚.bat</code></strong>。</li>
+          </ol>
+        </div>
+
+        <div class="card searchable" data-kw="macos linux 命令行 批量接入 校验 回滚 github">
+          <h3>💻 命令行（macOS / Linux / Windows 通用）</h3>
+          <div class="cmd-line">
+            <span id="cmdInstall">git clone https://github.com/longpeng1413/mengren-ai-master-studio.git &amp;&amp; cd mengren-ai-master-studio &amp;&amp; node scripts/install.mjs --with-recommended-rules --yes</span>
+            <button class="mini-copy" onclick="copyText('cmdInstall', this)">复制</button>
+          </div>
+          <div class="cmd-line">
+            <span id="cmdBatch">node scripts/bootstrap-batch.mjs --dry-run "&lt;你的开发总目录&gt;"</span>
+            <button class="mini-copy" onclick="copyText('cmdBatch', this)">复制</button>
+          </div>
+          <div class="cmd-line">
+            <span id="cmdUpdate">node scripts/update.mjs --with-recommended-rules --yes</span>
+            <button class="mini-copy" onclick="copyText('cmdUpdate', this)">复制</button>
+          </div>
+          <div class="cmd-line">
+            <span id="cmdRollback">node scripts/uninstall.mjs --restore-backup</span>
+            <button class="mini-copy" onclick="copyText('cmdRollback', this)">复制</button>
+          </div>
+        </div>
+      </div>
+
+      <details class="fold">
+        <summary>🎓 展开查看：30 分钟教会朋友的 5 步传授大纲</summary>
+        <div class="fold-body">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:16%;">阶段</th>
+                  <th style="width:12%;">时长</th>
+                  <th>现场带练内容</th>
+                  <th style="width:26%;">过关标准</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>1. 转变角色</strong></td><td>5 分钟</td><td>打开本网页手册，强调“老板只管提业务目标和验收结果，不替 AI 改代码、不传话”。</td><td>听懂五岗大师与 4 层自动工厂原理</td></tr>
+                <tr><td><strong>2. 一键装好</strong></td><td>5 分钟</td><td>克隆或解压仓库并双击 <code>一键安装.bat</code>，现场看 33 项官方回归全绿，重启客户端。</td><td><code>一键检查环境.bat</code> 全部通过</td></tr>
+                <tr><td><strong>3. 接入项目</strong></td><td>5 分钟</td><td>打开对方一个练习项目或旧项目，演示开窗自动识别并生成 <code>.agents/</code> 与 <code>.audit/</code>。</td><td>零修改业务代码完成项目画像</td></tr>
+                <tr><td><strong>4. 实操闭环</strong></td><td>10 分钟</td><td>用模板 1 下达一个含边界规则的小需求，中途用模板 3 追加限制，观察 AI 抓首败、返修、复测。</td><td>AI 自主交出三行清爽简报</td></tr>
+                <tr><td><strong>5. 学会验货</strong></td><td>5 分钟</td><td>教三看口诀：① 看简报有无“未验证”；② 看真实界面/入口实测结果；③ 遇错直接报现象打回入库。</td><td>对方独立完成验货并沉淀一条经验</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
 
       <div class="callout">
         <strong>透明边界提示：</strong>
         ① 首次装完、升级或卸载后建议彻底重启一次 Antigravity 桌面客户端以刷新界面缓存；
         ② v1.1.0 引擎与启动钩子已内置 <code>private/</code>、<code>private-signing/</code>、<code>secrets/</code> 等敏感目录排除与段级符号链接/Windows Junction 防绕入保护，特殊敏感路径可补充进项目 <code>excludedSensitivePaths</code>；
-        ③ 官方回归已升级至 33/33（覆盖 Node、Cargo、Flutter、pytest、unittest 逐条需求绑定验收与防假通过），冷门测试框架建议配套标准验证脚本；
+        ③ 官方回归已升级至 33/33（覆盖 Node、Cargo、Flutter、pytest、unittest 逐条需求绑定验收与防假通过）；
         ④ Codex / Claude Code 通过仓库 <code>AGENTS.md</code> 与本地脚本兼容协作，不会自动触发 Antigravity 专属 <code>hooks.json</code>。
       </div>
     </section>
 
     <footer>
-      土豆姐 AI 大师研发体系 · 跨机便携分享包（v1.1.0 复审基线 3ef5e4629792 · 脱敏公开版）
+      土豆姐 AI 大师研发体系 · 跨机便携开源版（v1.1.0 复审基线 3ef5e4629792 / 引擎 1f56877764e8 · 脱敏公开版）
     </footer>
   </div>
 
   <script>
-    function copyText(id, btn) {
-      const box = document.getElementById(id);
-      const clone = box.cloneNode(true);
-      const b = clone.querySelector('button');
-      if (b) b.remove();
-      const text = clone.innerText.trim();
-      const markDone = () => {
-        const old = btn.innerText;
-        btn.innerText = '已复制 ✓';
-        setTimeout(() => { btn.innerText = old; }, 1600);
-      };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(markDone).catch(() => fallbackCopy(text, markDone));
-      } else {
-        fallbackCopy(text, markDone);
-      }
+    let currentCat = 'all';
+
+    function markCopied(btn, copiedText) {
+      const old = btn.dataset.oldText || btn.innerText;
+      btn.dataset.oldText = old;
+      btn.innerText = copiedText || '✅ 已复制';
+      btn.classList.add('copied');
+      clearTimeout(btn._t);
+      btn._t = setTimeout(() => {
+        btn.innerText = old;
+        btn.classList.remove('copied');
+      }, 1800);
     }
+
     function fallbackCopy(text, cb) {
       const ta = document.createElement('textarea');
       ta.value = text;
@@ -561,6 +977,75 @@
       try { document.execCommand('copy'); } catch (e) {}
       document.body.removeChild(ta);
       cb();
+    }
+
+    function doCopy(text, btn, copiedText) {
+      const done = () => markCopied(btn, copiedText);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+      } else {
+        fallbackCopy(text, done);
+      }
+    }
+
+    function copyText(id, btn) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      doCopy(el.innerText.trim(), btn, '✅ 已复制！去聊天框粘贴');
+    }
+
+    function copyLiteral(text, btn) {
+      doCopy(text, btn, '已复制 ✓');
+    }
+
+    function filterPrompts(cat, btn) {
+      currentCat = cat;
+      document.querySelectorAll('.filter-btn').forEach((b) => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      applySearch();
+    }
+
+    function applySearch() {
+      const input = document.getElementById('searchInput');
+      const clearBtn = document.getElementById('clearSearchBtn');
+      const statusBar = document.getElementById('searchStatus');
+      const statusText = document.getElementById('searchStatusText');
+      const q = (input.value || '').trim().toLowerCase();
+
+      clearBtn.classList.toggle('show', q.length > 0);
+
+      let hits = 0;
+      document.querySelectorAll('.searchable').forEach((el) => {
+        const cat = el.dataset.cat;
+        const catOk = !cat || currentCat === 'all' || cat === currentCat;
+        const hay = ((el.dataset.kw || '') + ' ' + (el.innerText || '')).toLowerCase();
+        const kwOk = !q || q.split(/\s+/).every((part) => hay.includes(part));
+
+        const show = catOk && kwOk;
+        el.classList.toggle('hidden-by-search', !show);
+        el.classList.toggle('search-hit', Boolean(q && show));
+        if (q && show) {
+          hits++;
+          const fold = el.closest('details.fold');
+          if (fold) fold.open = true;
+        }
+      });
+
+      if (q) {
+        statusBar.classList.add('show');
+        statusText.innerText = hits > 0
+          ? `已为您筛选出 ${hits} 条包含「${input.value.trim()}」的内容（已自动展开折叠区并高亮）`
+          : `未找到包含「${input.value.trim()}」的条目，换个关键词试试，或点击右侧显示全部。`;
+      } else {
+        statusBar.classList.remove('show');
+      }
+    }
+
+    function clearSearch() {
+      document.getElementById('searchInput').value = '';
+      currentCat = 'all';
+      document.querySelectorAll('.filter-btn').forEach((b, idx) => b.classList.toggle('active', idx === 0));
+      applySearch();
     }
   </script>
 </body>

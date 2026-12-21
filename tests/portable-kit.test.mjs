@@ -40,7 +40,7 @@ function runNode(scriptPath, args = []) {
   });
 }
 
-test('1. 核心插件源件 28 文件纯 LF 与整树指纹 3ef5e4629792 逐字节一致', () => {
+test('1. 核心插件源件 28 文件纯 LF 与整树指纹 e6dd2c01c039 逐字节一致', () => {
   const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
   const res = verifySourcePlugin(paths);
   assert.equal(res.ok, true);
@@ -62,7 +62,7 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
 
   const violations = [];
   for (const rel of files) {
-    if (rel.startsWith('01-核心毕业插件-3ef5e4629792/')) continue;
+    if (rel.startsWith('01-核心毕业插件-e6dd2c01c039/')) continue;
     if (rel === 'scripts/lib/kit-utils.mjs' || rel === 'tests/portable-kit.test.mjs') continue;
     const text = readFileSync(join(KIT_ROOT, rel), 'utf8');
     for (const pat of sensitivePatterns) {
@@ -72,7 +72,7 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
   assert.deepEqual(violations, [], `发现未脱敏或隐私泄露: ${violations.join(', ')}`);
 
   const gitattrs = readFileSync(join(KIT_ROOT, '.gitattributes'), 'utf8');
-  assert.ok(gitattrs.includes('01-核心毕业插件-3ef5e4629792/** text eol=lf'));
+  assert.ok(gitattrs.includes('01-核心毕业插件-e6dd2c01c039/** text eol=lf'));
 
   for (const bat of ['一键安装.bat', '一键更新并重装.bat', '一键检查环境.bat', '一键卸载与回滚.bat']) {
     const buf = readFileSync(join(KIT_ROOT, bat));
@@ -185,4 +185,35 @@ test('6. bootstrap-batch.mjs 跨技术栈批量初始化且严格跳过敏感子
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
+});
+
+test('7. v1.2.0 五大吸收升级条款与 HTML 手册步骤打勾清单准确描述回归检查', () => {
+  const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
+  const readPlugin = (rel) => readFileSync(join(paths.srcPluginDir, rel), 'utf8');
+
+  assert.equal(JSON.parse(readPlugin('plugin.json')).version, '1.2.0');
+  assert.match(readPlugin('skills/pstack-clarify/SKILL.md'), /反拍马屁与先挑刺压力测试/);
+  assert.match(readPlugin('skills/pstack-architect/SKILL.md'), /破局催化与落地就绪双审/);
+  assert.match(readPlugin('skills/pstack-architect/SKILL.md'), /失忆金鱼盲审/);
+  assert.match(readPlugin('skills/pstack-architect/SKILL.md'), /not run/);
+  assert.match(readPlugin('agents/pstack-architect.md'), /失忆盲审模式/);
+  assert.match(readPlugin('skills/pstack-arena/SKILL.md'), /金鱼盲审/);
+  assert.match(readPlugin('skills/pstack-no-prose/SKILL.md'), /文档-代码漂移巡检/);
+  assert.match(readPlugin('skills/pstack-mode/SKILL.md'), /按任务安全回滚/);
+  assert.match(readPlugin('skills/pstack-mode/SKILL.md'), /git revert --no-edit/);
+
+  const html = readFileSync(
+    join(KIT_ROOT, '04-安装指南与方法论传授手册', '一图看懂-AI大师独立接管体系实战手册.html'),
+    'utf8',
+  );
+  assert.match(html, /派 3 步以上正式干活任务时/);
+  assert.match(html, /v1\.2\.0/);
+  assert.match(html, /e6dd2c01c039/);
+  assert.match(html, /<link rel="icon" type="image\/png" href="data:image\/png;base64,/);
+  assert.match(html, /<img class="brand-logo" src="data:image\/png;base64,/);
+  assert.ok(!html.includes('👑 AI 大师一站式手册'));
+
+  const logoSvg = readPlugin('assets/logo.svg');
+  assert.match(logoSvg, /<image href="data:image\/png;base64,/);
+  assert.ok(!logoSvg.includes('M68 156 L80 94'));
 });

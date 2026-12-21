@@ -46,7 +46,7 @@ function resolveStudioLabel() {
       if (doc?.version) return `v${doc.version}`;
     }
   } catch {}
-  return 'v1.1.0 (3ef5e4629792)';
+  return 'v1.2.0 (e6dd2c01c039)';
 }
 
 function isCodeProject(dir) {

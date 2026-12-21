@@ -104,7 +104,7 @@ export async function runInstall(options = {}) {
   } = options;
 
   const paths = resolveKitPaths({ kitRoot, targetHome });
-  process.stderr.write('[install 1/5] 校验核心插件 28 文件与整树指纹 3ef5e4629792...\n');
+  process.stderr.write('[install 1/5] 校验核心插件 28 文件与整树指纹 e6dd2c01c039...\n');
   const sourceCheck = verifySourcePlugin(paths);
 
   if (dryRun) {
@@ -182,7 +182,7 @@ export async function runInstall(options = {}) {
     const stateDoc = {
       schema: 1,
       installedAt: new Date().toISOString(),
-      studioVersion: '3ef5e4629792',
+      studioVersion: 'e6dd2c01c039',
       homeDir: paths.homeDir,
       targetPluginDir: paths.targetPluginDir,
       pathAdapted: adaptRes.adapted,

@@ -366,7 +366,7 @@ ${boundaryLines}
   const governanceRulePath = join(root, '.agents', 'rules', 'studio-governance.md');
   const ruleText = `# ${info.projectName} · 大师研发体系项目承接规则
 
-1. **继承全局宪章 + 独立业务边界**：本项目自动继承全局 \`mengren-master-studio\`（v1.1.0 基线 \`3ef5e4629792\`）全自动研发治理引擎，但所有业务规则、历史错误与回归测试严格隔离在本项目内，严禁与其他项目串味。
+1. **继承全局宪章 + 独立业务边界**：本项目自动继承全局 \`mengren-master-studio\`（v1.2.0 基线 \`e6dd2c01c039\`）全自动研发治理引擎，但所有业务规则、历史错误与回归测试严格隔离在本项目内，严禁与其他项目串味。
 2. **跨模型/新窗口接手必读顺序**：开工前依次读取 ${info.existingRuleFiles.length ? info.existingRuleFiles.map((f) => `\`${f}\``).join(' → ') + ' → ' : '`AGENTS.md` → '}\`.agents/studio-project.json\` → \`${primaryVerifySkill.skillMdRel}\` → \`.audit/lessons-regression-index.json\` → \`.audit/checkpoints/latest.json\`（若有未完结任务优先经 \`studio-engine.mjs resume\` 校验代次锁并先核验外部结果后续跑；已完结不误续；损坏须显式核对，不继承旧窗口权限、令牌或敏感内容，绝不让老板重复讲背景）。
 3. **强制闭环与防假通过**：非纯问答任务必须通过全局引擎 \`studio-engine.mjs\` 完成「验收合同 \`intake\` → 首败留证 → 最小根因修复 → 回归固化 → 冻结复验 \`freeze-and-verify\` → 反事实经验沉淀 \`backfill-lesson\` → 交付终审 \`verify-delivery\`」；连续 2 次同类失败立即触发两败拆前提。
 4. **本项目专属数据与发布红线**：
@@ -409,7 +409,7 @@ ${(info.sensitiveBoundaries.length ? info.sensitiveBoundaries : ['不泄露密�
 
   const profileDoc = {
     schema: 1,
-    studioVersion: '3ef5e4629792',
+    studioVersion: 'e6dd2c01c039',
     initializedAt: new Date().toISOString(),
     projectName: info.projectName,
     slug: info.slug,

@@ -1,9 +1,9 @@
 {
   "name": "mengren-ai-master-studio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": false,
   "type": "module",
-  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.1.0：Hooks 自动门禁 + 确定性防假通过引擎 + 五岗大师 + 9大斜杠速查与跨电脑一键部署套件",
+  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.2.0：Hooks 自动门禁 + 确定性防假通过引擎 + 五岗大师（含金鱼盲审/反拍马屁先挑刺/TRIZ破局/漂移巡检/安全回滚）+ 9大斜杠速查与跨电脑一键部署套件",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"

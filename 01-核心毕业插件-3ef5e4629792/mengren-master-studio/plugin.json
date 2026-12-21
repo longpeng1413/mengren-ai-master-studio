@@ -1,7 +1,7 @@
 {
   "name": "mengren-master-studio",
   "displayName": "猛人大师研发工坊 (pstack 定制版)",
-  "version": "1.0.0",
+  "version": "1.1.0-candidate",
   "description": "基于土豆姐 (Lauren Tan) pstack 深度汉化与本土化的大师级全自动研发团队：老板只管提需求，五岗大师按「日常稳健 / 极致重装」双挡自动完成评审、开发、真机质检与除草优化。",
   "author": {
     "name": "Mengren Studio (adapted from Lauren Tan pstack)"

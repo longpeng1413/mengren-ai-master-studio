@@ -1,15 +1,19 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const BOOTSTRAP_SCRIPT = join(THIS_DIR, 'studio-project-bootstrap.mjs');
-const GEMINI_DIR = resolve(THIS_DIR, '..', '..');
+const GEMINI_CONFIG_DIR = resolve(THIS_DIR, '..');
+const GEMINI_DIR = resolve(GEMINI_CONFIG_DIR, '..');
 const DIAG_LOG = join(GEMINI_DIR, 'antigravity', 'scratch', 'studio-session-hook.log');
 
-const SENSITIVE_DIR_RE = /(?:^|[\\/])(?:private|private-signing|secrets|\.ssh)(?:$|[\\/])/i;
+const BUILT_IN_PRIVATE_DIR_NAMES = new Set(['private', 'private-signing', '.ssh', '.gnupg', 'secrets']);
+const FORBIDDEN_PATH_RE = /(?:^|[\\/])(?:private|private-signing|secrets|\.ssh|\.gnupg)(?:$|[\\/])/i;
 const SECRET_FRAGMENT_RE =
-  /(?:api[_-]?key|secret|passphrase|leaseToken|token|password|private[_-]?key)\s*[=:]\s*[^\s,;]+/gi;
+  /([?&]?(?:api[_-]?key|secret|passphrase|leaseToken|token|password|signature|private[_-]?key)["']?\s*[=:]\s*["']?)[^\s&,'")\}]+/gi;
+const CHECKPOINT_DONE_PHASE_RE = /^(?:completed|done|delivered|closed|finished)$/i;
+const CHECKPOINT_EMPTY_NEXT_RE = /^(?:none|null|n\/a|无|已完成|无需续跑|done|completed)$/i;
 
 const CODE_PROJECT_MARKERS = [
   '.git',
@@ -24,51 +28,188 @@ const CODE_PROJECT_MARKERS = [
   'manifest.json',
 ];
 
-function scrubSummary(text, maxLen = 120) {
+function scrubSummary(text, maxLen = 140) {
   return String(text || '')
-    .replace(SECRET_FRAGMENT_RE, '[REDACTED]')
+    .replace(SECRET_FRAGMENT_RE, '$1***')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer ***')
+    .replace(/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g, '[REDACTED_PEM]')
     .replace(/[\r\n]+/g, ' ')
     .trim()
     .slice(0, maxLen);
 }
 
+function resolveStudioLabel() {
+  try {
+    const pkgPath = join(GEMINI_CONFIG_DIR, 'plugins', 'mengren-master-studio', 'plugin.json');
+    if (existsSync(pkgPath)) {
+      const doc = JSON.parse(readFileSync(pkgPath, 'utf8'));
+      if (doc?.version) return `v${doc.version}`;
+    }
+  } catch {}
+  return 'v1.1.0 (3ef5e4629792)';
+}
+
 function isCodeProject(dir) {
-  if (!dir || SENSITIVE_DIR_RE.test(dir) || !existsSync(dir)) return false;
+  if (!dir || FORBIDDEN_PATH_RE.test(dir) || !existsSync(dir)) return false;
   return CODE_PROJECT_MARKERS.some((m) => existsSync(join(dir, m)));
 }
 
-function inspectLatestCheckpoint(root) {
-  const latestPath = join(root, '.audit', 'checkpoints', 'latest.json');
-  if (!existsSync(latestPath)) {
+function realpathSafe(p) {
+  try {
+    return realpathSync.native ? realpathSync.native(p) : realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+function normLower(p) {
+  return String(p || '').replace(/\\/g, '/').toLowerCase();
+}
+
+function validateSafeSubpath(root, relPath) {
+  const rootAbs = resolve(root);
+  const rootReal = realpathSafe(rootAbs);
+  const normRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!normRel || normRel.includes('..') || isAbsolute(relPath)) {
+    return { allowed: false, reason: 'INVALID_OR_OUTSIDE_PATH', exists: false, abs: null };
+  }
+  const abs = join(rootAbs, normRel);
+  if (FORBIDDEN_PATH_RE.test(abs)) {
+    return { allowed: false, reason: 'BUILT_IN_PRIVATE_PATH', exists: false, abs };
+  }
+  const segs = normRel.split('/').filter(Boolean);
+  let leafExists = false;
+  let leafStat = null;
+  for (let i = 0; i < segs.length; i++) {
+    const curRel = segs.slice(0, i + 1).join('/');
+    const curAbs = join(rootAbs, curRel);
+    if (BUILT_IN_PRIVATE_DIR_NAMES.has(segs[i].toLowerCase()) || FORBIDDEN_PATH_RE.test(curAbs)) {
+      return { allowed: false, reason: 'BUILT_IN_PRIVATE_DIR', blockedSegment: curRel, exists: false, abs };
+    }
+    let lst;
+    try {
+      lst = lstatSync(curAbs);
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        leafExists = false;
+        leafStat = null;
+        break;
+      }
+      return { allowed: false, reason: 'STAT_FAILED', blockedSegment: curRel, exists: false, abs };
+    }
+    if (lst.isSymbolicLink()) {
+      return { allowed: false, reason: 'SYMLINK_OR_JUNCTION_IN_PATH', blockedSegment: curRel, exists: false, abs };
+    }
+    const realCur = realpathSafe(curAbs);
+    const realCurNorm = normLower(realCur);
+    if (FORBIDDEN_PATH_RE.test(realCurNorm) || realCurNorm.split('/').some((s) => BUILT_IN_PRIVATE_DIR_NAMES.has(s))) {
+      return { allowed: false, reason: 'REALPATH_TARGETS_EXCLUDED_PRIVATE_PATH', blockedSegment: curRel, exists: false, abs };
+    }
+    const expectedReal = resolve(rootReal, curRel);
+    const realRelFromRoot = relative(rootReal, realCur).replace(/\\/g, '/');
+    if (
+      !realRelFromRoot ||
+      realRelFromRoot.startsWith('..') ||
+      isAbsolute(realRelFromRoot) ||
+      realCurNorm !== normLower(expectedReal)
+    ) {
+      return { allowed: false, reason: 'REPARSE_OR_LINK_REDIRECT_BLOCKED', blockedSegment: curRel, exists: false, abs };
+    }
+    if (i === segs.length - 1) {
+      leafExists = true;
+      leafStat = lst;
+    }
+  }
+  return { allowed: true, reason: null, exists: leafExists, lst: leafStat, abs };
+}
+
+export function inspectLatestCheckpoint(root) {
+  const latestCheck = validateSafeSubpath(root, '.audit/checkpoints/latest.json');
+  if (!latestCheck.allowed) {
+    return {
+      state: 'corrupt',
+      blockedByPathPolicy: true,
+      summary: `[Checkpoint Corrupt] .audit/checkpoints/latest.json 路径受安全策略阻断 (${latestCheck.reason})，禁止借链接/Junction 绕入敏感区，开工前请先核对`,
+    };
+  }
+  const historyCheck = validateSafeSubpath(root, '.audit/checkpoints/history.jsonl');
+  if (!historyCheck.allowed) {
+    return {
+      state: 'corrupt',
+      blockedByPathPolicy: true,
+      summary: `[Checkpoint Corrupt] .audit/checkpoints/history.jsonl 路径受安全策略阻断 (${historyCheck.reason})，开工前请先核对`,
+    };
+  }
+  if (!latestCheck.exists) {
+    const auditCheck = validateSafeSubpath(root, '.audit');
+    if (auditCheck.allowed && auditCheck.exists && auditCheck.lst?.isDirectory()) {
+      try {
+        const legacy = readdirSync(auditCheck.abs)
+          .filter((f) => f.startsWith('checkpoint-') && f.endsWith('.json'))
+          .sort();
+        if (legacy.length > 0) {
+          return {
+            state: 'legacy_mismatch',
+            summary: `[Checkpoint Legacy] 发现旧格式断点 ${legacy.join(', ')}，但当前契约路径 .audit/checkpoints/latest.json 缺失，请先核对后再继续`,
+          };
+        }
+      } catch {}
+    }
     return { state: 'none', summary: '无' };
   }
   try {
-    const cp = JSON.parse(readFileSync(latestPath, 'utf8'));
-    if (!cp || typeof cp !== 'object' || !cp.taskId) {
+    if (!latestCheck.lst?.isFile()) {
       return {
         state: 'corrupt',
-        summary: '[Checkpoint Corrupt] .audit/checkpoints/latest.json 缺少关键字段，开工请先核对',
+        summary: '[Checkpoint Corrupt] .audit/checkpoints/latest.json 非普通文件，开工前请先核对',
       };
     }
-    const phase = scrubSummary(cp.phase || 'unknown', 40);
+    const raw = readFileSync(latestCheck.abs, 'utf8');
+    const cp = JSON.parse(raw);
+    if (
+      !cp ||
+      typeof cp !== 'object' ||
+      Array.isArray(cp) ||
+      typeof cp.taskId !== 'string' ||
+      !cp.taskId.trim() ||
+      typeof cp.phase !== 'string' ||
+      !cp.phase.trim()
+    ) {
+      return {
+        state: 'corrupt',
+        summary: '[Checkpoint Corrupt] .audit/checkpoints/latest.json 缺少关键字段(taskId/phase)，开工前请先核对后再继续',
+      };
+    }
+    const taskId = scrubSummary(cp.taskId, 60);
+    const phase = scrubSummary(cp.phase, 40);
     const unverifiedCount = Array.isArray(cp.unverified) ? cp.unverified.length : 0;
-    const pendingEffectsCount = Array.isArray(cp.pendingEffects) ? cp.pendingEffects.length : 0;
-    const nextStep = scrubSummary(cp.nextStep || '', 100);
+    const unresolvedEffectsCount = Array.isArray(cp.pendingEffects)
+      ? cp.pendingEffects.filter((e) => e && (e.state === 'UNKNOWN' || e.state === 'IN_FLIGHT')).length
+      : 0;
+    const nextStep = scrubSummary(cp.nextStep || '', 120);
     const isCompleted =
-      /^(?:completed|done|delivered|closed|finished)$/i.test(phase) &&
+      CHECKPOINT_DONE_PHASE_RE.test(phase) &&
       unverifiedCount === 0 &&
-      pendingEffectsCount === 0 &&
-      !nextStep;
+      unresolvedEffectsCount === 0 &&
+      (!nextStep || CHECKPOINT_EMPTY_NEXT_RE.test(nextStep));
     if (isCompleted) {
       return {
         state: 'completed',
-        summary: `最近任务 ${scrubSummary(cp.taskId, 48)} 已完结（无需续跑）`,
+        taskId,
+        phase,
+        summary: `最近任务 ${taskId} 已完结（无需续跑）`,
       };
     }
-    const gen = Number.isFinite(cp.generation) ? cp.generation : '?';
+    const gen = Number.isInteger(cp.generation) ? cp.generation : '?';
     return {
       state: 'in_progress',
-      summary: `未完结断点 taskId=${scrubSummary(cp.taskId, 48)}, phase=${phase}, generation=${gen}, 待验证=${unverifiedCount}, 下一步="${nextStep || '请读取 latest.json 确认'}"（接手时请先经 studio-engine.mjs resume 接管租约，不继承旧窗口资金/发布权限）`,
+      taskId,
+      phase,
+      generation: gen,
+      unverifiedCount,
+      unresolvedEffectsCount,
+      nextStep,
+      summary: `未完结断点 taskId=${taskId}, phase=${phase}, generation=${gen}, 待验证=${unverifiedCount}, 待核验外部结果=${unresolvedEffectsCount}, 下一步="${nextStep || '请读取 .audit/checkpoints/latest.json 确认'}"（接手前须经 studio-engine.mjs resume 校验代次锁并先核验外部结果，不继承旧窗口权限、令牌或敏感内容）`,
     };
   } catch {
     return {
@@ -80,20 +221,23 @@ function inspectLatestCheckpoint(root) {
 
 export function summarizeWorkspace(ws) {
   const root = resolve(ws);
-  if (SENSITIVE_DIR_RE.test(root) || !existsSync(root)) return null;
-  const profilePath = join(root, '.agents', 'studio-project.json');
-  if (existsSync(profilePath)) {
+  if (FORBIDDEN_PATH_RE.test(root) || !existsSync(root)) return null;
+  const profileCheck = validateSafeSubpath(root, '.agents/studio-project.json');
+  if (profileCheck.allowed && profileCheck.exists && profileCheck.lst?.isFile()) {
     try {
-      const p = JSON.parse(readFileSync(profilePath, 'utf8'));
-      const lessonsPath = join(root, '.audit', 'lessons-regression-index.json');
+      const p = JSON.parse(readFileSync(profileCheck.abs, 'utf8'));
+      const lessonsCheck = validateSafeSubpath(root, '.audit/lessons-regression-index.json');
       let lessonsCount = 0;
-      if (existsSync(lessonsPath)) {
-        const arr = JSON.parse(readFileSync(lessonsPath, 'utf8'));
-        if (Array.isArray(arr)) lessonsCount = arr.length;
+      if (lessonsCheck.allowed && lessonsCheck.exists && lessonsCheck.lst?.isFile()) {
+        try {
+          const arr = JSON.parse(readFileSync(lessonsCheck.abs, 'utf8'));
+          if (Array.isArray(arr)) lessonsCount = arr.length;
+        } catch {}
       }
       const cp = inspectLatestCheckpoint(root);
-      const cpTag = cp.state === 'corrupt' ? ' ⚠' : '';
-      return `[Studio Context Loaded] 项目「${scrubSummary(p.projectName || 'unknown', 60)}」(${root}) 已接入毕业版研发体系 225899b6e283。技术栈: ${(p.techStack || []).join('/') || '通用'}；验证技能: ${p.verifySkill?.skillMdRel || '见 .agents/'}；历史经验数: ${lessonsCount}；检查点${cpTag}: ${cp.summary}。开工请直接读项目 AGENTS.md/CLAUDE.md 与 .agents/studio-project.json，无需让老板复述背景。`;
+      const cpTag = cp.state === 'corrupt' || cp.state === 'legacy_mismatch' ? ' ⚠' : '';
+      const studioLabel = resolveStudioLabel();
+      return `[Studio Context Loaded] 项目「${scrubSummary(p.projectName || 'unknown', 60)}」(${root}) 已接入研发体系 ${studioLabel}。技术栈: ${(p.techStack || []).join('/') || '通用'}；验证技能: ${p.verifySkill?.skillMdRel || '见 .agents/'}；历史经验数: ${lessonsCount}；检查点${cpTag}: ${cp.summary}。开工请直接读项目 AGENTS.md/CLAUDE.md 与 .agents/studio-project.json，无需让老板复述背景。`;
     } catch {
       return `[Studio Context Warning] 项目 (${root}) 的 .agents/studio-project.json 无法解析，开工请先检查配置文件。`;
     }

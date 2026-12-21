@@ -40,11 +40,11 @@ function runNode(scriptPath, args = []) {
   });
 }
 
-test('1. 核心毕业插件源件 27 文件纯 LF 与整树指纹 225899b6e283 逐字节一致', () => {
+test('1. 核心插件源件 28 文件纯 LF 与整树指纹 3ef5e4629792 逐字节一致', () => {
   const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
   const res = verifySourcePlugin(paths);
   assert.equal(res.ok, true);
-  assert.equal(res.fileCount, 27);
+  assert.equal(res.fileCount, 28);
   assert.equal(res.pluginTreeSha256, EXPECTED_TREE_SHA);
   assert.equal(res.engineSha256, EXPECTED_ENGINE_SHA);
 });
@@ -62,7 +62,7 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
 
   const violations = [];
   for (const rel of files) {
-    if (rel.startsWith('01-核心毕业插件-225899b6e283/')) continue;
+    if (rel.startsWith('01-核心毕业插件-3ef5e4629792/')) continue;
     if (rel === 'scripts/lib/kit-utils.mjs' || rel === 'tests/portable-kit.test.mjs') continue;
     const text = readFileSync(join(KIT_ROOT, rel), 'utf8');
     for (const pat of sensitivePatterns) {
@@ -72,7 +72,7 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
   assert.deepEqual(violations, [], `发现未脱敏或隐私泄露: ${violations.join(', ')}`);
 
   const gitattrs = readFileSync(join(KIT_ROOT, '.gitattributes'), 'utf8');
-  assert.ok(gitattrs.includes('01-核心毕业插件-225899b6e283/** text eol=lf'));
+  assert.ok(gitattrs.includes('01-核心毕业插件-3ef5e4629792/** text eol=lf'));
 
   for (const bat of ['一键安装.bat', '一键更新并重装.bat', '一键检查环境.bat', '一键卸载与回滚.bat']) {
     const buf = readFileSync(join(KIT_ROOT, bat));
@@ -89,7 +89,7 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
   assert.ok(!/<(?:script|link)[^>]*(?:src|href)=["']https?:\/\//i.test(html));
 });
 
-test('3. 模拟全新跨用户名电脑完整安装、路径适配、28项回归、断点钩子与干净卸载', () => {
+test('3. 模拟全新跨用户名电脑完整安装、路径适配、33项回归口径、断点钩子与干净卸载', () => {
   const sandbox = mkdtempSync(join(tmpdir(), 'studio-repo-alice-'));
   const aliceHome = join(sandbox, 'UserAlice');
   mkdirSync(aliceHome, { recursive: true });

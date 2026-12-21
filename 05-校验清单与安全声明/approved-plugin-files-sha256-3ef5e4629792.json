@@ -1,9 +1,12 @@
 {
   "schema": 1,
-  "frozenAt": "2026-12-21T08:09:58.986Z",
-  "frozenShortId": "225899b6e283",
-  "fileCount": 27,
-  "pluginTreeSha256": "225899b6e283cee1dc1b57a5a48e427fca604140fef9de9e291c5a23ca5886a9",
+  "version": "1.1.0",
+  "frozenAt": "2026-12-21T11:06:16.555Z",
+  "frozenShortId": "3ef5e4629792",
+  "previousV1ShortId": "225899b6e283",
+  "fileCount": 28,
+  "pluginTreeSha256": "3ef5e46297920baa43c04ddac4d3fcd6bb596a945cf391ae22a6855e757550ec",
+  "engineSha256": "1f56877764e8952eb4e12363bf07802357456d9d44d27582829ea4bfba92fa4c",
   "files": {
     "agents/pstack-architect.md": "e93c748450cdf97fdd489896f29356bc4b6a59facd06b11b5acba7b608445458",
     "agents/pstack-builder.md": "42d2b1eac156a688ea8bea56f6d2c4bb89ca0900051ac1942445cec5c44cabbf",
@@ -13,7 +16,7 @@
     "hooks/hooks.json": "5bd7eb65a52d3c894c91877b0c7640de356988dc0034c769b51dcf7973084ab9",
     "hooks/studio-pre-tool-guard.mjs": "8cc3baa90fd3690888b43029d44c8143b85ce1d36a7f6874c929e9c9d4b381e7",
     "hooks.json": "e86c40e33c15378b37ec263cd11f0e1bc41f0527ff4108d7da67833cd74e76aa",
-    "plugin.json": "1db5728e2bfa430e3f9ff0e6699f2aa9c43ae0f394995a264c2856508cb7703b",
+    "plugin.json": "a858f928e8d8096d8fbc13b2b318aca6dd64b376258f5d08fa4db9c0443bc93d",
     "README.md": "aa1ae1acdda3c6ce3589250188d6b5afe06a92a51729eebac3e855e67d349eaf",
     "rules/AGENTS.md": "8db7bf424ea702190e3415807baacac98b9f754568dc3d9b6a0c3eb374f518f8",
     "skills/pstack-architect/SKILL.md": "65b19fec67d1f6b24b84302e980822ddc9ebd91c5ec9c81ec474a804af4dba6c",
@@ -24,13 +27,14 @@
     "skills/pstack-clarify/SKILL.md": "870e5ceb9e46af9a5db717ca1b2fe8db40439dee929c5c61e26017c1697bb76c",
     "skills/pstack-correct/SKILL.md": "508ba7346a92ad24e4abe23a7df9313ad404be669da765a464c8e0b2e5957d49",
     "skills/pstack-handoff/SKILL.md": "b68105342cb7d71ed4866585f6f23af41c7bf2e48718bad7c3100ec15266d1f1",
-    "skills/pstack-mode/scripts/studio-engine.mjs": "320f035f58b81955a18c9d6710693d514fbd308c17a8c5c974878e3e03112d9f",
+    "skills/pstack-mode/scripts/studio-engine.mjs": "1f56877764e8952eb4e12363bf07802357456d9d44d27582829ea4bfba92fa4c",
     "skills/pstack-mode/SKILL.md": "c9c66f2c76445187f718ec3a458337d2cae9f57cc02a1d475a8e1ef32ecda28b",
     "skills/pstack-no-prose/SKILL.md": "1d3d5e2a32621b22965c5fedd9bc1a7d40f8a047e85fa0680558ba1010a549a6",
     "skills/pstack-perf-bench/SKILL.md": "e939d4102eb8101e5a857720bc62f77fe8fc3bf257a0f396b049605070a17054",
     "skills/pstack-swarm/SKILL.md": "4067d0986b1c0dfe05dfe0bc9584bb547e55aa3e7c8108d14d13f5444aecbb80",
     "skills/pstack-verify-builder/SKILL.md": "27b58bc6b58c3b63afed03c25cf7e124f6b92be7c9f1c778b77231abf24901e0",
     "tests/a3-graduation-matrix.test.mjs": "09e074a8d657b8be32c4d3d2b47cd9da2639e0bf346a32b3f57dfc16c44291f8",
-    "tests/studio-e2e-drill.test.mjs": "90cbe8aec25644caa8f11c199a9a66580122191e7d9377b3c481a81044f75d84"
+    "tests/studio-e2e-drill.test.mjs": "90cbe8aec25644caa8f11c199a9a66580122191e7d9377b3c481a81044f75d84",
+    "tests/v1-1-access-fixes.test.mjs": "e576b4d424b44af886898f3997b1dfa15bc5e54867342a60ef5e3b625d745886"
   }
 }

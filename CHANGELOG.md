@@ -2,6 +2,24 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v1.1.0] - 2026-12-21（接入加固与独立复审通过基线 `3ef5e4629792`）
+
+### 核心升级（保留原 V1 全部 28 项毕业回归，新增 5 项接入/安全/多语言回归，共 33/33 全绿）
+- **核心插件升级（28 文件，纯 LF）**：
+  - 整树 SHA-256：`3ef5e46297920baa43c04ddac4d3fcd6bb596a945cf391ae22a6855e757550ec`
+  - 核心引擎 `studio-engine.mjs` SHA-256：`1f56877764e8952eb4e12363bf07802357456d9d44d27582829ea4bfba92fa4c`
+  - 新增 `tests/v1-1-access-fixes.test.mjs`，与原有 `a3-graduation-matrix.test.mjs`、`studio-e2e-drill.test.mjs` 共同构成 **33 项官方回归矩阵**（0 fail / 0 skipped / 0 todo）。
+- **1. 可信私密路径排除与全路径段级链接/Junction 阻断**：
+  - 引擎在枚举、读文件、源文件指纹、首败快照、断点、外部结果核验、临时副本和打包校验前统一执行路径安全策略，段级 `lstatSync` + `realpathSync` 阻断父目录符号链接与 Windows Junction 绕入敏感目录，同时完整保留普通源码变更检测。
+  - `latest.json`、`history.jsonl`、`targetPath`、`receiptPath` 在引擎与 `SessionStart` 钩子侧执行一致的防绕入拦截；外部结果路径受阻时保留待核验状态（`blockedByPathPolicy: true, doNotRepeat: true`），不判完成、不重复执行。
+- **2. 跨窗口断点读写契约全面统一**：
+  - 引擎、`SessionStart` 钩子、全局规则、项目初始化工具与项目治理模板统一对齐 `.audit/checkpoints/latest.json`；支持未完结任务脱敏提醒续跑、已完结不误续、损坏或旧格式错位显式告警，且绝不跨窗继承旧窗口权限、令牌或敏感内容。
+- **3. 多语言原生测试逐条需求绑定验收**：
+  - 打通 Rust (`cargo test`)、Flutter (`flutter test`)、Python (`python -m pytest` / `python -m unittest`) 与 `npm run test:*` 原生测试解析与反事实重引入拦截；
+  - 废除“一条测试通过即整单放行”漏洞，改为按每条需求绑定真实执行的用例、输入、预期与可核验结果（无关测试或只测一半一律拒交），同时严拒 `py_compile`、`cargo check`、`flutter analyze` 等仅语法检查与纯文本阅读冒充业务验收。
+- **安装器与自检同步升级**：
+  - `scripts/install.mjs`、`scripts/verify-install.mjs` 与 `tests/portable-kit.test.mjs` 全面升级校验 `3ef5e4629792`（28 文件 + 33 项官方回归）。
+
 ## [v1.0.0] - 2026-12-21（毕业基线 `225899b6e283`）
 
 ### 核心包含

@@ -23,12 +23,25 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { pathToFileURL } from 'node:url';
 
 const SECRET_RE = /([?&]?(?:api[_-]?key|secret|passphrase|token|leaseToken|password|signature|private[_-]?key)["']?\s*[=:]\s*["']?)[^\s&,'")\}]+/gi;
-const IGNORED_DIRS = new Set(['.audit', '.git', 'node_modules', 'target', 'dist', 'build', '__pycache__', '.venv', '.cache']);
+const IGNORED_DIRS = new Set(['.audit', '.git', 'node_modules', 'target', 'dist', 'build', '__pycache__', '.venv', 'venv', '.cache', '.dart_tool', '.tools']);
+const BUILT_IN_PRIVATE_DIR_NAMES = new Set(['private-signing', '.ssh', '.gnupg', 'secrets']);
+const BUILT_IN_PRIVATE_PATH_RES = [
+  /(?:^|\/)mengren\/private(?:\/|$)/i,
+  /(?:^|\/)private-signing(?:\/|$)/i,
+  /(?:^|\/)(?:\.ssh|\.gnupg)(?:\/|$)/i,
+];
+const PROTECTED_BUSINESS_ROOTS = new Set([
+  'src', 'app', 'lib', 'bin', 'scripts', 'tests', 'test', 'crates', 'packages',
+  'server', 'client', 'web', 'android', 'ios', 'windows', 'xiyue', 'source',
+  'public', 'assets', 'docs', 'config', 'core', 'modules',
+]);
+const SENSITIVE_EXCLUSION_SEGMENT_RE = /(?:private|secret|signing|keystore|credential|cert|vault|token)/i;
+const DISALLOWED_EXCLUSION_EXT_RE = /\.(?:mjs|cjs|js|jsx|ts|tsx|rs|py|dart|go|java|kt|c|cc|cpp|h|hpp|cs|ps1|sh|bat|cmd|json|yaml|yml|toml|md|txt|html|css|vue|svelte)$/i;
 const TIDY_TEMP_FILE_RE = /\.(?:bak|orig|tmp|swp|swo)$/i;
-const TEST_FILE_RE = /(?:^|\/)(?:test[s]?\/.*(?:\.test|\.spec|_test)?\.[a-z0-9]+|.*(?:\.test|\.spec|_test)\.[a-z0-9]+)$/i;
+const TEST_FILE_RE = /(?:^|\/)(?:test[s]?\/.*(?:\.test|\.spec|_test)?\.[a-z0-9]+|.*(?:\.test|\.spec|_test)\.[a-z0-9]+|test_[^/]+\.py)$/i;
 const STRICT_TEST_ENTRY_RE = /(?:^|\/)(?:.*(?:\.test|\.spec|_test)\.(?:mjs|cjs|js|ts|jsx|tsx))$/i;
-const SOURCE_CODE_EXT_RE = /\.(?:mjs|cjs|js|jsx|ts|tsx|rs|py|go|java|kt|c|cc|cpp|h|hpp|cs)$/i;
-const SYNTAX_ONLY_FLAG_RE = /^(?:--check|-c|--syntax-only|--dry-run|--list|--parse-only)$/i;
+const SOURCE_CODE_EXT_RE = /\.(?:mjs|cjs|js|jsx|ts|tsx|rs|py|dart|go|java|kt|c|cc|cpp|h|hpp|cs)$/i;
+const SYNTAX_ONLY_FLAG_RE = /^(?:--check|--syntax-only|--dry-run|--list|--parse-only)$/i;
 
 export function scrubText(s) {
   return String(s ?? '')
@@ -1593,12 +1606,14 @@ function assessReadOnlyCommandSafety(root, verifyCmd, verifyArgs, projectFileRel
     }
   }
 
+  const policy = loadTrustedProjectExclusions(root);
+  const rootReal = realpathSafe(root);
   for (const rel of projectFileRelList) {
-    const full = join(root, rel);
+    const entryCheck = inspectSafeProjectEntry(root, rootReal, rel, policy);
+    if (!entryCheck.allowed || !entryCheck.lst?.isFile()) continue;
     try {
-      const st = statSync(full);
-      if (!st.isFile() || st.size > 2 * 1024 * 1024) continue;
-      const content = readFileSync(full, 'utf8');
+      if (entryCheck.lst.size > 2 * 1024 * 1024) continue;
+      const content = readFileSync(entryCheck.abs, 'utf8');
       if (matchesRootRef(content)) {
         detectedRefs.push(`PROJECT_FILE_REFERENCES_ORIGINAL_PATH:${rel}`);
       }
@@ -1730,21 +1745,147 @@ export function assertStudioFencing({ coordDir, resource, token, generation, now
   return true;
 }
 
+function normalizeRelForPolicy(raw) {
+  return String(raw || '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/^\/+|\/+$/g, '');
+}
+
+function loadTrustedProjectExclusions(projectDir) {
+  const root = resolve(projectDir);
+  const accepted = [];
+  const rejected = [];
+  const profilePath = join(root, '.agents', 'studio-project.json');
+  if (existsSync(profilePath)) {
+    try {
+      const lst = lstatSync(profilePath);
+      if (!lst.isSymbolicLink() && lst.isFile()) {
+        const doc = JSON.parse(readFileSync(profilePath, 'utf8'));
+        const rawList = Array.isArray(doc?.excludedSensitivePaths) ? doc.excludedSensitivePaths : [];
+        for (const raw of rawList) {
+          const norm = normalizeRelForPolicy(raw);
+          if (!norm || norm === '.' || isAbsolute(String(raw || '')) || norm.includes('..') || /[*?[\]{}]/.test(norm)) {
+            rejected.push({ raw, reason: 'INVALID_OR_WILDCARD_EXCLUSION' });
+            continue;
+          }
+          const segs = norm.split('/').filter(Boolean);
+          const firstSeg = segs[0].toLowerCase();
+          const lastSeg = segs[segs.length - 1].toLowerCase();
+          if (segs.length === 1 && PROTECTED_BUSINESS_ROOTS.has(firstSeg)) {
+            rejected.push({ raw, reason: 'PROTECTED_BUSINESS_ROOT_CANNOT_BE_EXCLUDED' });
+            continue;
+          }
+          if (DISALLOWED_EXCLUSION_EXT_RE.test(lastSeg)) {
+            rejected.push({ raw, reason: 'SOURCE_OR_REGULAR_FILE_CANNOT_BE_EXCLUDED' });
+            continue;
+          }
+          if (!segs.some((s) => SENSITIVE_EXCLUSION_SEGMENT_RE.test(s))) {
+            rejected.push({ raw, reason: 'EXCLUSION_MUST_BE_EXPLICIT_SENSITIVE_DIRECTORY' });
+            continue;
+          }
+          accepted.push(norm.toLowerCase());
+        }
+      }
+    } catch {}
+  }
+  return {
+    accepted: [...new Set(accepted)],
+    rejected,
+  };
+}
+
+function isExcludedRelativePath(relPath, absPath, policy) {
+  const rel = normalizeRelForPolicy(relPath);
+  const relLower = rel.toLowerCase();
+  const absLower = normalizePathForScan(absPath || '');
+  if (relLower) {
+    const segs = relLower.split('/');
+    for (const seg of segs) {
+      if (IGNORED_DIRS.has(seg) || BUILT_IN_PRIVATE_DIR_NAMES.has(seg)) {
+        return { excluded: true, reason: 'IGNORED_OR_PRIVATE_DIR' };
+      }
+    }
+    for (const re of BUILT_IN_PRIVATE_PATH_RES) {
+      if (re.test(relLower)) return { excluded: true, reason: 'BUILT_IN_PRIVATE_PATH' };
+    }
+    if (policy && Array.isArray(policy.accepted)) {
+      for (const prefix of policy.accepted) {
+        if (relLower === prefix || relLower.startsWith(`${prefix}/`)) {
+          return { excluded: true, reason: 'TRUSTED_PROJECT_SENSITIVE_EXCLUSION' };
+        }
+      }
+    }
+  }
+  if (absLower) {
+    for (const re of BUILT_IN_PRIVATE_PATH_RES) {
+      if (re.test(absLower)) return { excluded: true, reason: 'BUILT_IN_PRIVATE_ABS_PATH' };
+    }
+  }
+  return { excluded: false, reason: null };
+}
+
+function inspectSafeProjectEntry(root, rootReal, relPath, policy) {
+  const inside = resolveInside(root, relPath);
+  if (!inside) return { allowed: false, reason: 'OUTSIDE_PROJECT_ROOT', rel: normalizeRelForPolicy(relPath), abs: null, lst: null };
+  const lexical = isExcludedRelativePath(inside.rel, inside.abs, policy);
+  if (lexical.excluded) {
+    return { allowed: false, reason: lexical.reason, rel: inside.rel, abs: inside.abs, lst: null };
+  }
+  let lst;
+  try {
+    lst = lstatSync(inside.abs);
+  } catch {
+    return { allowed: false, reason: 'STAT_FAILED', rel: inside.rel, abs: inside.abs, lst: null };
+  }
+  if (lst.isSymbolicLink()) {
+    return { allowed: false, reason: 'SYMLINK_OR_JUNCTION_BLOCKED', rel: inside.rel, abs: inside.abs, lst };
+  }
+  const realTarget = realpathSafe(inside.abs);
+  const expectedReal = resolve(rootReal, inside.rel);
+  const realRelFromRoot = relative(rootReal, realTarget).replace(/\\/g, '/');
+  if (!realRelFromRoot || realRelFromRoot.startsWith('..') || isAbsolute(realRelFromRoot)) {
+    return { allowed: false, reason: 'REALPATH_ESCAPES_PROJECT_ROOT', rel: inside.rel, abs: inside.abs, lst };
+  }
+  if (normalizePathForScan(realTarget) !== normalizePathForScan(expectedReal)) {
+    return { allowed: false, reason: 'REPARSE_OR_LINK_REDIRECT_BLOCKED', rel: inside.rel, abs: inside.abs, lst };
+  }
+  const realCheck = isExcludedRelativePath(realRelFromRoot, realTarget, policy);
+  if (realCheck.excluded) {
+    return { allowed: false, reason: 'REALPATH_TARGETS_EXCLUDED_PRIVATE_PATH', rel: inside.rel, abs: inside.abs, lst };
+  }
+  return { allowed: true, reason: null, rel: inside.rel, abs: inside.abs, lst };
+}
+
+export function evaluatePathExclusionPolicy(projectDir) {
+  const root = resolve(projectDir);
+  const policy = loadTrustedProjectExclusions(root);
+  return {
+    rootDir: root,
+    builtInPrivatePaths: ['mengren/private', 'private-signing', '.ssh', '.gnupg', 'secrets'],
+    acceptedProjectExclusions: policy.accepted,
+    rejectedProjectExclusions: policy.rejected,
+  };
+}
+
 export function collectProjectSourceHashes(projectDir) {
   const root = resolve(projectDir);
+  const rootReal = realpathSafe(root);
+  const policy = loadTrustedProjectExclusions(root);
+  if (isExcludedRelativePath('', rootReal, policy).excluded) return {};
   const hashes = {};
   const walk = (dir) => {
     if (!existsSync(dir)) return;
     const entries = readdirSync(dir).sort();
     for (const entry of entries) {
-      if (IGNORED_DIRS.has(entry)) continue;
       const full = join(dir, entry);
-      const st = statSync(full);
-      if (st.isDirectory()) {
-        walk(full);
-      } else if (st.isFile()) {
-        const rel = relative(root, full).replace(/\\/g, '/');
-        hashes[rel] = sha256File(full);
+      const rel = relative(root, full).replace(/\\/g, '/');
+      const check = inspectSafeProjectEntry(root, rootReal, rel, policy);
+      if (!check.allowed) continue;
+      if (check.lst.isDirectory()) {
+        walk(check.abs);
+      } else if (check.lst.isFile()) {
+        hashes[check.rel] = sha256File(check.abs);
       }
     }
   };
@@ -1754,13 +1895,15 @@ export function collectProjectSourceHashes(projectDir) {
 
 function captureSmallSourceContents(projectDir, fileHashes) {
   const root = resolve(projectDir);
+  const rootReal = realpathSafe(root);
+  const policy = loadTrustedProjectExclusions(root);
   const snap = {};
   for (const rel of Object.keys(fileHashes || {})) {
-    const full = join(root, rel);
+    const check = inspectSafeProjectEntry(root, rootReal, rel, policy);
+    if (!check.allowed || !check.lst?.isFile()) continue;
     try {
-      const st = statSync(full);
-      if (st.isFile() && st.size <= 512 * 1024) {
-        snap[rel] = readFileSync(full, 'utf8');
+      if (check.lst.size <= 512 * 1024) {
+        snap[check.rel] = readFileSync(check.abs, 'utf8');
       }
     } catch {}
   }
@@ -1835,22 +1978,67 @@ function stripAnsiAndDuration(rawName) {
     .trim();
 }
 
-function extractReferencedTestRelPaths(root, args) {
+function isRustUnitTestSource(absPath) {
+  if (!absPath || !/\.rs$/i.test(absPath) || !existsSync(absPath)) return false;
+  try {
+    return /#\[\s*(?:tokio::)?test\b/.test(readFileSync(absPath, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+function isAcceptedRegressionTestFile(root, relPath) {
+  const norm = String(relPath || '').replace(/\\/g, '/');
+  if (TEST_FILE_RE.test(norm) || STRICT_TEST_ENTRY_RE.test(norm)) return true;
+  if (/\.rs$/i.test(norm)) return isRustUnitTestSource(join(root, norm));
+  return false;
+}
+
+function extractReferencedTestRelPaths(root, args, cmd = '') {
   const out = [];
   const argArr = Array.isArray(args) ? args : [];
   const hasNodeTestFlag = argArr.some((x) => String(x || '').trim() === '--test' || String(x || '').trim().startsWith('--test='));
+  const baseCmd = basename(String(cmd || '')).toLowerCase();
+  const isCargoTest = /^cargo(?:\.exe)?$/i.test(baseCmd) && argArr.some((a) => a.trim() === 'test');
   for (const arg of argArr) {
     const s = String(arg || '').trim();
     if (!s || s.startsWith('-')) continue;
-    const candidate = isAbsolute(s) ? relative(root, s).replace(/\\/g, '/') : s.replace(/\\/g, '/').replace(/^\.\//, '');
-    const full = join(root, candidate);
-    if (
-      !candidate.startsWith('..') &&
-      existsSync(full) &&
-      statSync(full).isFile() &&
-      (TEST_FILE_RE.test(candidate) || STRICT_TEST_ENTRY_RE.test(candidate) || (hasNodeTestFlag && SOURCE_CODE_EXT_RE.test(candidate)))
-    ) {
-      out.push(candidate);
+    const rawCandidate = isAbsolute(s) ? relative(root, s).replace(/\\/g, '/') : s.replace(/\\/g, '/').replace(/^\.\//, '');
+    const candidates = [rawCandidate];
+    if (!rawCandidate.startsWith('app/') && !isAbsolute(s)) {
+      candidates.push(`app/${rawCandidate}`);
+    }
+    for (const candidate of candidates) {
+      const full = join(root, candidate);
+      if (
+        !candidate.startsWith('..') &&
+        existsSync(full) &&
+        statSync(full).isFile() &&
+        (TEST_FILE_RE.test(candidate) || STRICT_TEST_ENTRY_RE.test(candidate) || (hasNodeTestFlag && SOURCE_CODE_EXT_RE.test(candidate)))
+      ) {
+        out.push(candidate);
+        break;
+      }
+    }
+  }
+  if (isCargoTest && out.length === 0) {
+    const policy = loadTrustedProjectExclusions(root);
+    const rootReal = realpathSafe(root);
+    const cargoCandidates = [];
+    const testsDir = join(root, 'tests');
+    if (existsSync(testsDir)) {
+      try {
+        for (const f of readdirSync(testsDir).sort()) {
+          if (/\.rs$/i.test(f)) cargoCandidates.push(`tests/${f}`);
+        }
+      } catch {}
+    }
+    for (const rel of ['src/lib.rs', 'src/main.rs']) {
+      if (isRustUnitTestSource(join(root, rel))) cargoCandidates.push(rel);
+    }
+    for (const rel of cargoCandidates) {
+      const check = inspectSafeProjectEntry(root, rootReal, rel, policy);
+      if (check.allowed && check.lst?.isFile()) out.push(check.rel);
     }
   }
   return [...new Set(out)];
@@ -1861,6 +2049,46 @@ function scanTestFileSourceMarkers(absPath) {
     return { hasSkipOrTodoMarker: false, declaredCases: [] };
   }
   const content = readFileSync(absPath, 'utf8');
+  const lower = absPath.toLowerCase();
+  if (lower.endsWith('.py')) {
+    const nonComment = content
+      .split(/\r?\n/)
+      .filter((l) => !/^\s*#/.test(l))
+      .join('\n');
+    const hasSkipOrTodoMarker =
+      /@\s*(?:unittest\s*\.\s*skip(?:If|Unless)?|pytest\s*\.\s*mark\s*\.\s*(?:skip(?:if)?|xfail))\b/.test(nonComment) ||
+      /\bself\s*\.\s*skipTest\s*\(/.test(nonComment) ||
+      /\bpytest\s*\.\s*(?:skip|xfail)\s*\(/.test(nonComment);
+    const declaredCases = [];
+    for (const m of nonComment.matchAll(/^\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(/gm)) {
+      declaredCases.push(m[1]);
+    }
+    return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)] };
+  }
+  if (lower.endsWith('.rs')) {
+    const nonComment = content
+      .split(/\r?\n/)
+      .filter((l) => !/^\s*\/\//.test(l))
+      .join('\n');
+    const hasSkipOrTodoMarker = /#\[\s*ignore(?:\s*=|\s*\(|\s*\])/.test(nonComment);
+    const declaredCases = [];
+    for (const m of nonComment.matchAll(/#\[\s*(?:tokio::)?test\b[^\]]*\]\s*(?:(?:#\[[^\]]*\]\s*)*)(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(/gm)) {
+      declaredCases.push(m[1]);
+    }
+    return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)] };
+  }
+  if (lower.endsWith('.dart')) {
+    const nonComment = content
+      .split(/\r?\n/)
+      .filter((l) => !/^\s*\/\//.test(l))
+      .join('\n');
+    const hasSkipOrTodoMarker = /\bskip\s*:\s*(?!false\b)(?:true|['"`])/i.test(nonComment);
+    const declaredCases = [];
+    for (const m of nonComment.matchAll(/\b(?:test|testWidgets)\s*\(\s*(['"`])((?:\\.|(?!\1).)+)\1/g)) {
+      if (m[2]?.trim()) declaredCases.push(m[2].trim());
+    }
+    return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)] };
+  }
   const hasSkipOrTodoMarker =
     /\b(?:test|it|describe)\s*\.\s*(?:skip|todo)\s*\(/.test(content) ||
     /\{\s*(?:skip|todo)\s*:\s*(?:true|['"`])/i.test(content);
@@ -1873,18 +2101,484 @@ function scanTestFileSourceMarkers(absPath) {
   return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)] };
 }
 
+function detectCommandSemantics(cmd, argList) {
+  const baseCmd = basename(String(cmd || '')).toLowerCase();
+  const isNode = /^node(?:\.exe)?$/i.test(baseCmd);
+  const isPython = /^(?:python(?:\d+(?:\.\d+)?)?|py)(?:\.exe)?$/i.test(baseCmd);
+  const isCargo = /^cargo(?:\.exe)?$/i.test(baseCmd);
+  const isFlutterOrDart = /^(?:flutter|dart)(?:\.exe|\.bat|\.cmd)?$/i.test(baseCmd);
+  const isShell = /^(?:powershell|pwsh|cmd|bash|sh)(?:\.exe)?$/i.test(baseCmd);
+  const joinedArgs = argList.join(' ');
+  const mIdx = argList.findIndex((a) => a.trim() === '-m');
+  const pyModule = mIdx >= 0 && argList[mIdx + 1] ? argList[mIdx + 1].trim().toLowerCase() : '';
+
+  const isReadOnlyTextCmd =
+    /^(?:cat|type|head|tail|more|less|grep|rg|findstr|get-content|select-string)(?:\.exe)?$/i.test(baseCmd) ||
+    (isShell &&
+      /\b(?:get-content|select-string|readfilesync|test-path|type|cat|head|tail|findstr)\b/i.test(joinedArgs) &&
+      !/\b(?:pytest|unittest|cargo\s+test|flutter(?:\.ps1|\.bat)?\s+test|dart\s+test|--test)\b/i.test(joinedArgs));
+
+  const isSyntaxFlag =
+    argList.some((a) => SYNTAX_ONLY_FLAG_RE.test(a.trim())) ||
+    (isNode && argList.some((a) => a.trim() === '-c')) ||
+    (isPython && /^(?:py_compile|compileall|ast)$/.test(pyModule)) ||
+    (/^tsc(?:\.cmd|\.exe)?$/i.test(baseCmd) && argList.some((a) => a.trim() === '--noEmit')) ||
+    (isCargo && argList.some((a) => /^(?:check|clippy|metadata)$/i.test(a.trim())) && !argList.some((a) => a.trim() === 'test')) ||
+    ((isFlutterOrDart || /flutter\.ps1/i.test(joinedArgs)) && argList.some((a) => a.trim() === 'analyze') && !argList.some((a) => a.trim() === 'test'));
+
+  const isSyntaxOnly = Boolean(isSyntaxFlag || isReadOnlyTextCmd);
+
+  let runnerKind = 'none';
+  if (!isSyntaxOnly) {
+    if (isCargo && argList.some((a) => a.trim() === 'test')) {
+      runnerKind = 'cargo';
+    } else if (
+      (isFlutterOrDart && argList.some((a) => a.trim() === 'test')) ||
+      (/flutter(?:\.ps1|\.bat|\.cmd)?/i.test(joinedArgs) && argList.some((a) => a.trim() === 'test')) ||
+      argList.some((a) => /_test\.dart$/i.test(a.replace(/\\/g, '/')))
+    ) {
+      runnerKind = 'flutter';
+    } else if (/^pytest(?:\.exe|\.cmd)?$/i.test(baseCmd) || (isPython && (pyModule === 'pytest' || argList.some((a) => /(?:^|[\\/])pytest(?:\.py)?$/i.test(a))))) {
+      runnerKind = 'pytest';
+    } else if (isPython && pyModule === 'unittest') {
+      runnerKind = 'unittest';
+    } else if (
+      argList.some((a) => a === '--test' || a.startsWith('--test=') || a === 'test' || /^test:[a-z0-9:_-]+$/i.test(a)) ||
+      /\b(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run\s+)?test(?::[a-z0-9:_-]+)?\b/i.test(joinedArgs) ||
+      /^(?:vitest|jest)(?:\.exe|\.cmd)?$/i.test(baseCmd) ||
+      argList.some((a) => STRICT_TEST_ENTRY_RE.test(a.replace(/\\/g, '/')))
+    ) {
+      runnerKind = 'node';
+    }
+  }
+  return {
+    baseCmd,
+    isSyntaxOnly,
+    isReadOnlyTextInspection: isReadOnlyTextCmd,
+    runnerKind,
+    isTestRunner: runnerKind !== 'none',
+  };
+}
+
+function parseCargoOutput(lines, cleanText) {
+  const passedCases = [];
+  const failedCases = [];
+  const skippedCases = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const okM = /^test\s+(.+?)\s+\.\.\.\s+ok\b/.exec(line);
+    if (okM) {
+      passedCases.push(okM[1].trim());
+      continue;
+    }
+    const failM = /^test\s+(.+?)\s+\.\.\.\s+FAILED\b/.exec(line);
+    if (failM) {
+      failedCases.push(failM[1].trim());
+      continue;
+    }
+    const ignM = /^test\s+(.+?)\s+\.\.\.\s+ignored\b/.exec(line);
+    if (ignM) {
+      skippedCases.push(ignM[1].trim());
+    }
+  }
+  let discoveredTotal = 0;
+  for (const m of cleanText.matchAll(/^running\s+(\d+)\s+tests?\b/gim)) {
+    discoveredTotal += Number.parseInt(m[1], 10) || 0;
+  }
+  let hasSummary = false;
+  let passedTotal = 0;
+  let failedTotal = 0;
+  let ignoredTotal = 0;
+  for (const m of cleanText.matchAll(
+    /^test result:\s*(?:ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;\s+(\d+)\s+measured;\s+(\d+)\s+filtered out/gim,
+  )) {
+    hasSummary = true;
+    passedTotal += Number.parseInt(m[1], 10) || 0;
+    failedTotal += Number.parseInt(m[2], 10) || 0;
+    ignoredTotal += Number.parseInt(m[3], 10) || 0;
+  }
+  const realPassedCount = hasSummary ? passedTotal : passedCases.length;
+  const failCount = Math.max(failedTotal, failedCases.length);
+  const skipCount = Math.max(ignoredTotal, skippedCases.length);
+  const discoveredCount = Math.max(discoveredTotal, realPassedCount + failCount + skipCount);
+  return {
+    discoveredCount,
+    realPassedCount,
+    failCount,
+    skipCount,
+    todoCount: 0,
+    cancelledCount: 0,
+    passedCases,
+    failedCases,
+    skippedCases,
+    todoCases: [],
+  };
+}
+
+function parseFlutterOutput(lines) {
+  const passedCases = [];
+  const failedCases = [];
+  const skippedCases = [];
+  const testsById = new Map();
+  let jsonEventCount = 0;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) continue;
+    try {
+      const ev = JSON.parse(trimmed);
+      if (!ev || typeof ev !== 'object' || !ev.type) continue;
+      jsonEventCount++;
+      if (ev.type === 'testStart' && ev.test && typeof ev.test.id === 'number') {
+        const name = String(ev.test.name || '').trim();
+        if (name && !/^loading\s+/i.test(name) && !/^\((?:setUpAll|tearDownAll)\)$/i.test(name)) {
+          testsById.set(ev.test.id, name);
+        }
+      } else if (ev.type === 'testDone' && typeof ev.testID === 'number') {
+        if (ev.hidden) continue;
+        const name = testsById.get(ev.testID);
+        if (!name) continue;
+        if (ev.skipped) skippedCases.push(name);
+        else if (ev.result === 'success') passedCases.push(name);
+        else failedCases.push(name);
+      }
+    } catch {}
+  }
+  if (jsonEventCount > 0) {
+    const realPassedCount = passedCases.length;
+    const failCount = failedCases.length;
+    const skipCount = skippedCases.length;
+    return {
+      discoveredCount: realPassedCount + failCount + skipCount,
+      realPassedCount,
+      failCount,
+      skipCount,
+      todoCount: 0,
+      cancelledCount: 0,
+      passedCases,
+      failedCases,
+      skippedCases,
+      todoCases: [],
+    };
+  }
+
+  let prevPass = 0;
+  let prevSkip = 0;
+  let prevFail = 0;
+  let maxPass = 0;
+  let maxSkip = 0;
+  let maxFail = 0;
+  let activeName = '';
+  const isMetaTitle = (msg) =>
+    !msg ||
+    /^(?:loading|compiling)\s+/i.test(msg) ||
+    /^\((?:setUpAll|tearDownAll)\)$/i.test(msg) ||
+    /^(?:All tests passed!|Some tests failed\.|No tests ran\.?)$/i.test(msg);
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const m = /^\d{2}:\d{2}\s+\+(\d+)(?:\s+~(\d+))?(?:\s+-(\d+))?:\s*(.*)$/.exec(line);
+    if (!m) continue;
+    const p = Number.parseInt(m[1], 10) || 0;
+    const s = m[2] ? Number.parseInt(m[2], 10) || 0 : 0;
+    const f = m[3] ? Number.parseInt(m[3], 10) || 0 : 0;
+    const msg = String(m[4] || '').trim();
+    const isErrLine = /\[E\]\s*$/.test(msg);
+    const isSkipLine = /\(skipped\)\s*$/i.test(msg);
+    const cleanMsg = msg.replace(/\s*(?:\[E\]|\(skipped\))\s*$/i, '').trim();
+
+    if (p > prevPass && activeName) {
+      passedCases.push(activeName);
+      activeName = '';
+    }
+    if (s > prevSkip || isSkipLine) {
+      const target = isSkipLine && !isMetaTitle(cleanMsg) ? cleanMsg : activeName;
+      if (target) skippedCases.push(target);
+      if (target === activeName) activeName = '';
+    }
+    if (f > prevFail || isErrLine) {
+      const target = isErrLine && !isMetaTitle(cleanMsg) ? cleanMsg : activeName;
+      if (target) failedCases.push(target);
+      if (target === activeName) activeName = '';
+    }
+
+    prevPass = p;
+    prevSkip = s;
+    prevFail = f;
+    if (p > maxPass) maxPass = p;
+    if (s > maxSkip) maxSkip = s;
+    if (f > maxFail) maxFail = f;
+
+    if (!isErrLine && !isSkipLine && !isMetaTitle(cleanMsg)) {
+      activeName = cleanMsg;
+    }
+  }
+  const realPassedCount = Math.max(maxPass, passedCases.length);
+  const skipCount = Math.max(maxSkip, skippedCases.length);
+  const failCount = Math.max(maxFail, failedCases.length);
+  return {
+    discoveredCount: realPassedCount + skipCount + failCount,
+    realPassedCount,
+    failCount,
+    skipCount,
+    todoCount: 0,
+    cancelledCount: 0,
+    passedCases,
+    failedCases,
+    skippedCases,
+    todoCases: [],
+  };
+}
+
+function parsePytestOutput(lines, cleanText) {
+  const passedCases = [];
+  const failedCases = [];
+  const skippedCases = [];
+  const todoCases = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const m1 = /^([^\s]+::[^\s]+)\s+(PASSED|FAILED|SKIPPED|XFAIL|XPASS|ERROR)\b/.exec(line);
+    if (m1) {
+      const name = m1[1].trim();
+      const st = m1[2];
+      if (st === 'PASSED' || st === 'XPASS') passedCases.push(name);
+      else if (st === 'FAILED' || st === 'ERROR') failedCases.push(name);
+      else if (st === 'SKIPPED') skippedCases.push(name);
+      else if (st === 'XFAIL') todoCases.push(name);
+      continue;
+    }
+    const m2 = /^(PASSED|FAILED|SKIPPED|XFAIL|XPASS|ERROR)\s+([^\s]+::[^\s]+)(?:\s+-.*)?$/.exec(line);
+    if (m2) {
+      const st = m2[1];
+      const name = m2[2].trim();
+      if (st === 'PASSED' || st === 'XPASS') passedCases.push(name);
+      else if (st === 'FAILED' || st === 'ERROR') failedCases.push(name);
+      else if (st === 'SKIPPED') skippedCases.push(name);
+      else if (st === 'XFAIL') todoCases.push(name);
+    }
+  }
+
+  let summaryLine = '';
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i].trim();
+    if (/\bin\s+\d+(?:\.\d+)?s\b/i.test(l) && /\b(?:passed|failed|skipped|errors?|xfailed|xpassed|no tests ran)\b/i.test(l)) {
+      summaryLine = l;
+      break;
+    }
+  }
+  const getCount = (re) => {
+    const m = re.exec(summaryLine);
+    return m ? Number.parseInt(m[1], 10) : null;
+  };
+  const noTestsRan = /\bno tests ran\b/i.test(summaryLine) || /\bcollected\s+0\s+items\b/i.test(cleanText);
+  const sumPass = getCount(/\b(\d+)\s+passed\b/i);
+  const sumFail = getCount(/\b(\d+)\s+failed\b/i);
+  const sumErr = getCount(/\b(\d+)\s+errors?\b/i);
+  const sumSkip = getCount(/\b(\d+)\s+skipped\b/i);
+  const sumXfail = getCount(/\b(\d+)\s+xfailed\b/i);
+  const collectedM = /\bcollected\s+(\d+)\s+items?\b/i.exec(cleanText);
+  const collected = collectedM ? Number.parseInt(collectedM[1], 10) : 0;
+
+  const realPassedCount = noTestsRan ? 0 : (sumPass !== null ? sumPass : passedCases.length);
+  const failCount = Math.max((sumFail ?? 0) + (sumErr ?? 0), failedCases.length);
+  const skipCount = Math.max(sumSkip ?? 0, skippedCases.length);
+  const todoCount = Math.max(sumXfail ?? 0, todoCases.length);
+  const discoveredCount = Math.max(collected, realPassedCount + failCount + skipCount + todoCount);
+
+  return {
+    discoveredCount,
+    realPassedCount,
+    failCount,
+    skipCount,
+    todoCount,
+    cancelledCount: 0,
+    passedCases,
+    failedCases,
+    skippedCases,
+    todoCases,
+  };
+}
+
+function parseUnittestOutput(lines, cleanText) {
+  const passedCases = [];
+  const failedCases = [];
+  const skippedCases = [];
+  const todoCases = [];
+
+  let pendingCaseId = '';
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const vM = /^([A-Za-z0-9_.-]+(?:\s+\([^)]+\))?)\s+\.\.\.\s+(ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)\s*$/i.exec(line);
+    if (vM) {
+      const name = vM[1].trim();
+      const st = vM[2].toLowerCase();
+      if (st === 'ok') passedCases.push(name);
+      else if (st === 'fail' || st === 'error' || st === 'unexpected success') failedCases.push(name);
+      else if (st.startsWith('skipped')) skippedCases.push(name);
+      else if (st === 'expected failure') todoCases.push(name);
+      pendingCaseId = '';
+      continue;
+    }
+    const headOnlyM = /^([A-Za-z0-9_.-]+\s+\([A-Za-z0-9_.]+\))$/.exec(line);
+    if (headOnlyM) {
+      pendingCaseId = headOnlyM[1].trim();
+      continue;
+    }
+    if (pendingCaseId) {
+      const docStatusM = /\.\.\.\s+(ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)\s*$/i.exec(line);
+      if (docStatusM) {
+        const st = docStatusM[1].toLowerCase();
+        if (st === 'ok') passedCases.push(pendingCaseId);
+        else if (st === 'fail' || st === 'error' || st === 'unexpected success') failedCases.push(pendingCaseId);
+        else if (st.startsWith('skipped')) skippedCases.push(pendingCaseId);
+        else if (st === 'expected failure') todoCases.push(pendingCaseId);
+        pendingCaseId = '';
+        continue;
+      }
+      pendingCaseId = '';
+    }
+    const tbM = /^(?:FAIL|ERROR):\s+([A-Za-z0-9_.-]+(?:\s+\([^)]+\))?)\s*$/.exec(line);
+    if (tbM) {
+      failedCases.push(tbM[1].trim());
+    }
+  }
+
+  let ranCount = 0;
+  for (const m of cleanText.matchAll(/^Ran\s+(\d+)\s+tests?\s+in\s+[\d.]+s/gim)) {
+    ranCount = Number.parseInt(m[1], 10) || 0;
+  }
+  const noTests = /^NO TESTS RAN\b/im.test(cleanText);
+  const okM = /^OK(?:\s*\(([^)]+)\))?\s*$/im.exec(cleanText);
+  const failM = /^FAILED\s*\(([^)]+)\)\s*$/im.exec(cleanText);
+
+  const extractDetail = (detailStr, key) => {
+    if (!detailStr) return 0;
+    const m = new RegExp(`\\b${key}\\s*=\\s*(\\d+)`, 'i').exec(detailStr);
+    return m ? Number.parseInt(m[1], 10) : 0;
+  };
+
+  let skipCount = skippedCases.length;
+  let todoCount = todoCases.length;
+  let failCount = failedCases.length;
+  let realPassedCount = passedCases.length;
+
+  if (noTests || ranCount === 0) {
+    realPassedCount = 0;
+  } else if (okM) {
+    const d = okM[1] || '';
+    const s = extractDetail(d, 'skipped');
+    const xf = extractDetail(d, 'expected failures');
+    skipCount = Math.max(skipCount, s);
+    todoCount = Math.max(todoCount, xf);
+    realPassedCount = Math.max(0, ranCount - skipCount - todoCount);
+  } else if (failM) {
+    const d = failM[1] || '';
+    const f = extractDetail(d, 'failures');
+    const e = extractDetail(d, 'errors');
+    const u = extractDetail(d, 'unexpected successes');
+    const s = extractDetail(d, 'skipped');
+    const xf = extractDetail(d, 'expected failures');
+    failCount = Math.max(failCount, f + e + u);
+    skipCount = Math.max(skipCount, s);
+    todoCount = Math.max(todoCount, xf);
+    realPassedCount = Math.max(0, ranCount - failCount - skipCount - todoCount);
+  }
+
+  return {
+    discoveredCount: ranCount,
+    realPassedCount,
+    failCount,
+    skipCount,
+    todoCount,
+    cancelledCount: 0,
+    passedCases,
+    failedCases,
+    skippedCases,
+    todoCases,
+  };
+}
+
 export function parseTestRunnerOutput({ cmd, args = [], stdout = '', stderr = '', exitCode = 0 }) {
   const argList = (Array.isArray(args) ? args : []).map((a) => String(a ?? ''));
-  const isSyntaxOnly = argList.some((a) => SYNTAX_ONLY_FLAG_RE.test(a.trim()));
-  const baseCmd = basename(String(cmd || '')).toLowerCase();
-  const isTestRunner =
-    !isSyntaxOnly &&
-    (argList.some((a) => a === '--test' || a.startsWith('--test=') || a === 'test') ||
-      /^(?:vitest|jest|pytest|cargo)(?:\.exe|\.cmd)?$/i.test(baseCmd) ||
-      argList.some((a) => STRICT_TEST_ENTRY_RE.test(a.replace(/\\/g, '/'))));
-
   const cleanText = `${stdout || ''}\n${stderr || ''}`.replace(/\x1B\[[0-9;]*[A-Za-z]/g, '');
   const lines = cleanText.split(/\r?\n/);
+
+  const sem = detectCommandSemantics(cmd, argList);
+  let { runnerKind, isTestRunner } = sem;
+  if (!sem.isSyntaxOnly && runnerKind === 'none') {
+    if (/^\d{2}:\d{2}\s+\+\d+(?:\s+~\d+)?(?:\s+-\d+)?:\s*/m.test(cleanText)) {
+      runnerKind = 'flutter';
+      isTestRunner = true;
+    } else if (/^test result:\s*(?:ok|FAILED)\.\s+\d+\s+passed;/im.test(cleanText)) {
+      runnerKind = 'cargo';
+      isTestRunner = true;
+    } else if (/^(?:#|ℹ)\s+tests\s+\d+\b/im.test(cleanText) && /^(?:#|ℹ)\s+pass\s+\d+\b/im.test(cleanText)) {
+      runnerKind = 'node';
+      isTestRunner = true;
+    }
+  }
+
+  if (runnerKind === 'cargo') {
+    const r = parseCargoOutput(lines, cleanText);
+    return {
+      isSyntaxOnly: sem.isSyntaxOnly,
+      isReadOnlyTextInspection: sem.isReadOnlyTextInspection,
+      runnerKind,
+      isTestRunner,
+      exitCode,
+      ...r,
+      passedCases: [...new Set(r.passedCases)],
+      failedCases: [...new Set(r.failedCases)],
+      skippedCases: [...new Set(r.skippedCases)],
+      todoCases: [...new Set(r.todoCases)],
+    };
+  }
+  if (runnerKind === 'flutter') {
+    const r = parseFlutterOutput(lines);
+    return {
+      isSyntaxOnly: sem.isSyntaxOnly,
+      isReadOnlyTextInspection: sem.isReadOnlyTextInspection,
+      runnerKind,
+      isTestRunner,
+      exitCode,
+      ...r,
+      passedCases: [...new Set(r.passedCases)],
+      failedCases: [...new Set(r.failedCases)],
+      skippedCases: [...new Set(r.skippedCases)],
+      todoCases: [...new Set(r.todoCases)],
+    };
+  }
+  if (runnerKind === 'pytest') {
+    const r = parsePytestOutput(lines, cleanText);
+    return {
+      isSyntaxOnly: sem.isSyntaxOnly,
+      isReadOnlyTextInspection: sem.isReadOnlyTextInspection,
+      runnerKind,
+      isTestRunner,
+      exitCode,
+      ...r,
+      passedCases: [...new Set(r.passedCases)],
+      failedCases: [...new Set(r.failedCases)],
+      skippedCases: [...new Set(r.skippedCases)],
+      todoCases: [...new Set(r.todoCases)],
+    };
+  }
+  if (runnerKind === 'unittest') {
+    const r = parseUnittestOutput(lines, cleanText);
+    return {
+      isSyntaxOnly: sem.isSyntaxOnly,
+      isReadOnlyTextInspection: sem.isReadOnlyTextInspection,
+      runnerKind,
+      isTestRunner,
+      exitCode,
+      ...r,
+      passedCases: [...new Set(r.passedCases)],
+      failedCases: [...new Set(r.failedCases)],
+      skippedCases: [...new Set(r.skippedCases)],
+      todoCases: [...new Set(r.todoCases)],
+    };
+  }
 
   const passedCases = [];
   const failedCases = [];
@@ -1969,7 +2663,9 @@ export function parseTestRunnerOutput({ cmd, args = [], stdout = '', stderr = ''
   const cancelledCount = summaryCancelled ?? 0;
 
   return {
-    isSyntaxOnly,
+    isSyntaxOnly: sem.isSyntaxOnly,
+    isReadOnlyTextInspection: sem.isReadOnlyTextInspection,
+    runnerKind,
     isTestRunner,
     exitCode,
     discoveredCount,
@@ -1986,19 +2682,23 @@ export function parseTestRunnerOutput({ cmd, args = [], stdout = '', stderr = ''
 }
 
 function copyProjectToIsolatedSandbox(srcRoot, dstRoot) {
+  const root = resolve(srcRoot);
+  const rootReal = realpathSafe(root);
+  const policy = loadTrustedProjectExclusions(root);
+  if (isExcludedRelativePath('', rootReal, policy).excluded) return;
   const walkCopy = (curSrc, curDst) => {
     mkdirSync(curDst, { recursive: true });
     for (const entry of readdirSync(curSrc).sort()) {
-      if (IGNORED_DIRS.has(entry)) continue;
       const fullSrc = join(curSrc, entry);
+      const rel = relative(root, fullSrc).replace(/\\/g, '/');
+      const check = inspectSafeProjectEntry(root, rootReal, rel, policy);
+      if (!check.allowed) continue;
       const fullDst = join(curDst, entry);
-      const lst = lstatSync(fullSrc);
-      if (lst.isSymbolicLink()) continue;
-      if (lst.isDirectory()) walkCopy(fullSrc, fullDst);
-      else if (lst.isFile()) copyFileSync(fullSrc, fullDst);
+      if (check.lst.isDirectory()) walkCopy(check.abs, fullDst);
+      else if (check.lst.isFile()) copyFileSync(check.abs, fullDst);
     }
   };
-  walkCopy(srcRoot, dstRoot);
+  walkCopy(root, dstRoot);
 }
 
 function cleanMeaningful(s) {
@@ -2092,10 +2792,43 @@ function buildBreakerScopeKey(root, taskId, failureKey) {
   return `${projHash}::${String(taskId || '').trim()}::${String(failureKey || 'default-check').trim()}`;
 }
 
+function resolveDefaultRegressionRunner(root, relPath) {
+  const norm = String(relPath || '').replace(/\\/g, '/');
+  if (norm.endsWith('.py')) {
+    const winVenv = join(root, '.venv', 'Scripts', 'python.exe');
+    const posixVenv = join(root, '.venv', 'bin', 'python');
+    const pyCmd = existsSync(winVenv) ? winVenv : existsSync(posixVenv) ? posixVenv : 'python';
+    if (existsSync(join(root, 'pytest.ini')) || existsSync(join(root, 'tests', 'conftest.py'))) {
+      return { cmd: pyCmd, args: ['-B', '-m', 'pytest', '-p', 'no:cacheprovider', '-v', norm] };
+    }
+    return { cmd: pyCmd, args: ['-B', '-m', 'unittest', '-v', norm] };
+  }
+  if (norm.endsWith('.rs')) {
+    const args = ['test', '--offline'];
+    const m = /^tests\/([^/]+)\.rs$/i.exec(norm);
+    if (m) args.push('--test', m[1]);
+    return { cmd: 'cargo', args };
+  }
+  if (norm.endsWith('_test.dart')) {
+    const flPs1 = join(root, 'scripts', 'flutter.ps1');
+    if (existsSync(flPs1)) {
+      const argRel = norm.replace(/^app\//i, '');
+      return { cmd: 'powershell.exe', args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\\scripts\\flutter.ps1', 'test', argRel] };
+    }
+    return { cmd: 'flutter', args: ['test', norm] };
+  }
+  return {
+    cmd: process.execPath,
+    args: norm.endsWith('.ts')
+      ? ['--experimental-strip-types', '--test', '--test-reporter=tap', norm]
+      : ['--test', '--test-reporter=tap', norm],
+  };
+}
+
 function collectMandatoryRegressionEntries(root, auditDir, projectFilesMap) {
   const map = new Map();
   const issues = [];
-  const addEntry = (relPath, requiredCases = [], source = 'repo') => {
+  const addEntry = (relPath, requiredCases = [], source = 'repo', verifyCmd = undefined, verifyArgs = undefined) => {
     const resolved = resolveInside(root, String(relPath || ''));
     if (!resolved) {
       issues.push({ source, code: 'REGRESSION_ENTRY_PATH_OUTSIDE_PROJECT', relPath: String(relPath || '') });
@@ -2107,7 +2840,13 @@ function collectMandatoryRegressionEntries(root, auditDir, projectFilesMap) {
     }
     const prev = map.get(resolved.rel);
     const mergedCases = [...new Set([...(prev?.requiredCases || []), ...(Array.isArray(requiredCases) ? requiredCases : [])])];
-    map.set(resolved.rel, { relPath: resolved.rel, requiredCases: mergedCases, source: prev?.source || source });
+    map.set(resolved.rel, {
+      relPath: resolved.rel,
+      requiredCases: mergedCases,
+      source: prev?.source || source,
+      verifyCmd: verifyCmd || prev?.verifyCmd || undefined,
+      verifyArgs: Array.isArray(verifyArgs) && verifyArgs.length ? verifyArgs : prev?.verifyArgs || undefined,
+    });
   };
 
   const repoManifestPath = join(root, 'tests', 'regression-manifest.json');
@@ -2133,7 +2872,7 @@ function collectMandatoryRegressionEntries(root, auditDir, projectFilesMap) {
               issues.push({ source: 'repo_manifest', code: 'REGRESSION_ENTRY_PATH_MISSING', defectId: it.defectId || null });
               continue;
             }
-            addEntry(rel, it.requiredCases || [], 'repo_manifest');
+            addEntry(rel, it.requiredCases || [], 'repo_manifest', it.verifyCmd, it.verifyArgs);
           }
         }
       }
@@ -2160,7 +2899,13 @@ function collectMandatoryRegressionEntries(root, auditDir, projectFilesMap) {
               issues.push({ source: 'lessons_index', code: 'LESSONS_ENTRY_PATH_MISSING', defectId: l.defectId || null });
               continue;
             }
-            addEntry(rel, l.requiredCases || [], 'lessons_index');
+            const lessonCmd = l.regressionVerifyCmd || (Array.isArray(l.regressionExecution?.command) ? l.regressionExecution.command[0] : undefined);
+            const lessonArgs = Array.isArray(l.regressionVerifyArgs) && l.regressionVerifyArgs.length
+              ? l.regressionVerifyArgs
+              : Array.isArray(l.regressionExecution?.command) && l.regressionExecution.command.length > 1
+                ? l.regressionExecution.command.slice(1)
+                : undefined;
+            addEntry(rel, l.requiredCases || [], 'lessons_index', lessonCmd, lessonArgs);
           }
         }
       }
@@ -2178,31 +2923,65 @@ function collectMandatoryRegressionEntries(root, auditDir, projectFilesMap) {
   return { ok: issues.length === 0, issues, entries: [...map.values()] };
 }
 
-function runSingleNodeTestSuite(root, relPath, requiredCases = []) {
+function parseCanonicalTestIdentity(rawCase) {
+  const s = String(rawCase || '').trim();
+  if (!s) return { exact: '', cls: '', method: '' };
+  const utM = /^([A-Za-z0-9_]+)\s+\(([^)]+)\)$/.exec(s);
+  if (utM) {
+    const parts = utM[2].split('.').filter(Boolean);
+    const method = utM[1];
+    const cls = parts.length >= 2 && parts[parts.length - 1] === method ? parts[parts.length - 2] : parts[parts.length - 1] || '';
+    return { exact: s, cls, method };
+  }
+  if (s.includes('::')) {
+    const parts = s.split('::').filter(Boolean);
+    const method = parts[parts.length - 1] || '';
+    const cls = parts.length >= 3 ? parts[parts.length - 2] : '';
+    return { exact: s, cls, method };
+  }
+  return { exact: s, cls: '', method: s };
+}
+
+function hasMatchedCaseIdentity(requiredCase, passedCases) {
+  const list = Array.isArray(passedCases) ? passedCases : [...(passedCases || [])];
+  if (list.includes(requiredCase)) return true;
+  const req = parseCanonicalTestIdentity(requiredCase);
+  if (!req.method) return false;
+  return list.some((cand) => {
+    const c = parseCanonicalTestIdentity(cand);
+    if (c.exact === req.exact) return true;
+    if (c.method !== req.method) return false;
+    if (req.cls && c.cls) return req.cls === c.cls;
+    return !req.cls || !c.cls;
+  });
+}
+
+function runSingleNodeTestSuite(root, relPath, requiredCases = [], verifyCmd = undefined, verifyArgs = undefined) {
   const abs = join(root, relPath);
   const staticScan = scanTestFileSourceMarkers(abs);
   const cleanEnv = { ...process.env };
   delete cleanEnv.NODE_TEST_CONTEXT;
-  const args = relPath.endsWith('.ts')
-    ? ['--experimental-strip-types', '--test', '--test-reporter=tap', relPath]
-    : ['--test', '--test-reporter=tap', relPath];
-  const run = spawnSync(process.execPath, args, {
+  const resolved = verifyCmd && Array.isArray(verifyArgs) && verifyArgs.length
+    ? { cmd: verifyCmd, args: verifyArgs }
+    : resolveDefaultRegressionRunner(root, relPath);
+  const run = spawnSync(resolved.cmd, resolved.args, {
     cwd: root,
     env: cleanEnv,
     encoding: 'utf8',
     windowsHide: true,
   });
   const parsed = parseTestRunnerOutput({
-    cmd: process.execPath,
-    args,
+    cmd: resolved.cmd,
+    args: resolved.args,
     stdout: run.stdout,
     stderr: run.stderr,
     exitCode: run.status ?? 1,
   });
-  const missingCases = (requiredCases || []).filter((c) => !parsed.passedCases.includes(c));
+  const missingCases = (requiredCases || []).filter((c) => !hasMatchedCaseIdentity(c, parsed.passedCases));
   const ok =
     run.status === 0 &&
     !run.error &&
+    !parsed.isSyntaxOnly &&
     !staticScan.hasSkipOrTodoMarker &&
     parsed.skipCount === 0 &&
     parsed.todoCount === 0 &&
@@ -2414,7 +3193,7 @@ export function freezeAndVerifyCandidate({
     }
   }
 
-  const referencedTestRels = extractReferencedTestRelPaths(root, verifyArgs);
+  const referencedTestRels = extractReferencedTestRelPaths(root, verifyArgs, verifyCmd);
   const staticScans = referencedTestRels.map((rel) => ({ rel, ...scanTestFileSourceMarkers(join(root, rel)) }));
   const hasStaticSkipOrTodo = staticScans.some((s) => s.hasSkipOrTodoMarker);
   const parsedRun = parseTestRunnerOutput({
@@ -2471,7 +3250,9 @@ export function freezeAndVerifyCandidate({
       ok: false,
       stage: 'verification',
       code: 'VERIFY_SYNTAX_ONLY_NOT_ACCEPTED',
-      reason: '仅语法检查 (--check) 未实际执行任何用例，不得作为任务验证通过',
+      reason: parsedRun.isReadOnlyTextInspection
+        ? '仅阅读文本/搜索文件内容未执行任何业务测试，不得作为任务验证通过'
+        : '仅语法或静态检查 (py_compile / --check / cargo check / analyze) 未实际执行任何用例，不得作为任务验证通过',
     });
   }
 
@@ -2532,7 +3313,7 @@ export function freezeAndVerifyCandidate({
         }
       }
       if (ffCases.length > 0) {
-        const missingCases = ffCases.filter((c) => !parsedRun.passedCases.includes(c));
+        const missingCases = ffCases.filter((c) => !hasMatchedCaseIdentity(c, parsedRun.passedCases));
         if (missingCases.length > 0) {
           return failVerify({
             ok: false,
@@ -2562,7 +3343,7 @@ export function freezeAndVerifyCandidate({
     for (const entry of mandatoryScan.entries) {
       if (
         referencedTestRels.includes(entry.relPath) &&
-        entry.requiredCases.every((c) => parsedRun.passedCases.includes(c))
+        entry.requiredCases.every((c) => hasMatchedCaseIdentity(c, parsedRun.passedCases))
       ) {
         mandatoryRegressionsVerified.push({
           relPath: entry.relPath,
@@ -2572,7 +3353,7 @@ export function freezeAndVerifyCandidate({
         });
         continue;
       }
-      const regRes = runSingleNodeTestSuite(root, entry.relPath, entry.requiredCases);
+      const regRes = runSingleNodeTestSuite(root, entry.relPath, entry.requiredCases, entry.verifyCmd, entry.verifyArgs);
       if (!regRes.ok) {
         failedRegressions.push({
           relPath: entry.relPath,
@@ -2699,6 +3480,225 @@ export function verifyFrozenCandidateUnchanged(projectDir) {
   };
 }
 
+const CHECKPOINT_DONE_PHASE_RE = /^(?:completed|done|delivered|closed|finished)$/i;
+const CHECKPOINT_EMPTY_NEXT_RE = /^(?:none|null|n\/a|无|已完成|无需续跑|done|completed)$/i;
+
+function isCheckpointRecordCompleted(cp) {
+  if (!cp || typeof cp !== 'object') return false;
+  const phase = String(cp.phase || '').trim();
+  if (!CHECKPOINT_DONE_PHASE_RE.test(phase)) return false;
+  const unverifiedCount = Array.isArray(cp.unverified) ? cp.unverified.length : 0;
+  if (unverifiedCount > 0) return false;
+  const unresolvedEffects = Array.isArray(cp.pendingEffects)
+    ? cp.pendingEffects.filter((e) => e && (e.state === 'UNKNOWN' || e.state === 'IN_FLIGHT'))
+    : [];
+  if (unresolvedEffects.length > 0) return false;
+  const next = String(cp.nextStep || '').trim();
+  return !next || CHECKPOINT_EMPTY_NEXT_RE.test(next);
+}
+
+function validateSafeFilePathAccess(rawPath, { root, policy = null, allowAuditDir = false, allowExternalNonSensitive = false } = {}) {
+  if (!rawPath || typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
+    return { allowed: false, reason: 'INVALID_PATH', abs: null, rel: null, exists: false };
+  }
+  const rootAbs = resolve(root);
+  const rootReal = realpathSafe(rootAbs);
+  const effPolicy = policy || loadTrustedProjectExclusions(rootAbs);
+  const abs = isAbsolute(rawPath) ? resolve(rawPath) : resolve(rootAbs, rawPath);
+  const absNorm = normalizePathForScan(abs);
+
+  for (const re of BUILT_IN_PRIVATE_PATH_RES) {
+    if (re.test(absNorm)) {
+      return { allowed: false, reason: 'BUILT_IN_PRIVATE_PATH', abs, rel: null, exists: false };
+    }
+  }
+  const absSegs = absNorm.split('/').filter(Boolean);
+  for (const seg of absSegs) {
+    if (BUILT_IN_PRIVATE_DIR_NAMES.has(seg)) {
+      return { allowed: false, reason: 'BUILT_IN_PRIVATE_DIR', abs, rel: null, exists: false };
+    }
+  }
+
+  const relRaw = relative(rootAbs, abs);
+  const insideRoot = Boolean(relRaw && !relRaw.startsWith('..') && !isAbsolute(relRaw));
+  const relNorm = insideRoot ? relRaw.replace(/\\/g, '/') : null;
+
+  if (!insideRoot && !allowExternalNonSensitive) {
+    return { allowed: false, reason: 'OUTSIDE_PROJECT_ROOT', abs, rel: null, exists: false };
+  }
+
+  if (insideRoot && relNorm) {
+    const relLower = relNorm.toLowerCase();
+    const relSegs = relLower.split('/').filter(Boolean);
+    if (!allowAuditDir && relSegs[0] === '.audit') {
+      return { allowed: false, reason: 'AUDIT_DIR_NOT_ALLOWED', abs, rel: relNorm, exists: false };
+    }
+    for (const prefix of effPolicy.accepted || []) {
+      if (relLower === prefix || relLower.startsWith(`${prefix}/`)) {
+        return { allowed: false, reason: 'TRUSTED_PROJECT_SENSITIVE_EXCLUSION', abs, rel: relNorm, exists: false };
+      }
+    }
+
+    const segs = relNorm.split('/').filter(Boolean);
+    let targetExists = false;
+    let leafStat = null;
+    for (let i = 0; i < segs.length; i++) {
+      const curRel = segs.slice(0, i + 1).join('/');
+      const curAbs = join(rootAbs, curRel);
+      let lst;
+      try {
+        lst = lstatSync(curAbs);
+      } catch (err) {
+        if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+          targetExists = false;
+          leafStat = null;
+          break;
+        }
+        return { allowed: false, reason: 'STAT_FAILED', abs, rel: relNorm, exists: false };
+      }
+      if (lst.isSymbolicLink()) {
+        return { allowed: false, reason: 'SYMLINK_OR_JUNCTION_IN_PATH', blockedSegment: curRel, abs, rel: relNorm, exists: false };
+      }
+      const realCur = realpathSafe(curAbs);
+      const realCurNorm = normalizePathForScan(realCur);
+      for (const re of BUILT_IN_PRIVATE_PATH_RES) {
+        if (re.test(realCurNorm)) {
+          return { allowed: false, reason: 'REALPATH_TARGETS_EXCLUDED_PRIVATE_PATH', blockedSegment: curRel, abs, rel: relNorm, exists: false };
+        }
+      }
+      for (const s of realCurNorm.split('/').filter(Boolean)) {
+        if (BUILT_IN_PRIVATE_DIR_NAMES.has(s)) {
+          return { allowed: false, reason: 'REALPATH_TARGETS_EXCLUDED_PRIVATE_DIR', blockedSegment: curRel, abs, rel: relNorm, exists: false };
+        }
+      }
+      const expectedReal = resolve(rootReal, curRel);
+      const realRelFromRoot = relative(rootReal, realCur).replace(/\\/g, '/');
+      if (!realRelFromRoot || realRelFromRoot.startsWith('..') || isAbsolute(realRelFromRoot)) {
+        return { allowed: false, reason: 'REALPATH_ESCAPES_PROJECT_ROOT', blockedSegment: curRel, abs, rel: relNorm, exists: false };
+      }
+      if (realCurNorm !== normalizePathForScan(expectedReal)) {
+        return { allowed: false, reason: 'REPARSE_OR_LINK_REDIRECT_BLOCKED', blockedSegment: curRel, abs, rel: relNorm, exists: false };
+      }
+      const realRelLower = realRelFromRoot.toLowerCase();
+      for (const prefix of effPolicy.accepted || []) {
+        if (realRelLower === prefix || realRelLower.startsWith(`${prefix}/`)) {
+          return { allowed: false, reason: 'REALPATH_TARGETS_PROJECT_SENSITIVE_EXCLUSION', blockedSegment: curRel, abs, rel: relNorm, exists: false };
+        }
+      }
+      if (i === segs.length - 1) {
+        targetExists = true;
+        leafStat = lst;
+      }
+    }
+    return { allowed: true, reason: null, abs, rel: relNorm, exists: targetExists, lst: leafStat };
+  }
+
+  const rootMatch = /^(?:[A-Za-z]:\\|\/)/.exec(abs);
+  const driveRoot = rootMatch ? rootMatch[0] : '';
+  const tailParts = abs.slice(driveRoot.length).split(/[\\/]+/).filter(Boolean);
+  let cur = driveRoot;
+  let targetExists = false;
+  let leafStat = null;
+  for (let i = 0; i < tailParts.length; i++) {
+    cur = join(cur, tailParts[i]);
+    let lst;
+    try {
+      lst = lstatSync(cur);
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        targetExists = false;
+        leafStat = null;
+        break;
+      }
+      return { allowed: false, reason: 'STAT_FAILED', abs, rel: null, exists: false };
+    }
+    if (lst.isSymbolicLink()) {
+      return { allowed: false, reason: 'SYMLINK_OR_JUNCTION_IN_PATH', blockedSegment: cur, abs, rel: null, exists: false };
+    }
+    const realCur = realpathSafe(cur);
+    const realCurNorm = normalizePathForScan(realCur);
+    for (const re of BUILT_IN_PRIVATE_PATH_RES) {
+      if (re.test(realCurNorm)) {
+        return { allowed: false, reason: 'REALPATH_TARGETS_EXCLUDED_PRIVATE_PATH', blockedSegment: cur, abs, rel: null, exists: false };
+      }
+    }
+    for (const s of realCurNorm.split('/').filter(Boolean)) {
+      if (BUILT_IN_PRIVATE_DIR_NAMES.has(s)) {
+        return { allowed: false, reason: 'REALPATH_TARGETS_EXCLUDED_PRIVATE_DIR', blockedSegment: cur, abs, rel: null, exists: false };
+      }
+    }
+    if (i === tailParts.length - 1) {
+      targetExists = true;
+      leafStat = lst;
+    }
+  }
+  return { allowed: true, reason: null, abs, rel: null, exists: targetExists, lst: leafStat };
+}
+
+export function inspectStudioCheckpoint(projectDir) {
+  const root = resolve(projectDir);
+  const policy = loadTrustedProjectExclusions(root);
+  const latestPath = join(root, '.audit', 'checkpoints', 'latest.json');
+  const pathCheck = validateSafeFilePathAccess('.audit/checkpoints/latest.json', { root, policy, allowAuditDir: true });
+  if (!pathCheck.allowed) {
+    return {
+      state: 'corrupt',
+      code: 'CHECKPOINT_PATH_BLOCKED',
+      blockedByPathPolicy: true,
+      latestPath,
+      reason: pathCheck.reason,
+      blockedSegment: pathCheck.blockedSegment || null,
+    };
+  }
+  if (!pathCheck.exists || !pathCheck.lst?.isFile()) {
+    const auditCheck = validateSafeFilePathAccess('.audit', { root, policy, allowAuditDir: true });
+    let legacyFiles = [];
+    if (auditCheck.allowed && auditCheck.exists && auditCheck.lst?.isDirectory()) {
+      try {
+        legacyFiles = readdirSync(auditCheck.abs).filter((f) => f.startsWith('checkpoint-') && f.endsWith('.json')).sort();
+      } catch {}
+    }
+    return {
+      state: legacyFiles.length ? 'legacy_mismatch' : 'none',
+      latestPath,
+      legacyFiles,
+    };
+  }
+  let cp;
+  try {
+    cp = JSON.parse(readFileSync(pathCheck.abs, 'utf8'));
+  } catch (err) {
+    return {
+      state: 'corrupt',
+      code: 'CHECKPOINT_CORRUPT',
+      latestPath,
+      reason: `JSON_PARSE_FAILED:${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (!cp || typeof cp !== 'object' || Array.isArray(cp) || typeof cp.taskId !== 'string' || !cp.taskId.trim() || typeof cp.phase !== 'string' || !cp.phase.trim()) {
+    return {
+      state: 'corrupt',
+      code: 'CHECKPOINT_CORRUPT',
+      latestPath,
+      reason: 'MISSING_REQUIRED_TASK_OR_PHASE_FIELDS',
+    };
+  }
+  const completed = isCheckpointRecordCompleted(cp);
+  return {
+    state: completed ? 'completed' : 'in_progress',
+    latestPath,
+    taskId: scrubText(cp.taskId),
+    phase: scrubText(cp.phase),
+    generation: Number.isInteger(cp.generation) ? cp.generation : null,
+    unverifiedCount: Array.isArray(cp.unverified) ? cp.unverified.length : 0,
+    pendingEffectsCount: Array.isArray(cp.pendingEffects)
+      ? cp.pendingEffects.filter((e) => e && (e.state === 'UNKNOWN' || e.state === 'IN_FLIGHT')).length
+      : 0,
+    nextStep: scrubText(cp.nextStep || ''),
+    inheritedPermissions: { liveFunds: false, productionRelease: false },
+  };
+}
+
 export function saveStudioCheckpoint({
   projectDir,
   coordDir,
@@ -2715,6 +3715,15 @@ export function saveStudioCheckpoint({
   if (!lease || typeof lease !== 'object') throw new Error('CHECKPOINT_LEASE_REQUIRED');
   assertStudioFencing({ coordDir, resource, token: lease.token, generation: lease.generation, now });
   const root = resolve(projectDir);
+  const policy = loadTrustedProjectExclusions(root);
+  const latestCheck = validateSafeFilePathAccess('.audit/checkpoints/latest.json', { root, policy, allowAuditDir: true });
+  if (!latestCheck.allowed) {
+    throw new Error(`CHECKPOINT_PATH_BLOCKED:${latestCheck.reason}:${latestCheck.blockedSegment || 'latest.json'}`);
+  }
+  const historyCheck = validateSafeFilePathAccess('.audit/checkpoints/history.jsonl', { root, policy, allowAuditDir: true });
+  if (!historyCheck.allowed) {
+    throw new Error(`CHECKPOINT_PATH_BLOCKED:${historyCheck.reason}:${historyCheck.blockedSegment || 'history.jsonl'}`);
+  }
   const cpDir = join(root, '.audit', 'checkpoints');
   mkdirSync(cpDir, { recursive: true });
   const normalizedVerified = verified.map((v) =>
@@ -2726,24 +3735,25 @@ export function saveStudioCheckpoint({
           immutable: Boolean(v.immutable),
         },
   );
+  const sanitizedEffects = sanitizeForExternalReport(Array.isArray(pendingEffects) ? pendingEffects : []);
   const record = {
     schema: 3,
-    taskId,
+    taskId: scrubText(taskId),
     phase: scrubText(phase),
     generation: lease.generation,
-    owner: lease.owner,
+    owner: scrubText(lease.owner),
     timestamp: new Date(now).toISOString(),
     fileHashes: collectProjectSourceHashes(root),
     verified: verified.map((v) => (typeof v === 'string' ? scrubText(v) : scrubText(v.id))),
     verifiedMeta: normalizedVerified,
     unverified: unverified.map(scrubText),
-    pendingEffects,
-    nextStep: scrubText(nextStep),
+    pendingEffects: sanitizedEffects,
+    nextStep: scrubText(nextStep ?? ''),
     inheritedPermissions: { liveFunds: false, productionRelease: false },
   };
-  const latestPath = join(cpDir, 'latest.json');
+  const latestPath = latestCheck.abs;
   atomicWriteJson(latestPath, record);
-  appendFileSync(join(cpDir, 'history.jsonl'), `${JSON.stringify(record)}\n`, 'utf8');
+  appendFileSync(historyCheck.abs, `${JSON.stringify(record)}\n`, 'utf8');
   return { latestPath, record };
 }
 
@@ -2779,15 +3789,68 @@ function classifyVerifiedAfterDrift(cp, driftedFiles) {
 function reconcilePendingEffectsOnDisk(root, pendingEffects, cpTaskId = '') {
   const reconciled = [];
   const stillUnknown = [];
+  const policy = loadTrustedProjectExclusions(root);
   for (const eff of Array.isArray(pendingEffects) ? pendingEffects : []) {
     if (!eff || (eff.state !== 'UNKNOWN' && eff.state !== 'IN_FLIGHT')) continue;
-    const probeTarget = eff.targetPath
-      ? isAbsolute(eff.targetPath)
-        ? eff.targetPath
-        : join(root, eff.targetPath)
-      : null;
-    if (probeTarget && existsSync(probeTarget)) {
-      const sha = sha256File(probeTarget);
+    if (!eff.targetPath || typeof eff.targetPath !== 'string' || !eff.targetPath.trim()) {
+      stillUnknown.push(eff);
+      continue;
+    }
+    const targetCheck = validateSafeFilePathAccess(eff.targetPath, {
+      root,
+      policy,
+      allowAuditDir: false,
+      allowExternalNonSensitive: true,
+    });
+    if (!targetCheck.allowed) {
+      stillUnknown.push({
+        ...eff,
+        observedOnDisk: false,
+        blockedByPathPolicy: true,
+        doNotRepeat: true,
+        reconcileReason: `EFFECT_TARGET_PATH_BLOCKED:${targetCheck.reason}`,
+      });
+      continue;
+    }
+    if (typeof eff.receiptPath === 'string' && eff.receiptPath.trim()) {
+      const receiptCheck = validateSafeFilePathAccess(eff.receiptPath, {
+        root,
+        policy,
+        allowAuditDir: true,
+        allowExternalNonSensitive: true,
+      });
+      if (!receiptCheck.allowed) {
+        stillUnknown.push({
+          ...eff,
+          observedOnDisk: false,
+          blockedByPathPolicy: true,
+          doNotRepeat: true,
+          reconcileReason: `EFFECT_RECEIPT_PATH_BLOCKED:${receiptCheck.reason}`,
+        });
+        continue;
+      }
+      if (targetCheck.exists && targetCheck.lst?.isFile()) {
+        const sha = sha256File(targetCheck.abs);
+        if (receiptCheck.exists && receiptCheck.lst?.isFile()) {
+          try {
+            const receipt = JSON.parse(readFileSync(receiptCheck.abs, 'utf8'));
+            const taskMatched = Boolean(cpTaskId && receipt?.taskId === cpTaskId);
+            const shaMatched = !receipt?.targetSha256 || String(receipt.targetSha256).toLowerCase() === sha;
+            if (receipt?.ok === true && taskMatched && shaMatched) {
+              reconciled.push({
+                ...eff,
+                reconciledState: 'ALREADY_COMPLETED_DO_NOT_REPEAT',
+                verificationBasis: 'task_bound_receipt_matched',
+                observedSha256: sha,
+              });
+              continue;
+            }
+          } catch {}
+        }
+      }
+    }
+    if (targetCheck.exists && targetCheck.lst?.isFile()) {
+      const sha = sha256File(targetCheck.abs);
       const hasValidExpectedHash = typeof eff.expectedSha256 === 'string' && /^[0-9a-f]{64}$/i.test(eff.expectedSha256.trim());
       if (hasValidExpectedHash) {
         if (eff.expectedSha256.trim().toLowerCase() === sha) {
@@ -2807,25 +3870,6 @@ function reconcilePendingEffectsOnDisk(root, pendingEffects, cpTaskId = '') {
         });
         continue;
       }
-      if (typeof eff.receiptPath === 'string' && eff.receiptPath.trim()) {
-        const receiptTarget = isAbsolute(eff.receiptPath) ? eff.receiptPath : join(root, eff.receiptPath);
-        if (existsSync(receiptTarget)) {
-          try {
-            const receipt = JSON.parse(readFileSync(receiptTarget, 'utf8'));
-            const taskMatched = Boolean(cpTaskId && receipt?.taskId === cpTaskId);
-            const shaMatched = !receipt?.targetSha256 || String(receipt.targetSha256).toLowerCase() === sha;
-            if (receipt?.ok === true && taskMatched && shaMatched) {
-              reconciled.push({
-                ...eff,
-                reconciledState: 'ALREADY_COMPLETED_DO_NOT_REPEAT',
-                verificationBasis: 'task_bound_receipt_matched',
-                observedSha256: sha,
-              });
-              continue;
-            }
-          } catch {}
-        }
-      }
       if (
         typeof eff.expectedContent === 'string' &&
         eff.expectedContent.length > 0 &&
@@ -2834,7 +3878,7 @@ function reconcilePendingEffectsOnDisk(root, pendingEffects, cpTaskId = '') {
         eff.expectedTaskMarker === cpTaskId
       ) {
         try {
-          const text = readFileSync(probeTarget, 'utf8');
+          const text = readFileSync(targetCheck.abs, 'utf8');
           if (text.includes(eff.expectedContent) && text.includes(cpTaskId)) {
             reconciled.push({
               ...eff,
@@ -2871,9 +3915,21 @@ export function resumeStudioCheckpoint({
 }) {
   if (!projectDir || !coordDir || !resource || !newOwner) throw new Error('RESUME_ARGS_REQUIRED');
   const root = resolve(projectDir);
-  const latestPath = join(root, '.audit', 'checkpoints', 'latest.json');
-  if (!existsSync(latestPath)) throw new Error('CHECKPOINT_MISSING');
-  const cp = JSON.parse(readFileSync(latestPath, 'utf8'));
+  const policy = loadTrustedProjectExclusions(root);
+  const latestCheck = validateSafeFilePathAccess('.audit/checkpoints/latest.json', { root, policy, allowAuditDir: true });
+  if (!latestCheck.allowed) {
+    throw new Error(`CHECKPOINT_PATH_BLOCKED:${latestCheck.reason}:${latestCheck.blockedSegment || 'latest.json'}`);
+  }
+  if (!latestCheck.exists || !latestCheck.lst?.isFile()) throw new Error('CHECKPOINT_MISSING');
+  let cp;
+  try {
+    cp = JSON.parse(readFileSync(latestCheck.abs, 'utf8'));
+  } catch (err) {
+    throw new Error(`CHECKPOINT_CORRUPT:${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!cp || typeof cp !== 'object' || Array.isArray(cp) || typeof cp.taskId !== 'string' || !cp.taskId.trim() || typeof cp.phase !== 'string' || !cp.phase.trim()) {
+    throw new Error('CHECKPOINT_CORRUPT:MISSING_TASK_OR_PHASE');
+  }
 
   const currentHashes = collectProjectSourceHashes(root);
   const diff = diffHashMaps(cp.fileHashes, currentHashes);
@@ -2884,12 +3940,37 @@ export function resumeStudioCheckpoint({
     cp.taskId,
   );
 
+  const strippedResumePhrase = String(additionalRequest || '')
+    .replace(/^(?:继续上次任务|继续上个任务|接着上次继续|接着做|继续执行)[，,。；;！!\s]*/i, '')
+    .trim();
+
+  if (isCheckpointRecordCompleted(cp) && !strippedResumePhrase) {
+    return {
+      ok: true,
+      mode: 'already_completed',
+      alreadyCompleted: true,
+      taskId: scrubText(cp.taskId),
+      phase: scrubText(cp.phase),
+      generation: cp.generation,
+      driftedFiles: diff.drifted,
+      skipVerified,
+      mustReverify: [],
+      reconciledEffects,
+      unknownEffects: [],
+      requiresEffectReconciliation: false,
+      inheritedPermissions: { liveFunds: false, productionRelease: false },
+      nextStep: null,
+    };
+  }
+
   if (!capabilities.canWrite || !capabilities.canExec) {
     return {
       ok: true,
       mode: 'advisory_only',
       verificationStatus: 'UNEXECUTED',
       canClaimPass: false,
+      taskId: scrubText(cp.taskId),
+      phase: scrubText(cp.phase),
       driftedFiles: diff.drifted,
       skipVerified,
       mustReverify,
@@ -2897,7 +3978,7 @@ export function resumeStudioCheckpoint({
       unknownEffects,
       requiresEffectReconciliation: unknownEffects.length > 0,
       inheritedPermissions: { liveFunds: false, productionRelease: false },
-      nextStep: unknownEffects.length > 0 ? 'RECONCILE_UNKNOWN_EFFECTS_FIRST' : cp.nextStep,
+      nextStep: unknownEffects.length > 0 ? 'RECONCILE_UNKNOWN_EFFECTS_FIRST' : scrubText(cp.nextStep || ''),
     };
   }
 
@@ -2907,16 +3988,13 @@ export function resumeStudioCheckpoint({
       ok: false,
       mode: 'takeover_rejected',
       code: claimed.reason === 'RESOURCE_BUSY' ? 'LIVE_LEASE_PROTECTED' : claimed.reason,
-      holder: claimed.holder || null,
+      holder: claimed.holder ? sanitizeForExternalReport(claimed.holder) : null,
       driftedFiles: diff.drifted,
       inheritedPermissions: { liveFunds: false, productionRelease: false },
     };
   }
 
   let amendment = null;
-  const strippedResumePhrase = String(additionalRequest || '')
-    .replace(/^(?:继续上次任务|继续上个任务|接着上次继续|接着做|继续执行)[，,。；;！!\s]*/i, '')
-    .trim();
   if (strippedResumePhrase && cp.taskId) {
     amendment = amendOnePageContract({
       projectDir: root,
@@ -2950,25 +4028,41 @@ export function resumeStudioCheckpoint({
           ? `VERIFY_AMENDED_REQUIREMENTS_REV_${amendment.contract.revision}`
           : mustReverify.length > 0
             ? `REVERIFY_DRIFTED:${mustReverify.join(',')}`
-            : cp.nextStep,
+            : scrubText(cp.nextStep || ''),
   };
 }
 
 function executeAndVerifyRegressionTest(root, relPath, verifyCmd, verifyArgs, requiredCases = []) {
   const absTarget = resolve(root, relPath);
   const normRel = relPath.replace(/\\/g, '/');
+  const defaultRunner = resolveDefaultRegressionRunner(root, normRel);
+  const cmd = verifyCmd || defaultRunner.cmd;
   const customArgs = Array.isArray(verifyArgs) && verifyArgs.length > 0 ? verifyArgs.map((a) => String(a ?? '')) : null;
+  const args = customArgs || defaultRunner.args;
+
+  const sem = detectCommandSemantics(cmd, args);
+  if (sem.isSyntaxOnly) {
+    throw new Error(`LESSON_SYNTAX_CHECK_NOT_EXECUTION:${normRel}`);
+  }
 
   if (customArgs) {
-    if (customArgs.some((a) => SYNTAX_ONLY_FLAG_RE.test(a.trim()))) {
-      throw new Error(`LESSON_SYNTAX_CHECK_NOT_EXECUTION:${normRel}`);
-    }
-    const referencesTarget = customArgs.some((a) => {
-      const s = a.trim();
-      if (!s || s.startsWith('-')) return false;
-      const resolvedArg = isAbsolute(s) ? resolve(s) : resolve(root, s);
-      return normalizePathForScan(resolvedArg) === normalizePathForScan(absTarget);
-    });
+    const isCargoTarget = sem.runnerKind === 'cargo' && normRel.endsWith('.rs');
+    const isUnittestDiscover = sem.runnerKind === 'unittest' && customArgs.includes('discover');
+    const referencesTarget =
+      isCargoTarget ||
+      customArgs.some((a) => {
+        const s = a.trim();
+        if (!s || s.startsWith('-')) return false;
+        const resolvedArg = isAbsolute(s) ? resolve(s) : resolve(root, s);
+        const normArg = normalizePathForScan(resolvedArg);
+        const normAbs = normalizePathForScan(absTarget);
+        if (normArg === normAbs) return true;
+        if (normRel.startsWith('app/') && normalizePathForScan(resolve(root, 'app', s)) === normAbs) return true;
+        if (isUnittestDiscover && existsSync(resolvedArg) && statSync(resolvedArg).isDirectory() && normAbs.startsWith(`${normArg}/`)) {
+          return true;
+        }
+        return false;
+      });
     if (!referencesTarget) {
       throw new Error(`LESSON_VERIFY_ARGS_TARGET_MISMATCH:expected=${normRel},actual=${JSON.stringify(customArgs)}`);
     }
@@ -2978,12 +4072,6 @@ function executeAndVerifyRegressionTest(root, relPath, verifyCmd, verifyArgs, re
   if (staticScan.hasSkipOrTodoMarker) {
     throw new Error(`LESSON_REGRESSION_SKIPPED_OR_TODO_FORBIDDEN:${normRel}`);
   }
-
-  const cmd = verifyCmd || process.execPath;
-  const defaultArgs = normRel.endsWith('.ts')
-    ? ['--experimental-strip-types', '--test', '--test-reporter=tap', normRel]
-    : ['--test', '--test-reporter=tap', normRel];
-  const args = customArgs || defaultArgs;
 
   const cleanEnv = { ...process.env };
   delete cleanEnv.NODE_TEST_CONTEXT;
@@ -3014,13 +4102,14 @@ function executeAndVerifyRegressionTest(root, relPath, verifyCmd, verifyArgs, re
     throw new Error(`LESSON_REGRESSION_EXECUTED_ZERO_TESTS:${normRel}`);
   }
   if (requiredCases.length > 0) {
-    const missing = requiredCases.filter((c) => !parsed.passedCases.includes(c));
+    const missing = requiredCases.filter((c) => !hasMatchedCaseIdentity(c, parsed.passedCases));
     if (missing.length > 0) {
       throw new Error(`LESSON_TARGET_CASE_MISSING_FROM_EXECUTION:${normRel}:${missing.join(',')}`);
     }
   }
   return {
     command: [cmd, ...args],
+    runnerKind: parsed.runnerKind,
     exitCode: 0,
     executedTests: parsed.realPassedCount,
     passedCases: parsed.passedCases,
@@ -3063,15 +4152,14 @@ function verifyCounterfactualReintroductionInSandbox(root, regRelPath, regAbsPat
     mkdirSync(dirname(dstTest), { recursive: true });
     copyFileSync(regAbsPath, dstTest);
 
-    const cmd = verifyCmd || process.execPath;
-    const args =
-      Array.isArray(verifyArgs) && verifyArgs.length
-        ? verifyArgs
-        : regRelPath.endsWith('.ts')
-          ? ['--experimental-strip-types', '--test', regRelPath]
-          : ['--test', regRelPath];
+    const defaultRunner = resolveDefaultRegressionRunner(root, regRelPath);
+    const cmd = verifyCmd || defaultRunner.cmd;
+    const args = Array.isArray(verifyArgs) && verifyArgs.length ? verifyArgs : defaultRunner.args;
     const cleanEnv = { ...process.env };
     delete cleanEnv.NODE_TEST_CONTEXT;
+    if (/^cargo(?:\.exe)?$/i.test(basename(String(cmd || '')))) {
+      cleanEnv.CARGO_TARGET_DIR = join(sb, '.cargo-target');
+    }
     const run = spawnSync(cmd, args, {
       cwd: sb,
       env: cleanEnv,
@@ -3099,6 +4187,8 @@ export function syncProjectRegressionGate({
   symptom = '',
   regressionTestRelPath,
   requiredCases = [],
+  verifyCmd = undefined,
+  verifyArgs = undefined,
   supersedeDefectId = '',
   supersedeReason = '',
 }) {
@@ -3107,10 +4197,10 @@ export function syncProjectRegressionGate({
   }
   const root = resolve(projectDir);
   const reg = resolveInside(root, regressionTestRelPath);
-  if (!reg || !existsSync(reg.abs) || !TEST_FILE_RE.test(reg.rel)) {
+  if (!reg || !existsSync(reg.abs) || !isAcceptedRegressionTestFile(root, reg.rel)) {
     throw new Error(`SYNC_REGRESSION_INVALID_TEST:${regressionTestRelPath}`);
   }
-  const execProof = executeAndVerifyRegressionTest(root, reg.rel, undefined, undefined, requiredCases);
+  const execProof = executeAndVerifyRegressionTest(root, reg.rel, verifyCmd, verifyArgs, requiredCases);
 
   const manifestPath = join(root, 'tests', 'regression-manifest.json');
   let doc = { schema: 1, regressions: [] };
@@ -3143,6 +4233,8 @@ export function syncProjectRegressionGate({
     symptom: scrubText(symptom),
     regressionTestRelPath: reg.rel,
     requiredCases: resolvedCases,
+    ...(verifyCmd ? { verifyCmd } : {}),
+    ...(Array.isArray(verifyArgs) && verifyArgs.length ? { verifyArgs } : {}),
     updatedAt: new Date().toISOString(),
   };
   if (idx >= 0) doc.regressions[idx] = record;
@@ -3172,7 +4264,7 @@ export function backfillStudioLesson({
   if (!reg || !existsSync(reg.abs)) {
     throw new Error(`LESSON_MISSING_REGRESSION_TEST:${regressionTestRelPath}`);
   }
-  if (!TEST_FILE_RE.test(reg.rel)) {
+  if (!isAcceptedRegressionTestFile(root, reg.rel)) {
     throw new Error(`LESSON_NOT_A_TEST_FILE:${reg.rel}`);
   }
 
@@ -3275,6 +4367,8 @@ export function backfillStudioLesson({
     rootCause: scrubText(rootCause),
     regressionTestRelPath: reg.rel,
     regressionTestSha256: curRegHash,
+    ...(regressionVerifyCmd ? { regressionVerifyCmd } : {}),
+    ...(Array.isArray(regressionVerifyArgs) && regressionVerifyArgs.length ? { regressionVerifyArgs } : {}),
     requiredCases: execProof.passedCases,
     regressionExecution: execProof,
     counterfactualReintroduction,
@@ -5548,8 +6642,9 @@ function __scanDirFiles(dir, depth = 0, out = new Map(), limit = 300) {
   try { ents = __fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
   for (const ent of ents) {
     if (out.size >= limit) break;
-    if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === '.audit' || ent.name.startsWith('__studio_')) continue;
+    if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === '.audit' || ent.name === 'private-signing' || ent.name === 'secrets' || ent.name === '.ssh' || ent.name.startsWith('__studio_')) continue;
     const full = __path.join(dir, ent.name);
+    if (/(?:^|[\\\\/])(?:mengren[\\\\/]private|private-signing|\\.ssh|\\.gnupg)(?:$|[\\\\/])/i.test(full)) continue;
     if (ent.isSymbolicLink()) continue;
     if (ent.isDirectory()) __scanDirFiles(full, depth + 1, out, limit);
     else if (ent.isFile()) {
@@ -5584,8 +6679,9 @@ function __collectWatchSet(argvList) {
     if (parent && parent !== __path.parse(parent).root && __fs.existsSync(parent)) {
       try {
         for (const ent of __fs.readdirSync(parent, { withFileTypes: true })) {
-          if (ent.name.startsWith('__studio_') || ent.name === 'node_modules' || ent.name === '.audit') continue;
+          if (ent.name.startsWith('__studio_') || ent.name === 'node_modules' || ent.name === '.audit' || ent.name === 'private-signing' || ent.name === 'secrets' || ent.name === '.ssh') continue;
           const f = __path.join(parent, ent.name);
+          if (/(?:^|[\\\\/])(?:mengren[\\\\/]private|private-signing|\\.ssh|\\.gnupg)(?:$|[\\\\/])/i.test(f) || ent.isSymbolicLink()) continue;
           if (ent.isFile()) {
             const st = __fs.statSync(f);
             if (st.size <= 512 * 1024) {
@@ -6081,13 +7177,15 @@ function runScriptLevelMutationProbe({
   let skipWriteSurvived = false;
   const staleSentinel = `__STUDIO_TRACE_STALE_${randomUUID()}__`;
 
+  const mutPolicy = loadTrustedProjectExclusions(root);
+  const mutRootReal = realpathSafe(root);
   try {
     for (const rel of allFrozenRels) {
-      const srcInside = resolveInside(root, rel);
+      const check = inspectSafeProjectEntry(root, mutRootReal, rel, mutPolicy);
       const dstInside = resolveInside(mutSb, rel);
-      if (!srcInside || !dstInside || !existsSync(srcInside.abs)) continue;
+      if (!check.allowed || !check.lst?.isFile() || !dstInside) continue;
       mkdirSync(dirname(dstInside.abs), { recursive: true });
-      copyFileSync(srcInside.abs, dstInside.abs);
+      copyFileSync(check.abs, dstInside.abs);
     }
     const srcNodeModules = join(root, 'node_modules');
     if (existsSync(srcNodeModules) && !existsSync(sbNodeModules)) {
@@ -6808,20 +7906,29 @@ function extractDomainSeedsForEntrypoint(root, executedTestSources, ioContract) 
     }
   }
 
+  const seedPolicy = loadTrustedProjectExclusions(root);
+  const seedRootReal = realpathSafe(root);
   const probeDataDirs = [root, join(root, 'samples'), join(root, 'fixtures'), join(root, 'data')];
   for (const dir of probeDataDirs) {
     if (!existsSync(dir)) continue;
+    if (dir !== root) {
+      const dirRel = relative(root, dir).replace(/\\/g, '/');
+      const dirCheck = inspectSafeProjectEntry(root, seedRootReal, dirRel, seedPolicy);
+      if (!dirCheck.allowed || !dirCheck.lst?.isDirectory()) continue;
+    }
     let ents = [];
     try { ents = readdirSync(dir, { withFileTypes: true }); } catch {}
     for (const ent of ents) {
-      if (!ent.isFile()) continue;
+      if (!ent.isFile() || ent.isSymbolicLink()) continue;
       if (/^(?:package|package-lock|tsconfig|regression-manifest)\.json$/i.test(ent.name)) continue;
       if (!/\.(?:json|txt|csv|tsv)$/i.test(ent.name)) continue;
       const full = join(dir, ent.name);
+      const relFile = relative(root, full).replace(/\\/g, '/');
+      const fileCheck = inspectSafeProjectEntry(root, seedRootReal, relFile, seedPolicy);
+      if (!fileCheck.allowed || !fileCheck.lst?.isFile()) continue;
       try {
-        const st = statSync(full);
-        if (st.size === 0 || st.size > 65536) continue;
-        const raw = readFileSync(full, 'utf8');
+        if (fileCheck.lst.size === 0 || fileCheck.lst.size > 65536) continue;
+        const raw = readFileSync(fileCheck.abs, 'utf8');
         if (/\.json$/i.test(ent.name)) {
           const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
           pushCandidate(tryParseSampleArray(parsed, `project_data:${ent.name}`));
@@ -7567,13 +8674,15 @@ function runTraceBasedAntiHardcodeCheck({
   const sb = mkdtempSync(join(tmpdir(), 'studio-antihc-'));
   const sbNodeModules = join(sb, 'node_modules');
   let junctionMounted = false;
+  const sbCopyPolicy = loadTrustedProjectExclusions(root);
+  const sbCopyRootReal = realpathSafe(root);
   try {
     for (const rel of allFrozenRels) {
-      const sIn = resolveInside(root, rel);
+      const check = inspectSafeProjectEntry(root, sbCopyRootReal, rel, sbCopyPolicy);
       const dIn = resolveInside(sb, rel);
-      if (!sIn || !dIn || !existsSync(sIn.abs)) continue;
+      if (!check.allowed || !check.lst?.isFile() || !dIn) continue;
       mkdirSync(dirname(dIn.abs), { recursive: true });
-      copyFileSync(sIn.abs, dIn.abs);
+      copyFileSync(check.abs, dIn.abs);
     }
     const srcNodeModules = join(root, 'node_modules');
     if (existsSync(srcNodeModules) && !existsSync(sbNodeModules)) {
@@ -7781,13 +8890,15 @@ function runAutonomousEntrypointSandboxProbe({
   const sbNodeModules = join(sb, 'node_modules');
   let junctionMounted = false;
 
+  const sbCopyPolicy = loadTrustedProjectExclusions(root);
+  const sbCopyRootReal = realpathSafe(root);
   try {
     for (const rel of allFrozenRels) {
-      const sIn = resolveInside(root, rel);
+      const check = inspectSafeProjectEntry(root, sbCopyRootReal, rel, sbCopyPolicy);
       const dIn = resolveInside(sb, rel);
-      if (!sIn || !dIn || !existsSync(sIn.abs)) continue;
+      if (!check.allowed || !check.lst?.isFile() || !dIn) continue;
       mkdirSync(dirname(dIn.abs), { recursive: true });
-      copyFileSync(sIn.abs, dIn.abs);
+      copyFileSync(check.abs, dIn.abs);
     }
     const srcNodeModules = join(root, 'node_modules');
     if (existsSync(srcNodeModules) && !existsSync(sbNodeModules)) {
@@ -8794,7 +9905,7 @@ export function verifyDeliveryBundleIntegrity({
   manifestPath,
   requirePureLf = false,
   minFileCount = 1,
-  forbiddenNames = ['.audit', '.git'],
+  forbiddenNames = ['.audit', '.git', 'private-signing', '.ssh', '.gnupg', 'secrets'],
 }) {
   if (!bundleDir || !manifestPath) throw new Error('BUNDLE_VERIFY_ARGS_REQUIRED');
   if (!Number.isInteger(minFileCount) || minFileCount < 1) {
@@ -8833,7 +9944,7 @@ export function verifyDeliveryBundleIntegrity({
     for (const ent of ents) {
       const full = join(dir, ent.name);
       const rel = relative(root, full).replace(/\\/g, '/');
-      if (forbidSet.has(ent.name.toLowerCase())) {
+      if (forbidSet.has(ent.name.toLowerCase()) || BUILT_IN_PRIVATE_PATH_RES.some((re) => re.test(rel.toLowerCase()))) {
         forbiddenFound.push(rel);
         continue;
       }
@@ -11588,7 +12699,7 @@ function isNonStubWebArtifact(root, relPath) {
 function checkPlatformCoveredByEvidence(platform, passDoc, executedTestSources, candidateArtifacts, root, explicitProof) {
   const executableBodies = executedTestSources.map((s) => stripCommentsAndTestTitles(s));
   if (platform === 'desktop-or-cli' || platform === 'cli') {
-    return executableBodies.some((b) => /\bassert\b|\bexpect\s*\(|process\.exit/.test(b));
+    return executableBodies.some((b) => /\bassert(?:_eq|_ne|Equal|True|False|Raises)?\b|\bexpect\s*\(|process\.exit/.test(b));
   }
   if (explicitProof && typeof explicitProof === 'object') {
     if (explicitProof.verified === false) return false;
@@ -11618,10 +12729,16 @@ function checkPlatformCoveredByEvidence(platform, passDoc, executedTestSources, 
     return hasNonStubWeb && hasWebRuntimeEvidence;
   }
   if (platform === 'windows-desktop') {
+    const runnerKind = passDoc?.testSummary?.runnerKind || '';
+    const hasNativeRealPass =
+      ['cargo', 'flutter', 'pytest', 'unittest'].includes(runnerKind) &&
+      Number(passDoc?.testSummary?.realPassedCount || 0) >= 1 &&
+      !passDoc?.testSummary?.isSyntaxOnly;
     const hasWinArtifact = candidateArtifacts.some((p) =>
-      /(?:^|\/)src-tauri\/|\.(?:rs|exe|msi)$|tauri\.conf\.json$|Cargo\.toml$/i.test(p),
+      /(?:^|\/)src-tauri\/|\.(?:rs|exe|msi|dart|py)$|tauri\.conf\.json$|Cargo\.toml$|pubspec\.yaml$/i.test(p),
     );
     const hasWinRuntimeEvidence =
+      hasNativeRealPass ||
       /\b(?:cargo\s+test|tauri\s+build)\b|\.exe\b/i.test(cmdAndOutBlob) ||
       /\b(?:spawnSync|execFileSync)\s*\([^)]*(?:\.exe|cargo|tauri)/i.test(bodiesBlob);
     return hasWinArtifact && hasWinRuntimeEvidence;
@@ -11853,7 +12970,7 @@ export function evaluateTaskDelivery({
         ...(Array.isArray(passDoc.testSummary?.passedCases) ? passDoc.testSummary.passedCases : []),
         ...(Array.isArray(verifiedRegMap.get(regEntry.relPath)?.passedCases) ? verifiedRegMap.get(regEntry.relPath).passedCases : []),
       ]);
-      const missedCase = regEntry.requiredCases.find((c) => !regCases.has(c));
+      const missedCase = regEntry.requiredCases.find((c) => !hasMatchedCaseIdentity(c, regCases));
       if (missedCase) {
         return {
           ok: false,
@@ -11886,12 +13003,12 @@ export function evaluateTaskDelivery({
   }
 
   const ts = passDoc.testSummary || {};
-  if (ts.isSyntaxOnly || ts.skipCount > 0 || ts.todoCount > 0 || (ts.isTestRunner && ts.realPassedCount <= 0)) {
+  if (ts.isSyntaxOnly || ts.isReadOnlyTextInspection || ts.skipCount > 0 || ts.todoCount > 0 || (ts.isTestRunner && ts.realPassedCount <= 0)) {
     return {
       ok: false,
       code: 'DELIVERY_TEST_SUMMARY_NOT_STRICT_PASS',
       testSummary: ts,
-      reason: '验证记录存在 SKIP/TODO、仅查语法或真实通过数为 0，拒绝整单交付',
+      reason: '验证记录存在 SKIP/TODO、仅查语法/阅读文本或真实通过数为 0，拒绝整单交付',
     };
   }
 
@@ -12160,7 +13277,727 @@ export function evaluateTaskDelivery({
   let behaviorFailures = [];
   let requirementGapDetails = {};
 
-  if (unverifiedPlatforms.length === 0 && autoReqsToMutate.length > 0) {
+const NATIVE_SYMBOL_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'must', 'should', 'return', 'returns', 'input', 'output',
+  'true', 'false', 'null', 'none', 'void', 'test', 'tests', 'case', 'cases', 'check', 'verify', 'pass', 'fail',
+  'error', 'assert', 'expect', 'equal', 'equals', 'value', 'result', 'item', 'items', 'data', 'file', 'path',
+  'pubspec', 'json', 'yaml', 'toml', 'http', 'https', 'utf8', 'windows', 'android', 'linux', 'macos', 'cli',
+]);
+
+function stripNativeComments(src, ext) {
+  const s = String(src || '');
+  if (ext === '.py') {
+    return s.replace(/^[ \t]*#.*$/gm, '');
+  }
+  return s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(?<!:)\/\/.*$/gm, '');
+}
+
+function splitTopLevelArgs(argStr) {
+  const out = [];
+  let cur = '';
+  let depth = 0;
+  let quote = '';
+  for (let i = 0; i < argStr.length; i++) {
+    const ch = argStr[i];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && i + 1 < argStr.length) {
+        cur += argStr[++i];
+      } else if (ch === quote) {
+        quote = '';
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      cur += ch;
+    } else if (ch === '(' || ch === '[' || ch === '{') {
+      depth++;
+      cur += ch;
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+    } else if (ch === ',' && depth === 0) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function extractBalancedParenCalls(text, headRe) {
+  const calls = [];
+  const re = new RegExp(headRe.source, headRe.flags.includes('g') ? headRe.flags : headRe.flags + 'g');
+  for (const m of text.matchAll(re)) {
+    const openIdx = m.index + m[0].length - 1;
+    let depth = 0;
+    let quote = '';
+    let closeIdx = -1;
+    for (let i = openIdx; i < text.length; i++) {
+      const ch = text[i];
+      if (quote) {
+        if (ch === '\\') { i++; continue; }
+        if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0) { closeIdx = i; break; }
+      }
+    }
+    if (closeIdx > openIdx) {
+      calls.push({
+        kind: m[1] || m[0],
+        inner: text.slice(openIdx + 1, closeIdx),
+        raw: text.slice(m.index, closeIdx + 1),
+      });
+    }
+  }
+  return calls;
+}
+
+function extractNumbersFromExpr(expr) {
+  const nums = [];
+  for (const m of String(expr || '').matchAll(/(?<![A-Za-z0-9_.])-?\d+(?:\.\d+)?(?![A-Za-z0-9_])/g)) {
+    const n = Number(m[0]);
+    if (Number.isFinite(n)) nums.push(n);
+  }
+  return nums;
+}
+
+function extractStringsFromExpr(expr) {
+  const strs = [];
+  for (const m of String(expr || '').matchAll(/(['"`])((?:\\.|(?!\1)[^\\\r\n])*)\1/g)) {
+    strs.push(m[2]);
+  }
+  return strs;
+}
+
+function extractIdentifiersFromExpr(expr) {
+  const ids = [];
+  for (const m of String(expr || '').matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+    const id = m[1];
+    if (!NATIVE_SYMBOL_STOPWORDS.has(id.toLowerCase())) ids.push(id);
+  }
+  return [...new Set(ids)];
+}
+
+function parseCallExpression(expr, localBindings = new Map()) {
+  const s = String(expr || '').trim();
+  const unwrapped = s.replace(/^(?:equals|is|same)\s*\(([\s\S]*)\)$/, '$1').trim();
+  const directCall = /^(?:[A-Za-z_][A-Za-z0-9_]*(?:::\s*|\.))?([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*)\)$/.exec(unwrapped);
+  if (directCall && !/^(?:equals|is|same|Some|Ok|Err|int|float|str|String|Vec)$/i.test(directCall[1])) {
+    return {
+      callee: directCall[1],
+      argsRaw: directCall[2].trim(),
+      argsNumbers: extractNumbersFromExpr(directCall[2]),
+      argsStrings: extractStringsFromExpr(directCall[2]),
+    };
+  }
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(unwrapped) && localBindings.has(unwrapped)) {
+    return parseCallExpression(localBindings.get(unwrapped), new Map());
+  }
+  return null;
+}
+
+function buildAssertionFact(testFile, testCase, runnerKind, lhs, rhs, localBindings, isNegativeGuard, rawAssertion) {
+  const lhsCall = parseCallExpression(lhs, localBindings);
+  const rhsCall = !lhsCall ? parseCallExpression(rhs, localBindings) : null;
+  const callInfo = lhsCall || rhsCall;
+  const expectedSide = rhsCall && !lhsCall ? lhs : rhs;
+  const actualSide = rhsCall && !lhsCall ? rhs : lhs;
+  const expectedUnwrapped = String(expectedSide || '').trim().replace(/^(?:equals|is|same)\s*\(([\s\S]*)\)$/, '$1').trim();
+  const allIds = [...new Set([
+    ...(callInfo?.callee ? [callInfo.callee] : []),
+    ...extractIdentifiersFromExpr(lhs),
+    ...extractIdentifiersFromExpr(rhs),
+  ])];
+  return {
+    testFile,
+    testCase,
+    runnerKind,
+    callee: callInfo?.callee || null,
+    exprIdentifiers: allIds,
+    argsRaw: callInfo?.argsRaw ?? String(actualSide || '').trim(),
+    argsNumbers: callInfo ? callInfo.argsNumbers : extractNumbersFromExpr(actualSide),
+    argsStrings: callInfo ? callInfo.argsStrings : extractStringsFromExpr(actualSide),
+    expectedRaw: expectedUnwrapped,
+    expectedNumbers: extractNumbersFromExpr(expectedUnwrapped),
+    expectedStrings: extractStringsFromExpr(expectedUnwrapped),
+    isNegativeGuard: Boolean(isNegativeGuard),
+    rawAssertion: String(rawAssertion || '').trim().slice(0, 220),
+  };
+}
+
+function extractExecutedTestBodies(relFile, src, allPassedCases, runnerKind) {
+  const bodies = [];
+  const lower = relFile.toLowerCase();
+  if (runnerKind === 'pytest' || runnerKind === 'unittest' || lower.endsWith('.py')) {
+    const clean = stripNativeComments(src, '.py');
+    const lines = clean.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^([ \t]*)(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\([^)]*\)\s*:/.exec(lines[i]);
+      if (!m) continue;
+      const indent = m[1].length;
+      const fnName = m[2];
+      const matched = allPassedCases.find((c) => hasMatchedCaseIdentity(fnName, [c]) || hasMatchedCaseIdentity(c, [fnName]));
+      let j = i + 1;
+      const block = [];
+      while (j < lines.length) {
+        const l = lines[j];
+        if (!l.trim()) { block.push(l); j++; continue; }
+        const curIndent = /^([ \t]*)/.exec(l)[1].length;
+        if (curIndent <= indent) break;
+        block.push(l);
+        j++;
+      }
+      if (matched) bodies.push({ testFile: relFile, testCase: matched, fnName, body: block.join('\n') });
+      i = j - 1;
+    }
+    return bodies;
+  }
+  if (runnerKind === 'cargo' || lower.endsWith('.rs')) {
+    const clean = stripNativeComments(src, '.rs');
+    const fnRe = /#\[\s*(?:tokio::)?test\b[^\]]*\](?:\s*#\[[^\]]*\])*\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\)[^{]*\{/g;
+    for (const m of clean.matchAll(fnRe)) {
+      const fnName = m[1];
+      const matched = allPassedCases.find((c) => hasMatchedCaseIdentity(fnName, [c]) || c.endsWith(`::${fnName}`));
+      const braceStart = m.index + m[0].length - 1;
+      let depth = 0;
+      let quote = '';
+      let endIdx = -1;
+      for (let i = braceStart; i < clean.length; i++) {
+        const ch = clean[i];
+        if (quote) {
+          if (ch === '\\') { i++; continue; }
+          if (ch === quote) quote = '';
+          continue;
+        }
+        if (ch === '"') { quote = '"'; continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+          depth--;
+          if (depth === 0) { endIdx = i; break; }
+        }
+      }
+      if (matched && endIdx > braceStart) {
+        bodies.push({ testFile: relFile, testCase: matched, fnName, body: clean.slice(braceStart + 1, endIdx) });
+      }
+    }
+    return bodies;
+  }
+  if (runnerKind === 'flutter' || lower.endsWith('.dart')) {
+    const clean = stripNativeComments(src, '.dart');
+    const tRe = /\b(?:test|testWidgets)\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\\r\n])+)\1\s*,/g;
+    for (const m of clean.matchAll(tRe)) {
+      const title = m[2].trim();
+      const matched = allPassedCases.find((c) => hasMatchedCaseIdentity(title, [c]) || c.includes(title));
+      const openParen = clean.indexOf('(', m.index);
+      let depth = 0;
+      let quote = '';
+      let endIdx = -1;
+      for (let i = openParen; i < clean.length; i++) {
+        const ch = clean[i];
+        if (quote) {
+          if (ch === '\\') { i++; continue; }
+          if (ch === quote) quote = '';
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+        if (ch === '(') depth++;
+        else if (ch === ')') {
+          depth--;
+          if (depth === 0) { endIdx = i; break; }
+        }
+      }
+      if (matched && endIdx > openParen) {
+        bodies.push({ testFile: relFile, testCase: matched, fnName: title, body: clean.slice(openParen, endIdx + 1) });
+      }
+    }
+  }
+  return bodies;
+}
+
+function extractNativeExecutedAssertions(root, executedFiles, allPassedCases, runnerKind) {
+  const assertions = [];
+  for (const rel of executedFiles || []) {
+    const full = join(root, rel);
+    if (!existsSync(full)) continue;
+    let src = '';
+    try { src = readFileSync(full, 'utf8'); } catch { continue; }
+    const bodies = extractExecutedTestBodies(rel, src, allPassedCases, runnerKind);
+    for (const { testFile, testCase, body } of bodies) {
+      const localBindings = new Map();
+      if (runnerKind === 'pytest' || runnerKind === 'unittest') {
+        for (const bm of body.matchAll(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\r\n]+)$/gm)) {
+          localBindings.set(bm[1], bm[2].trim());
+        }
+        for (const call of extractBalancedParenCalls(body, /\bself\.(assertEqual|assertAlmostEqual|assertNotEqual|assertTrue|assertFalse|assertRaises)\s*\(/g)) {
+          const parts = splitTopLevelArgs(call.inner);
+          if (call.kind === 'assertEqual' || call.kind === 'assertAlmostEqual') {
+            if (parts.length >= 2) assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0], parts[1], localBindings, false, call.raw));
+          } else if (call.kind === 'assertNotEqual' || call.kind === 'assertRaises') {
+            assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0] || '', parts[1] || '', localBindings, true, call.raw));
+          } else if ((call.kind === 'assertTrue' || call.kind === 'assertFalse') && parts.length >= 1) {
+            const eqM = /^([\s\S]+?)\s*(==|!=)\s*([\s\S]+)$/.exec(parts[0]);
+            if (eqM) assertions.push(buildAssertionFact(testFile, testCase, runnerKind, eqM[1], eqM[3], localBindings, eqM[2] === '!=' || call.kind === 'assertFalse', call.raw));
+            else assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0], call.kind === 'assertTrue' ? 'True' : 'False', localBindings, call.kind === 'assertFalse', call.raw));
+          }
+        }
+        for (const am of body.matchAll(/^\s*assert\s+([^\r\n]+)$/gm)) {
+          const expr = am[1].split(/,(?=\s*['"])/)[0].trim();
+          const eqM = /^([\s\S]+?)\s*(==|!=)\s*([\s\S]+)$/.exec(expr);
+          if (eqM) assertions.push(buildAssertionFact(testFile, testCase, runnerKind, eqM[1], eqM[3], localBindings, eqM[2] === '!=', am[0]));
+          else assertions.push(buildAssertionFact(testFile, testCase, runnerKind, expr, 'True', localBindings, false, am[0]));
+        }
+        if (/\bpytest\.raises\s*\(/.test(body)) {
+          assertions.push(buildAssertionFact(testFile, testCase, runnerKind, body, 'raises', localBindings, true, 'pytest.raises(...)'));
+        }
+      } else if (runnerKind === 'cargo') {
+        for (const bm of body.matchAll(/\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:\s*:[^=]+)?\s*=\s*([^;]+);/g)) {
+          localBindings.set(bm[1], bm[2].trim());
+        }
+        for (const call of extractBalancedParenCalls(body, /\b(assert_eq|assert_ne|assert)!\s*\(/g)) {
+          const parts = splitTopLevelArgs(call.inner);
+          if (call.kind === 'assert_eq' && parts.length >= 2) {
+            assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0], parts[1], localBindings, false, call.raw));
+          } else if (call.kind === 'assert_ne' && parts.length >= 2) {
+            assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0], parts[1], localBindings, true, call.raw));
+          } else if (call.kind === 'assert' && parts.length >= 1) {
+            const eqM = /^([\s\S]+?)\s*(==|!=)\s*([\s\S]+)$/.exec(parts[0]);
+            if (eqM) assertions.push(buildAssertionFact(testFile, testCase, runnerKind, eqM[1], eqM[3], localBindings, eqM[2] === '!=', call.raw));
+            else assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0], 'true', localBindings, false, call.raw));
+          }
+        }
+      } else if (runnerKind === 'flutter') {
+        for (const bm of body.matchAll(/\b(?:final|var|const|[A-Za-z_][A-Za-z0-9_<>?]*)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;]+);/g)) {
+          localBindings.set(bm[1], bm[2].trim());
+        }
+        for (const call of extractBalancedParenCalls(body, /\b(expect)\s*\(/g)) {
+          const parts = splitTopLevelArgs(call.inner);
+          if (parts.length >= 2) {
+            const isNeg = /\b(?:throws|isNot|isFalse)\b/i.test(parts[1]);
+            assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0], parts[1], localBindings, isNeg, call.raw));
+          }
+        }
+      }
+    }
+  }
+  return assertions;
+}
+
+function extractCodeSymbolsFromClause(text) {
+  const out = [];
+  for (const m of String(text || '').matchAll(/\b([A-Za-z_][A-Za-z0-9_]{2,})\b/g)) {
+    const id = m[1];
+    if (NATIVE_SYMBOL_STOPWORDS.has(id.toLowerCase())) continue;
+    if (/_/.test(id) || /[a-z][A-Z]/.test(id) || /^[a-z][a-z0-9]{2,}$/.test(id)) {
+      out.push(id);
+    }
+  }
+  return [...new Set(out)];
+}
+
+function extractExplicitIOPairsFromClause(clause) {
+  const s = String(clause || '').trim();
+  const pairs = [];
+  const seen = new Set();
+  const addPair = (inRaw, outRaw, kind) => {
+    const key = `${kind}:${inRaw}->${outRaw}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    pairs.push({ kind, input: inRaw, expected: outRaw });
+  };
+
+  const numPatterns = [
+    /(?:输入|传入|参数|金额|价格|原价|值为?|给(?:定)?|input|given)\s*(?:为|是|=)?\s*(-?\d+(?:\.\d+)?)[^，,。；;\n]{0,16}?(?:必须|应该|应当|应|要|需|需要|must|should)?\s*(?:返回|输出|等于|得到|结果为|结果是|结果为|为|是|return(?:s)?|output(?:s)?|equal(?:s)?|yield(?:s)?|=|->|=>|→)\s*(-?\d+(?:\.\d+)?)/gi,
+    /(-?\d+(?:\.\d+)?)\s*(?:->|=>|→)\s*(-?\d+(?:\.\d+)?)/g,
+  ];
+  for (const re of numPatterns) {
+    for (const m of s.matchAll(re)) {
+      const inp = Number(m[1]);
+      const exp = Number(m[2]);
+      if (Number.isFinite(inp) && Number.isFinite(exp)) addPair(inp, exp, 'number');
+    }
+  }
+
+  const strPattern = /(?:输入|传入|input|given)\s*(['"`])((?:\\.|(?!\1)[^\\\r\n])+)\1[^，,。；;\n]{0,16}?(?:必须|应该|应|要|must|should)?\s*(?:返回|输出|等于|得到|为|return(?:s)?|output(?:s)?|equal(?:s)?|->|=>|→)\s*(['"`])((?:\\.|(?!\3)[^\\\r\n])+)\3/gi;
+  for (const m of s.matchAll(strPattern)) {
+    addPair(m[2], m[4], 'string');
+  }
+  return pairs;
+}
+
+function assertionMatchesTargetSymbols(assertion, targetSymbols) {
+  if (!targetSymbols || targetSymbols.length === 0) return true;
+  const targetsLower = new Set(targetSymbols.map((s) => s.toLowerCase()));
+  if (assertion.callee && targetsLower.has(assertion.callee.toLowerCase())) return true;
+  return (assertion.exprIdentifiers || []).some((id) => targetsLower.has(id.toLowerCase()));
+}
+
+function assertionMatchesIOPair(assertion, pair) {
+  if (pair.kind === 'number') {
+    const inOk = (assertion.argsNumbers || []).some((n) => Math.abs(n - pair.input) <= 1e-6);
+    const outOk = (assertion.expectedNumbers || []).some((n) => Math.abs(n - pair.expected) <= 1e-6);
+    return inOk && outOk;
+  }
+  if (pair.kind === 'string') {
+    const inOk = (assertion.argsStrings || []).includes(pair.input);
+    const outOk = (assertion.expectedStrings || []).includes(pair.expected);
+    return inOk && outOk;
+  }
+  return false;
+}
+
+function assertionMatchesExpectedOutcome(assertion, expectedOutcome) {
+  if (!expectedOutcome) return false;
+  const inNums = assertion.argsNumbers || [];
+  const expNums = assertion.expectedNumbers || [];
+  if (expNums.length === 0) return false;
+  if (expectedOutcome.kind === 'zero') {
+    return expNums.some((e) => Math.abs(e) <= 1e-9);
+  }
+  if (inNums.length === 0) return false;
+  if (expectedOutcome.kind === 'multiply_ratio' && Number.isFinite(expectedOutcome.ratio)) {
+    return inNums.some((x) =>
+      Math.abs(x) > 1e-9 &&
+      expNums.some((y) => Math.abs(x * expectedOutcome.ratio - y) <= Math.max(1e-6, Math.abs(x * expectedOutcome.ratio) * 0.01)),
+    );
+  }
+  if (expectedOutcome.kind === 'add_fixed' && Number.isFinite(expectedOutcome.delta)) {
+    return inNums.some((x) => expNums.some((y) => Math.abs(x + expectedOutcome.delta - y) <= 1e-6));
+  }
+  if (expectedOutcome.kind === 'sub_fixed' && Number.isFinite(expectedOutcome.delta)) {
+    return inNums.some((x) => expNums.some((y) => Math.abs(x - expectedOutcome.delta - y) <= 1e-6));
+  }
+  if (expectedOutcome.kind === 'identity') {
+    return inNums.some((x) => expNums.some((y) => Math.abs(x - y) <= 1e-6));
+  }
+  return false;
+}
+
+function collectBusinessDefinedSymbols(root, candidateBusinessArtifacts) {
+  const syms = new Set();
+  for (const rel of candidateBusinessArtifacts || []) {
+    if (!SOURCE_CODE_EXT_RE.test(rel)) continue;
+    const full = join(root, rel);
+    if (!existsSync(full)) continue;
+    let src = '';
+    try { src = readFileSync(full, 'utf8'); } catch { continue; }
+    for (const m of src.matchAll(/\b(?:def|pub\s+fn|fn|const|final|var|class|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+      if (!NATIVE_SYMBOL_STOPWORDS.has(m[1].toLowerCase())) syms.add(m[1]);
+    }
+  }
+  return [...syms];
+}
+
+function evaluateNativeRequirementsPerClause({
+  root,
+  reqs,
+  allReqs,
+  contract,
+  executedFiles,
+  allPassedCases,
+  runnerKind,
+  candidateBusinessArtifacts,
+  nativeHasCounterfactual,
+}) {
+  const assertions = extractNativeExecutedAssertions(root, executedFiles, allPassedCases, runnerKind);
+  const businessSymbols = collectBusinessDefinedSymbols(root, candidateBusinessArtifacts);
+  const contractSymbols = [
+    ...new Set([
+      ...extractCodeSymbolsFromClause(contract?.plainRequest || ''),
+      ...(allReqs || []).flatMap((r) => extractCodeSymbolsFromClause(r.clause || '')),
+    ]),
+  ];
+
+  const reqPlans = reqs.map((req) => {
+    const sem = analyzeRequirementClauseSemantics(req, allReqs, contract);
+    const clauseSymbols = extractCodeSymbolsFromClause(req.clause || '');
+    const explicitIOPairs = extractExplicitIOPairsFromClause(req.clause || '');
+    const targetSymbols = clauseSymbols.length > 0 ? clauseSymbols : contractSymbols;
+    const isAggregateWithChildren =
+      explicitIOPairs.length === 0 &&
+      reqs.some((other) => other.id !== req.id && extractExplicitIOPairsFromClause(other.clause || '').length > 0);
+    return { req, sem, clauseSymbols, targetSymbols, explicitIOPairs, isAggregateWithChildren };
+  });
+
+  const resultsById = new Map();
+  const evalSinglePlan = (plan, requireAllExplicitChildren) => {
+    const { req, sem, targetSymbols, explicitIOPairs } = plan;
+    const effectiveTargets = targetSymbols.length > 0 ? targetSymbols : businessSymbols;
+    const relevant = assertions.filter((a) => assertionMatchesTargetSymbols(a, effectiveTargets));
+
+    if (assertions.length === 0) {
+      return {
+        status: 'unverified',
+        boundCases: [],
+        boundAssertions: [],
+        gapReason: `原生 ${runnerKind} 已通过用例中未提取到可核验的断言语句（禁止仅凭用例名或退出码放行）`,
+      };
+    }
+    if (relevant.length === 0) {
+      return {
+        status: 'unverified',
+        boundCases: [],
+        boundAssertions: [],
+        gapReason: `已通过的 ${runnerKind} 断言未调用或覆盖需求目标符号 (${effectiveTargets.join(', ') || '业务模块'})`,
+      };
+    }
+
+    if (explicitIOPairs.length > 0) {
+      const matchedAssertions = [];
+      const missingPairs = [];
+      for (const pair of explicitIOPairs) {
+        const hit = relevant.find((a) => !a.isNegativeGuard && assertionMatchesIOPair(a, pair));
+        if (hit) matchedAssertions.push(hit);
+        else missingPairs.push(`${pair.input}->${pair.expected}`);
+      }
+      if (missingPairs.length > 0) {
+        return {
+          status: 'unverified',
+          boundCases: [],
+          boundAssertions: [],
+          gapReason: `缺少需求指定的实际输入/预期断言证据: ${missingPairs.join(', ')}`,
+        };
+      }
+      return {
+        status: 'verified',
+        verificationSource: nativeHasCounterfactual
+          ? `native_${runnerKind}_io_bound_with_counterfactual`
+          : `native_${runnerKind}_io_bound_assertion`,
+        boundCases: [...new Set(matchedAssertions.map((a) => a.testCase))],
+        boundAssertions: matchedAssertions.map((a) => ({
+          testCase: a.testCase,
+          callee: a.callee,
+          argsRaw: a.argsRaw,
+          expectedRaw: a.expectedRaw,
+        })),
+      };
+    }
+
+    const expectedOutcome = sem?.structuredRule?.expectedOutcome || null;
+    if (expectedOutcome) {
+      const formulaHits = relevant.filter((a) => !a.isNegativeGuard && assertionMatchesExpectedOutcome(a, expectedOutcome));
+      if (formulaHits.length === 0) {
+        return {
+          status: 'unverified',
+          boundCases: [],
+          boundAssertions: [],
+          gapReason: `已通过的 ${runnerKind} 断言未验证需求规则期望 (${expectedOutcome.kind})`,
+        };
+      }
+      if (requireAllExplicitChildren) {
+        const childPlans = reqPlans.filter((p) => p.req.id !== req.id && p.explicitIOPairs.length > 0);
+        const unverifiedChildren = childPlans
+          .filter((p) => resultsById.get(p.req.id)?.status !== 'verified')
+          .map((p) => p.req.id);
+        if (unverifiedChildren.length > 0) {
+          return {
+            status: 'unverified',
+            boundCases: [],
+            boundAssertions: [],
+            gapReason: `关联子需求尚未全部验证通过 (${unverifiedChildren.join(', ')})`,
+          };
+        }
+      }
+      return {
+        status: 'verified',
+        verificationSource: nativeHasCounterfactual
+          ? `native_${runnerKind}_rule_bound_with_counterfactual`
+          : `native_${runnerKind}_rule_bound_assertion`,
+        boundCases: [...new Set(formulaHits.map((a) => a.testCase))],
+        boundAssertions: formulaHits.map((a) => ({
+          testCase: a.testCase,
+          callee: a.callee,
+          argsRaw: a.argsRaw,
+          expectedRaw: a.expectedRaw,
+        })),
+      };
+    }
+
+    const numericAnchors = sem?.numericAnchors || [];
+    if (numericAnchors.length > 0) {
+      const anchorHits = relevant.filter((a) => {
+        if (a.isNegativeGuard) return false;
+        const inNums = a.argsNumbers || [];
+        const expNums = a.expectedNumbers || [];
+        return numericAnchors.some((anc) =>
+          inNums.some((x) => Math.abs(x - anc) <= 1e-6) ||
+          expNums.some((y) => Math.abs(y - anc) <= 1e-6) ||
+          inNums.some((x) => expNums.some((y) => Math.abs(Math.abs(y - x) - anc) <= 1e-6)),
+        );
+      });
+      if (anchorHits.length === 0) {
+        return {
+          status: 'unverified',
+          boundCases: [],
+          boundAssertions: [],
+          gapReason: `已通过的 ${runnerKind} 断言未覆盖需求中的数值约束 (${numericAnchors.join(', ')})`,
+        };
+      }
+      return {
+        status: 'verified',
+        verificationSource: nativeHasCounterfactual
+          ? `native_${runnerKind}_anchor_bound_with_counterfactual`
+          : `native_${runnerKind}_anchor_bound_assertion`,
+        boundCases: [...new Set(anchorHits.map((a) => a.testCase))],
+        boundAssertions: anchorHits.map((a) => ({
+          testCase: a.testCase,
+          callee: a.callee,
+          argsRaw: a.argsRaw,
+          expectedRaw: a.expectedRaw,
+        })),
+      };
+    }
+
+    const concreteHits = relevant.filter(
+      (a) => (a.expectedNumbers.length > 0 || a.expectedStrings.length > 0 || a.isNegativeGuard) && Boolean(a.expectedRaw),
+    );
+    if (concreteHits.length === 0) {
+      return {
+        status: 'unverified',
+        boundCases: [],
+        boundAssertions: [],
+        gapReason: `已通过的 ${runnerKind} 断言缺少具体期望结果比对，不能签发需求通过`,
+      };
+    }
+    if (requireAllExplicitChildren) {
+      const childPlans = reqPlans.filter((p) => p.req.id !== req.id && p.explicitIOPairs.length > 0);
+      const unverifiedChildren = childPlans
+        .filter((p) => resultsById.get(p.req.id)?.status !== 'verified')
+        .map((p) => p.req.id);
+      if (unverifiedChildren.length > 0) {
+        return {
+          status: 'unverified',
+          boundCases: [],
+          boundAssertions: [],
+          gapReason: `关联子需求尚未全部验证通过 (${unverifiedChildren.join(', ')})`,
+        };
+      }
+    }
+    return {
+      status: 'verified',
+      verificationSource: nativeHasCounterfactual
+        ? `native_${runnerKind}_symbol_bound_with_counterfactual`
+        : `native_${runnerKind}_symbol_bound_assertion`,
+      boundCases: [...new Set(concreteHits.map((a) => a.testCase))],
+      boundAssertions: concreteHits.map((a) => ({
+        testCase: a.testCase,
+        callee: a.callee,
+        argsRaw: a.argsRaw,
+        expectedRaw: a.expectedRaw,
+      })),
+    };
+  };
+
+  for (const plan of reqPlans) {
+    if (!plan.isAggregateWithChildren) {
+      resultsById.set(plan.req.id, evalSinglePlan(plan, false));
+    }
+  }
+  for (const plan of reqPlans) {
+    if (plan.isAggregateWithChildren) {
+      resultsById.set(plan.req.id, evalSinglePlan(plan, true));
+    }
+  }
+  return { assertions, resultsById };
+}
+
+  const isNativeNonNodeRunner =
+    ['cargo', 'flutter', 'pytest', 'unittest'].includes(ts.runnerKind) &&
+    Number(ts.realPassedCount || 0) >= 1 &&
+    Number(ts.skipCount || 0) === 0 &&
+    Number(ts.todoCount || 0) === 0 &&
+    Number(ts.failCount || 0) === 0 &&
+    !ts.isSyntaxOnly &&
+    !ts.isReadOnlyTextInspection &&
+    allPassedCases.length >= 1;
+
+  if (unverifiedPlatforms.length === 0 && autoReqsToMutate.length > 0 && isNativeNonNodeRunner) {
+    const nativeLessonPath = join(auditDir, 'lessons-regression-index.json');
+    let nativeHasCounterfactual = false;
+    if (existsSync(nativeLessonPath)) {
+      try {
+        const list = JSON.parse(readFileSync(nativeLessonPath, 'utf8'));
+        nativeHasCounterfactual =
+          Array.isArray(list) &&
+          list.some((it) => it && it.taskId === taskId && it.counterfactualReintroduction?.verified === true);
+      } catch {}
+    }
+    const { assertions: nativeAssertions, resultsById } = evaluateNativeRequirementsPerClause({
+      root,
+      reqs: autoReqsToMutate,
+      allReqs: reqs,
+      contract: effectiveContract,
+      executedFiles: allExecutedFiles,
+      allPassedCases,
+      runnerKind: ts.runnerKind,
+      candidateBusinessArtifacts,
+      nativeHasCounterfactual,
+    });
+    const nativeReqEv = {};
+    for (const req of autoReqsToMutate) {
+      const res = resultsById.get(req.id) || {
+        status: 'unverified',
+        boundCases: [],
+        boundAssertions: [],
+        gapReason: `原生 ${ts.runnerKind} 未匹配到需求 ${req.id} 的可核验证据`,
+      };
+      if (res.status === 'verified') {
+        const idx = unverifiedReqs.indexOf(req.id);
+        if (idx >= 0) unverifiedReqs.splice(idx, 1);
+        requirementBindings[req.id] = {
+          clause: req.clause,
+          kind: req.kind,
+          verificationSource: res.verificationSource,
+          executedTests: allExecutedFiles,
+          passedCases: res.boundCases,
+          boundAssertions: res.boundAssertions,
+          artifacts: Object.keys(verifiedArtifacts),
+        };
+        nativeReqEv[req.id] = {
+          reqId: req.id,
+          clause: req.clause,
+          kind: req.kind,
+          status: 'verified',
+          verificationSource: res.verificationSource,
+          passedCases: res.boundCases,
+          boundAssertions: res.boundAssertions,
+        };
+      } else {
+        if (!unverifiedReqs.includes(req.id)) unverifiedReqs.push(req.id);
+        delete requirementBindings[req.id];
+        requirementGapDetails[req.id] = res.gapReason;
+        nativeReqEv[req.id] = {
+          reqId: req.id,
+          clause: req.clause,
+          kind: req.kind,
+          status: 'unverified',
+          gapReason: res.gapReason,
+        };
+      }
+    }
+    requirementEvidencePath = join(auditDir, `requirement-evidence-${taskId}.json`);
+    atomicWriteJson(requirementEvidencePath, {
+      schema: 2,
+      ok: unverifiedReqs.length === 0,
+      taskId,
+      runnerKind: ts.runnerKind,
+      contractRevision: contract.revision || 1,
+      manifestSha256: passDoc.manifestSha256,
+      recordedAt: new Date().toISOString(),
+      counterfactualVerified: nativeHasCounterfactual,
+      extractedAssertionCount: nativeAssertions.length,
+      requirements: nativeReqEv,
+      behaviorFailures: [],
+    });
+  } else if (unverifiedPlatforms.length === 0 && autoReqsToMutate.length > 0) {
     const mutProbe = runSandboxOutputMutationProbe({
       root,
       passDoc,
@@ -12870,6 +14707,8 @@ function runCli(argv) {
         symptom: typeof flags.symptom === 'string' ? flags.symptom : '',
         regressionTestRelPath: flags['regression-test'],
         requiredCases: multi.case || [],
+        verifyCmd: typeof flags['verify-cmd'] === 'string' ? flags['verify-cmd'] : undefined,
+        verifyArgs: multi['verify-arg'] || undefined,
         supersedeDefectId: typeof flags['supersede-id'] === 'string' ? flags['supersede-id'] : '',
         supersedeReason: typeof flags['supersede-reason'] === 'string' ? flags['supersede-reason'] : '',
       });

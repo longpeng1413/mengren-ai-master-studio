@@ -14,10 +14,10 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 export const EXPECTED_TREE_SHA =
-  '225899b6e283cee1dc1b57a5a48e427fca604140fef9de9e291c5a23ca5886a9';
+  '3ef5e46297920baa43c04ddac4d3fcd6bb596a945cf391ae22a6855e757550ec';
 export const EXPECTED_ENGINE_SHA =
-  '320f035f58b81955a18c9d6710693d514fbd308c17a8c5c974878e3e03112d9f';
-export const EXPECTED_PLUGIN_FILE_COUNT = 27;
+  '1f56877764e8952eb4e12363bf07802357456d9d44d27582829ea4bfba92fa4c';
+export const EXPECTED_PLUGIN_FILE_COUNT = 28;
 export const ORIGINAL_ADMIN_PLUGIN_DIR =
   'C:\\Users\\Administrator\\.gemini\\config\\plugins\\mengren-master-studio';
 export const HOOK_KEY_NAME = 'mengren-studio-session-context';
@@ -73,10 +73,10 @@ export function resolveKitPaths({ kitRoot, targetHome } = {}) {
 
   return {
     kitRoot: root,
-    srcPluginDir: join(root, '01-核心毕业插件-225899b6e283', 'mengren-master-studio'),
+    srcPluginDir: join(root, '01-核心毕业插件-3ef5e4629792', 'mengren-master-studio'),
     srcGlobalDir: join(root, '02-全局自动化配套层'),
     srcOptionalDir: join(root, '03-可选推荐全局体验规则'),
-    srcManifestPath: join(root, '05-校验清单与安全声明', 'approved-plugin-files-sha256-225899b6e283.json'),
+    srcManifestPath: join(root, '05-校验清单与安全声明', 'approved-plugin-files-sha256-3ef5e4629792.json'),
     homeDir,
     geminiDir,
     geminiConfigDir,

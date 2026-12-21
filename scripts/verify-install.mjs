@@ -241,12 +241,13 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   }
 
   if (!skipOfficialTests) {
-    process.stderr.write('[verify] 正在运行 28 项官方毕业回归矩阵（预计 2~3 分钟，请耐心等待）...\n');
+    process.stderr.write('[verify] 正在运行 33 项官方全量回归矩阵（原 28 项毕业回归 + 5 项接入/安全/多语言回归，预计 2~3 分钟）...\n');
     const cleanEnv = { ...process.env };
     delete cleanEnv.NODE_TEST_CONTEXT;
     const t1 = join(paths.targetPluginDir, 'tests', 'a3-graduation-matrix.test.mjs');
     const t2 = join(paths.targetPluginDir, 'tests', 'studio-e2e-drill.test.mjs');
-    const testRun = spawnSync(process.execPath, ['--test', '--test-reporter=tap', t1, t2], {
+    const t3 = join(paths.targetPluginDir, 'tests', 'v1-1-access-fixes.test.mjs');
+    const testRun = spawnSync(process.execPath, ['--test', '--test-reporter=tap', t1, t2, t3], {
       cwd: paths.targetPluginDir,
       env: cleanEnv,
       encoding: 'utf8',
@@ -256,7 +257,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     const summary = parseNodeTestSummary(combined);
     const officialOk =
       testRun.status === 0 &&
-      summary.pass >= 28 &&
+      summary.pass >= 33 &&
       summary.fail === 0 &&
       summary.skipped === 0 &&
       summary.todo === 0 &&

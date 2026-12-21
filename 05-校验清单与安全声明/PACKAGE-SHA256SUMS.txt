@@ -1,8 +1,8 @@
 # mengren-ai-master-studio · 开源仓库全文件 SHA-256 校验清单 (v1.1.0 / 基线 3ef5e4629792)
-# GeneratedAt: 2026-12-21T11:58:22.316Z
+# GeneratedAt: 2026-12-21T12:12:25.412Z
 # Core Plugin Tree SHA-256: 3ef5e46297920baa43c04ddac4d3fcd6bb596a945cf391ae22a6855e757550ec
 # Core Engine SHA-256: 1f56877764e8952eb4e12363bf07802357456d9d44d27582829ea4bfba92fa4c
-# Total Tracked Files (excluding self): 61
+# Total Tracked Files (excluding self): 62
 
 c85a3fa19a818ae2220a2bbd2869e6bf125f158c0f4b4338fa68f748033854c3  .gitattributes
 c366fd3acffeaac6a2d63257ffaa23d3a8c55e8823d9533824f7386aa1447cb0  .gitignore
@@ -46,7 +46,7 @@ d6117f9a6f95a1924652293d7984135c72ad369ea9841f23d37d040573bac309  02-全局自�
 63c52fa4f0259d33d84ce4ed81ac3ab57244e10081775815ee44b846c246c591  03-可选推荐全局体验规则/rules/slash-command-advisor.md
 8dd8c5f544545e02a6463284b76031a2c8940c3a49c3c58e904f790b78789f8d  04-安装指南与方法论传授手册/核心方法论与设计原理-分享讲义.md
 89a6429ea605bc7008e8d77637572ee036a72f0728cc0334e6d25fb4eb82e7ff  04-安装指南与方法论传授手册/跨电脑与跨AI工具部署教程.md
-941bf91d42131b9a1b86144f318b637de175941132a21d5067b4becc8ac6df11  04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html
+3200bf7b05f0b36ba8d28c599f6398736de9af24a8f64c5fc972feec8072ad54  04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html
 3e2b3509fa880b268ef0deb1fec25010de00a2b7e7ff59041ab4be332958eedb  05-校验清单与安全声明/隐私脱敏与已知边界声明.md
 e2e792c34ee1b2c9163278575e80f04d537d421e1f061196c986cb12499a5f01  05-校验清单与安全声明/approved-plugin-files-sha256-3ef5e4629792.json
 1cc78819eb65f9a2101ce9d42c39bf77290e1b85581eefa96885d01a30e38c5a  05-校验清单与安全声明/PLUGIN-BASELINE-3ef5e4629792-SHA256SUMS.txt
@@ -54,10 +54,11 @@ c5a5f0a74d43e9ae637cda638e98ce9cbc6589aa0b82b904e35667b3bded0d50  一键安装.b
 bfd7da395467fe249b14c4e07d2edce75838c9abbb84588d8ceee96fe75caeb1  一键更新并重装.bat
 a8609df4985ccd922de0ed2154eea6c20146b765eca06551af6c25c433ddcb3f  一键检查环境.bat
 e5aab30c90dfa282e0bcd4350df600aaa98cf041bce05e097bae09b4f63a1517  一键卸载与回滚.bat
+6763b469635182b35d29bbce61153ead31a33543089dd4f853675ba656874434  AGENTS.md
 3e0a1f8611f3da020078cbd69d203f4321059cd43f1a2d84bb253236109a0492  CHANGELOG.md
 dd81185b63f1196babb4d671f7b40dddbbbe90ba8de48d54e6a2a9911a41a284  LICENSE
 853a04a4d87ed3b7913161af2d9394f6bcc3bf0c2cf5eaf4810c453bbf0a0576  package.json
-172037c906ca8f7dc09da6139745136c9f38f6a95a3900b1c8088b3b805ba57b  README.md
+90ad06729c9c90ae6268540c22f3f213a3cd1b636c083bb068bdc7dcc16a3187  README.md
 013c9101b4dd38d43ba10b6f1a63188f748578d63b4da07f418a3ba9b9c2aab3  scripts/bootstrap-batch.mjs
 6c80d666a43674ea6099671719b624032fd892820f6c9c85d14e4e400233b12a  scripts/install.mjs
 9951ca19fce91029f5322ceb0c4e4f7d9ef90e1a7a9c03eaff9cdcd0327e8b82  scripts/lib/kit-utils.mjs

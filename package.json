@@ -1,0 +1,25 @@
+{
+  "name": "mengren-ai-master-studio",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系汉化与确定性治理引擎跨机一键部署套件",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "install:studio": "node scripts/install.mjs --with-recommended-rules --yes",
+    "install:core": "node scripts/install.mjs --core-only --yes",
+    "update": "node scripts/update.mjs --with-recommended-rules --yes",
+    "verify": "node scripts/verify-install.mjs",
+    "uninstall:studio": "node scripts/uninstall.mjs",
+    "rollback": "node scripts/uninstall.mjs --restore-backup",
+    "bootstrap": "node scripts/bootstrap-batch.mjs",
+    "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/longpeng1413/mengren-ai-master-studio.git"
+  }
+}

@@ -1,0 +1,8 @@
+01-核心毕业插件-225899b6e283/** text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.html text eol=lf
+*.svg text eol=lf
+*.txt text eol=lf
+*.bat text eol=crlf

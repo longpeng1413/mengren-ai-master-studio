@@ -1,0 +1,292 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  computeTreeSha,
+  EXPECTED_ENGINE_SHA,
+  EXPECTED_PLUGIN_FILE_COUNT,
+  EXPECTED_TREE_SHA,
+  HOOK_KEY_NAME,
+  isSameAsOriginalAdminDir,
+  loadApprovedManifest,
+  parseCliArgs,
+  PATH_ADAPTABLE_FILES,
+  resolveKitPaths,
+  runGuardSelfTest,
+  walkOfficialFiles,
+} from './lib/kit-utils.mjs';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
+
+function parseNodeTestSummary(output) {
+  const getNum = (key) => {
+    const m = output.match(new RegExp(`^(?:#|ℹ)\\s+${key}\\s+(\\d+)`, 'm'));
+    return m ? Number(m[1]) : 0;
+  };
+  return {
+    tests: getNum('tests'),
+    pass: getNum('pass'),
+    fail: getNum('fail'),
+    cancelled: getNum('cancelled'),
+    skipped: getNum('skipped'),
+    todo: getNum('todo'),
+  };
+}
+
+function invokeSessionHook(hookScriptPath, workspaceDir) {
+  const run = spawnSync(process.execPath, [hookScriptPath], {
+    input: JSON.stringify({ workspacePaths: [workspaceDir], conversationId: 'portable-self-test' }),
+    encoding: 'utf8',
+    env: { ...process.env, STUDIO_HOOK_DISABLE_LOG: '1' },
+    timeout: 15000,
+  });
+  let parsed = null;
+  try {
+    parsed = JSON.parse((run.stdout || '').trim());
+  } catch {}
+  const msg = parsed?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+  return { status: run.status, msg, stderr: run.stderr || '' };
+}
+
+export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTests = false } = {}) {
+  const paths = resolveKitPaths({ kitRoot, targetHome });
+  const errors = [];
+  const checks = {};
+
+  if (!existsSync(paths.targetPluginDir)) {
+    return {
+      ok: false,
+      homeDir: paths.homeDir,
+      targetPluginDir: paths.targetPluginDir,
+      errors: [`INSTALLED_PLUGIN_NOT_FOUND:${paths.targetPluginDir}`],
+      checks,
+    };
+  }
+
+  const approved = loadApprovedManifest(paths.srcManifestPath);
+  const installedFiles = walkOfficialFiles(paths.targetPluginDir, paths.targetPluginDir, {}, true);
+  const fileCount = Object.keys(installedFiles).length;
+  const sameAdminPath = isSameAsOriginalAdminDir(paths.targetPluginDir);
+  const treeSha = computeTreeSha(installedFiles);
+  const engineSha = installedFiles['skills/pstack-mode/scripts/studio-engine.mjs'];
+
+  if (fileCount !== EXPECTED_PLUGIN_FILE_COUNT) {
+    errors.push(`PLUGIN_FILE_COUNT_MISMATCH:expected=${EXPECTED_PLUGIN_FILE_COUNT},actual=${fileCount}`);
+  }
+  if (engineSha !== EXPECTED_ENGINE_SHA) {
+    errors.push(`ENGINE_SHA_MISMATCH:expected=${EXPECTED_ENGINE_SHA},actual=${engineSha}`);
+  }
+
+  let matchedCoreFiles = 0;
+  for (const [rel, expectedSha] of Object.entries(approved.files)) {
+    if (!sameAdminPath && PATH_ADAPTABLE_FILES.has(rel)) continue;
+    if (installedFiles[rel] !== expectedSha) {
+      errors.push(`PLUGIN_FILE_HASH_MISMATCH:${rel}`);
+    } else {
+      matchedCoreFiles++;
+    }
+  }
+  if (sameAdminPath && treeSha !== EXPECTED_TREE_SHA) {
+    errors.push(`PLUGIN_TREE_SHA_MISMATCH:expected=${EXPECTED_TREE_SHA},actual=${treeSha}`);
+  }
+
+  const nestedHooksPath = join(paths.targetPluginDir, 'hooks', 'hooks.json');
+  const guardPath = join(paths.targetPluginDir, 'hooks', 'studio-pre-tool-guard.mjs');
+  let nestedHookPointsToTarget = false;
+  try {
+    const nestedObj = JSON.parse(readFileSync(nestedHooksPath, 'utf8'));
+    const cmd = nestedObj?.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command || '';
+    nestedHookPointsToTarget = cmd.includes(guardPath);
+  } catch {}
+  if (!nestedHookPointsToTarget) {
+    errors.push('NESTED_HOOKS_JSON_TARGET_PATH_MISMATCH');
+  }
+
+  checks.pluginIntegrity = {
+    ok: errors.length === 0,
+    fileCount,
+    sameAdminPath,
+    pluginTreeSha256: treeSha,
+    engineSha256: engineSha,
+    matchedCoreFiles,
+    nestedHookPointsToTarget,
+  };
+
+  const guardRes = runGuardSelfTest(guardPath);
+  if (!guardRes.ok) errors.push('PRE_TOOL_GUARD_SELF_TEST_FAILED');
+  checks.preToolGuard = guardRes;
+
+  const hookScript = join(paths.toolsDir, 'studio-session-start-hook.mjs');
+  const bootstrapScript = join(paths.toolsDir, 'studio-project-bootstrap.mjs');
+  const lifecycleRule = join(paths.rulesDir, 'studio-lifecycle-and-bootstrap.md');
+  const hooksJsonExists = existsSync(paths.hooksPath);
+  let hasHookEntry = false;
+  if (hooksJsonExists) {
+    try {
+      const h = JSON.parse(readFileSync(paths.hooksPath, 'utf8'));
+      hasHookEntry = Boolean(h?.[HOOK_KEY_NAME]?.SessionStart?.length);
+    } catch {}
+  }
+  if (!existsSync(hookScript)) errors.push('MISSING_SESSION_START_HOOK_SCRIPT');
+  if (!existsSync(bootstrapScript)) errors.push('MISSING_PROJECT_BOOTSTRAP_SCRIPT');
+  if (!existsSync(lifecycleRule)) errors.push('MISSING_LIFECYCLE_RULE');
+  if (!hasHookEntry) errors.push('MISSING_GLOBAL_HOOKS_JSON_ENTRY');
+
+  const sandboxBase = mkdtempSync(join(tmpdir(), 'studio-kit-verify-'));
+  const fakeProject = join(sandboxBase, 'demo-app');
+  try {
+    mkdirSync(fakeProject, { recursive: true });
+    writeFileSync(
+      join(fakeProject, 'package.json'),
+      JSON.stringify({ name: 'demo-app', version: '1.0.0', scripts: { test: 'node --version' } }, null, 2) + '\n',
+      'utf8',
+    );
+
+    const beforeInit = invokeSessionHook(hookScript, fakeProject);
+    const autoInitDetected = beforeInit.status === 0 && beforeInit.msg.includes('[Studio Auto-Init Required]');
+    if (!autoInitDetected) errors.push('SESSION_HOOK_AUTO_INIT_DETECT_FAILED');
+
+    const initRun = spawnSync(process.execPath, [bootstrapScript, '--init', fakeProject], {
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    const verifyProjRun = spawnSync(process.execPath, [bootstrapScript, '--verify', fakeProject], {
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    const bootstrapOk = initRun.status === 0 && verifyProjRun.status === 0;
+    if (!bootstrapOk) errors.push('PROJECT_BOOTSTRAP_INIT_OR_VERIFY_FAILED');
+
+    const afterInit = invokeSessionHook(hookScript, fakeProject);
+    const loadedDetected =
+      afterInit.status === 0 &&
+      afterInit.msg.includes('[Studio Context Loaded]') &&
+      afterInit.msg.includes('检查点: 无');
+    if (!loadedDetected) errors.push('SESSION_HOOK_LOADED_CONTEXT_FAILED');
+
+    const cpDir = join(fakeProject, '.audit', 'checkpoints');
+    mkdirSync(cpDir, { recursive: true });
+    const latestCpPath = join(cpDir, 'latest.json');
+    writeFileSync(
+      latestCpPath,
+      JSON.stringify(
+        {
+          schema: 3,
+          taskId: 'task-demo-cp',
+          phase: 'in_progress',
+          generation: 2,
+          unverified: ['REQ-2'],
+          pendingEffects: [],
+          nextStep: '继续验证入口 token=SECRET_SHOULD_NOT_LEAK',
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    const cpInProgress = invokeSessionHook(hookScript, fakeProject);
+    const cpInProgressOk =
+      cpInProgress.status === 0 &&
+      cpInProgress.msg.includes('未完结断点') &&
+      cpInProgress.msg.includes('task-demo-cp') &&
+      !cpInProgress.msg.includes('SECRET_SHOULD_NOT_LEAK');
+    if (!cpInProgressOk) errors.push('SESSION_HOOK_IN_PROGRESS_CHECKPOINT_FAILED');
+
+    writeFileSync(
+      latestCpPath,
+      JSON.stringify(
+        {
+          schema: 3,
+          taskId: 'task-demo-done',
+          phase: 'completed',
+          generation: 3,
+          unverified: [],
+          pendingEffects: [],
+          nextStep: '',
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    const cpDone = invokeSessionHook(hookScript, fakeProject);
+    const cpDoneOk = cpDone.status === 0 && cpDone.msg.includes('已完结（无需续跑）');
+    if (!cpDoneOk) errors.push('SESSION_HOOK_COMPLETED_CHECKPOINT_FAILED');
+
+    writeFileSync(latestCpPath, '{broken json', 'utf8');
+    const cpCorrupt = invokeSessionHook(hookScript, fakeProject);
+    const cpCorruptOk = cpCorrupt.status === 0 && cpCorrupt.msg.includes('[Checkpoint Corrupt]');
+    if (!cpCorruptOk) errors.push('SESSION_HOOK_CORRUPT_CHECKPOINT_FAILED');
+
+    checks.globalAutomationAndCheckpoints = {
+      ok:
+        autoInitDetected &&
+        bootstrapOk &&
+        loadedDetected &&
+        cpInProgressOk &&
+        cpDoneOk &&
+        cpCorruptOk,
+      autoInitDetected,
+      bootstrapOk,
+      loadedDetected,
+      cpInProgressOk,
+      cpDoneOk,
+      cpCorruptOk,
+    };
+  } finally {
+    rmSync(sandboxBase, { recursive: true, force: true });
+  }
+
+  if (!skipOfficialTests) {
+    process.stderr.write('[verify] 正在运行 28 项官方毕业回归矩阵（预计 2~3 分钟，请耐心等待）...\n');
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.NODE_TEST_CONTEXT;
+    const t1 = join(paths.targetPluginDir, 'tests', 'a3-graduation-matrix.test.mjs');
+    const t2 = join(paths.targetPluginDir, 'tests', 'studio-e2e-drill.test.mjs');
+    const testRun = spawnSync(process.execPath, ['--test', '--test-reporter=tap', t1, t2], {
+      cwd: paths.targetPluginDir,
+      env: cleanEnv,
+      encoding: 'utf8',
+      timeout: 420000,
+    });
+    const combined = `${testRun.stdout || ''}\n${testRun.stderr || ''}`;
+    const summary = parseNodeTestSummary(combined);
+    const officialOk =
+      testRun.status === 0 &&
+      summary.pass >= 28 &&
+      summary.fail === 0 &&
+      summary.skipped === 0 &&
+      summary.todo === 0 &&
+      summary.cancelled === 0;
+    if (!officialOk) errors.push(`OFFICIAL_TESTS_FAILED:${JSON.stringify(summary)}`);
+    checks.officialRegressionTests = {
+      ok: officialOk,
+      exitCode: testRun.status,
+      ...summary,
+    };
+  } else {
+    checks.officialRegressionTests = { skippedByFlag: true };
+  }
+
+  return {
+    ok: errors.length === 0,
+    homeDir: paths.homeDir,
+    targetPluginDir: paths.targetPluginDir,
+    errors,
+    checks,
+  };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(THIS_FILE)) {
+  const { flags } = parseCliArgs(process.argv.slice(2));
+  const res = runVerification({
+    kitRoot: KIT_ROOT,
+    targetHome: flags['target-home'],
+    skipOfficialTests: Boolean(flags['skip-tests']),
+  });
+  console.log(JSON.stringify(res, null, 2));
+  if (!res.ok) process.exit(1);
+}

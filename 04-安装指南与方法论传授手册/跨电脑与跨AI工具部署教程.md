@@ -1,0 +1,126 @@
+# 跨电脑与跨 AI 工具部署教程
+
+本教程面向两类人群：
+- **给自己部署第二台电脑**（Windows / macOS / Linux）；
+- **把这套 AI 研发体系分享给朋友或团队成员部署**。
+
+全程**不依赖本机旧环境、不硬编码用户名路径、不覆盖目标电脑已有的其他插件与配置**。
+
+---
+
+## 一、安装前准备
+
+1. **Node.js 20 或以上版本**（内置 `node --test` 与 ESM 支持）：
+   - 检查命令：`node -v`
+   - 官网下载：`https://nodejs.org/`（选 LTS 长期支持版）
+2. **Antigravity 客户端**（已安装并可正常登录使用）。
+3. **解压完整压缩包**：请先右键把 `.zip` 完整解压到本地普通文件夹（如桌面或文档目录），不要在压缩软件预览窗口内直接运行脚本。
+
+---
+
+## 二、标准安装步骤
+
+### 方式 A：Windows 一键双击（最推荐）
+
+1. 打开解压后的文件夹，双击 **`一键安装.bat`**。
+2. 命令行出现提示：
+   > 是否一并安装「推荐中文体验规则」（模型难度建议 / 斜杠指令中文翻译 / 成品定位，绝不覆盖已有 GEMINI.md）？[Y/n]
+   - 希望拥有全中文大白话播报、难度选模型建议与斜杠指令翻译：直接按 **回车**（或输入 `Y` 回车）。
+   - 如果对方已有自己的全局交流习惯，只想装核心研发体系：输入 `N` 回车。
+3. 等待约 2～3 分钟（脚本会完整跑完 28 项官方防作弊回归测试，黑框中会实时显示进度），安装器会自动完成全部 6 件事：
+   1. **验源码指纹**：逐字节核对 `01-核心毕业插件-225899b6e283` 全部 27 个文件与整树哈希 `225899b6e283...`，防传输损坏；
+   2. **自动备份旧环境**：把目标电脑原有的同名插件、`hooks.json`、同名规则完整备份到 `~/.gemini/antigravity/backups/studio-portable-pre-install-<时间戳>/`；
+   3. **安装并自动适配本机用户路径**：把核心插件装入 `~/.gemini/config/plugins/mengren-master-studio/`。若当前电脑路径与原始冻结路径不同（例如换了 Windows 用户名或 macOS/Linux），安装器会自动把目标副本里 `hooks/hooks.json` 的安全护栏路径适配到当前电脑的真实位置，而核心引擎 `studio-engine.mjs` 等 25 个核心文件保持与毕业版逐字节一致；
+   4. **部署全局自动化配套层**：写入 `tools/studio-project-bootstrap.mjs`、`tools/studio-session-start-hook.mjs`、`rules/studio-lifecycle-and-bootstrap.md`，并以**安全合并**方式把 `mengren-studio-session-context` 写入 `~/.gemini/config/hooks.json`（保留用户原本的其他 hooks）；
+   5. **按需写入推荐规则**：若选择了 `Y`，安装 3 条体验规则；仅当目标电脑原本**没有** `~/.gemini/config/GEMINI.md` 时才写入推荐模板，**已有 `GEMINI.md` 绝不覆盖**；
+   6. **运行安装后全量自检**：校验核心引擎指纹 `320f035f...`、实测 `PreToolUse` 护栏（拦截 `git push --force` / 放行 `git status`）、实测 `SessionStart` 钩子与断点状态（未初始化 → 初始化 → 已加载 → 未完结断点脱敏识别 → 已完结不误续 → 损坏告警）、以及实跑 **28/28 官方回归测试**！任何一步不通过会自动回滚。
+4. 看到 `[成功] 安装并全部自检通过！` 后，**完全关闭并重新打开 Antigravity** 即可生效。
+
+### 方式 B：命令行 / macOS / Linux 安装
+
+在解压目录打开终端执行：
+
+```bash
+# 1. 先做只读预演（不改任何文件，查看将安装的位置）
+node scripts/install.mjs --dry-run
+
+# 2. 正式安装（含推荐中文体验规则）
+node scripts/install.mjs --with-recommended-rules --yes
+
+# 或：仅安装核心研发体系（不含推荐中文体验规则）
+node scripts/install.mjs --core-only --yes
+
+# 3. 随时单独复查本机环境健康度
+node scripts/verify-install.mjs
+```
+
+---
+
+## 三、给新电脑上的已有项目一键接入
+
+装好全局体系后，任意项目可以通过两种方式接入：
+
+### 1. 打开即自动接入（推荐日常使用）
+直接用 Antigravity 打开一个尚未初始化的代码项目文件夹。新会话启动时，全局 `SessionStart` 钩子会自动向 AI 注入 `[Studio Auto-Init Required]`；当你用自然语言提第一个需求时，AI 会先自动运行初始化脚本补齐：
+- `.agents/studio-project.json`（技术栈、入口、命令画像）
+- `.agents/rules/studio-governance.md`（项目级承接规则与边界）
+- `.agents/skills/verify-<项目名>/SKILL.md` 与 `features/README.md`（专属验证入口与功能地图）
+- `.audit/lessons-regression-index.json`（本项目独立的历史错误经验库）
+- `.git/info/exclude` 写入 `.audit/`（防止本地审计账本污染 Git 仓库，且不改动原 `.gitignore`）
+- 若项目原本无 `AGENTS.md`，自动生成兼容 Antigravity / Codex / Claude Code 的通用 `AGENTS.md`。
+
+> **零侵入保证**：以上过程不修改项目一行原有业务代码、不改版本号、不碰 `private/` / `private-signing/` / `secrets/` 等敏感目录。
+
+### 2. 一次性批量接入整盘已有旧项目
+如果另一台电脑上已经有十几个旧项目放在某个总目录（如 `D:\Projects` 或 `~/workspace`），可以运行：
+
+```bash
+# 先预览会发现哪些项目（不写入任何文件）
+node scripts/bootstrap-batch.mjs --dry-run "D:\Projects"
+
+# 确认无误后一键批量初始化并逐项自检
+node scripts/bootstrap-batch.mjs "D:\Projects"
+```
+
+---
+
+## 四、与 Codex / Claude Code 等其他 AI 工具共存协作
+
+为了避免越权和配置冲突，本套工具**绝不修改** Codex 或 Claude Code 的全局配置、账号或权限。
+
+| 工具 | 接入方式 | 实际共享的能力 | 技术边界 |
+| :--- | :--- | :--- | :--- |
+| **Antigravity（全部模型）** | **原生全自动接入**（全局插件 + `SessionStart` 钩子 + 全局规则） | 五岗大师、12 个技能、确定性引擎、`PreToolUse` 安全护栏、开窗自动注入上下文与断点、跨模型切换无缝接手 | 首次安装后需冷重启客户端一次 |
+| **Codex** | **项目级标准兼容**（根目录 `AGENTS.md` + `.agents/` + `.audit/`） | 直接读取同一套项目规则、验证命令、历史错误经验与未完结断点，亦可直接调用本机 `studio-engine.mjs` | 不会自动触发 Antigravity 专属 `hooks.json` |
+| **Claude Code** | **项目级标准兼容**（`CLAUDE.md` / `AGENTS.md` + `.agents/`） | 同上，共享同一套项目规范、验证脚本与回归清单 | 同上，不自动触发 Antigravity 专属 `hooks.json` |
+
+---
+
+## 五、随时卸载与无损回滚
+
+如果不满意或想还原电脑原来的配置：
+- **Windows**：双击 **`一键卸载与回滚.bat`**，选 `[1]` 精确恢复安装前备份，或选 `[2]` 干净卸载本套件（保留您原有的其他插件、其他 `hooks.json` 条目与原有 `GEMINI.md`）。
+- **macOS / Linux**：
+  ```bash
+  # 恢复安装前原始备份
+  node scripts/uninstall.mjs --restore-backup
+
+  # 或仅干净卸载本套件
+  node scripts/uninstall.mjs
+  ```
+
+---
+
+## 六、常见问题排查（FAQ）
+
+1. **双击 `.bat` 提示找不到 `node`？**
+   - 安装 Node.js 20+ LTS（`https://nodejs.org/`），安装完**关闭旧窗口重新双击**即可。
+2. **安装报 `EXISTING_HOOKS_JSON_INVALID`？**
+   - 说明目标电脑原本的 `~/.gemini/config/hooks.json` 存在手写语法错误（比如多了末尾逗号）。为防止覆盖损坏您的原文件，安装器主动拒写并保留原件；修好该 JSON 语法后重新安装即可。
+3. **安装成功但提示 `mengren-master-studio` 在 `config.json` 中曾被设为 `disabled`？**
+   - 打开 Antigravity 的插件管理面板，把 `mengren-master-studio` 重新拨回启用状态即可。
+4. **为什么新开窗口不绑定文件夹时，没有自动弹出项目上下文？**
+   - Antigravity 的 `SessionStart` 钩子只有在会话绑定了真实项目工作区目录时，启动瞬间才知道你打开了哪个项目；未绑定工作区时，由全局规则 `studio-lifecycle-and-bootstrap.md` 兜底，你在对话里说出项目位置后 AI 一样会自动读取并接入。
+5. **怎样验证两台电脑装的核心引擎完全一致？**
+   - 分别运行 **`一键检查环境.bat`**（或 `node scripts/verify-install.mjs`），核对输出的 `engineSha256` 均为：
+     `320f035f58b81955a18c9d6710693d514fbd308c17a8c5c974878e3e03112d9f`，且 `officialRegressionTests.pass >= 28`、`fail: 0`。

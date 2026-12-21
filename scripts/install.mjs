@@ -1,0 +1,260 @@
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import readline from 'node:readline/promises';
+import {
+  adaptInstalledPluginPaths,
+  HOOK_KEY_NAME,
+  mergeHooksJson,
+  parseCliArgs,
+  resolveKitPaths,
+  syncDirectoryExact,
+  timestampTag,
+  verifySourcePlugin,
+} from './lib/kit-utils.mjs';
+import { runVerification } from './verify-install.mjs';
+import { restoreFromBackup } from './uninstall.mjs';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
+
+const RECOMMENDED_RULES = [
+  'model-effort-advisor.md',
+  'slash-command-advisor.md',
+  'open-artifact-location.md',
+];
+
+function backupCurrentEnvironment(paths) {
+  const backupDir = join(paths.backupsBaseDir, `studio-portable-pre-install-${timestampTag()}`);
+  mkdirSync(backupDir, { recursive: true });
+  const records = [];
+
+  const recordFile = (relKey, absPath) => {
+    if (existsSync(absPath)) {
+      const dst = join(backupDir, 'files', relKey);
+      mkdirSync(dirname(dst), { recursive: true });
+      copyFileSync(absPath, dst);
+      records.push({ key: relKey, targetPath: absPath, existed: true, kind: 'file' });
+    } else {
+      records.push({ key: relKey, targetPath: absPath, existed: false, kind: 'file' });
+    }
+  };
+
+  if (existsSync(paths.targetPluginDir)) {
+    const dstPlugin = join(backupDir, 'plugin', 'mengren-master-studio');
+    syncDirectoryExact(paths.targetPluginDir, dstPlugin);
+    records.push({
+      key: 'plugin/mengren-master-studio',
+      targetPath: paths.targetPluginDir,
+      existed: true,
+      kind: 'dir',
+    });
+  } else {
+    records.push({
+      key: 'plugin/mengren-master-studio',
+      targetPath: paths.targetPluginDir,
+      existed: false,
+      kind: 'dir',
+    });
+  }
+
+  recordFile('hooks.json', paths.hooksPath);
+  recordFile('GEMINI.md', paths.geminiMdPath);
+  recordFile('rules/studio-lifecycle-and-bootstrap.md', join(paths.rulesDir, 'studio-lifecycle-and-bootstrap.md'));
+  recordFile('tools/studio-project-bootstrap.mjs', join(paths.toolsDir, 'studio-project-bootstrap.mjs'));
+  recordFile('tools/studio-session-start-hook.mjs', join(paths.toolsDir, 'studio-session-start-hook.mjs'));
+  for (const rf of RECOMMENDED_RULES) {
+    recordFile(`rules/${rf}`, join(paths.rulesDir, rf));
+  }
+
+  const manifest = {
+    schema: 1,
+    createdAt: new Date().toISOString(),
+    homeDir: paths.homeDir,
+    backupDir,
+    records,
+  };
+  writeFileSync(join(backupDir, 'backup-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  return manifest;
+}
+
+async function promptRecommendedRules(flags) {
+  if (flags['with-recommended-rules']) return true;
+  if (flags['core-only']) return false;
+  if (flags.yes || !process.stdin.isTTY) return false;
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const ans = await rl.question(
+      '是否一并安装「推荐中文体验规则」（模型难度建议 / 斜杠指令中文翻译 / 成品定位，绝不覆盖已有 GEMINI.md）？[Y/n] ',
+    );
+    const trimmed = ans.trim().toLowerCase();
+    return trimmed === '' || trimmed === 'y' || trimmed === 'yes';
+  } finally {
+    rl.close();
+  }
+}
+
+export async function runInstall(options = {}) {
+  const {
+    kitRoot = KIT_ROOT,
+    targetHome,
+    withRecommendedRules = false,
+    dryRun = false,
+    skipTests = false,
+  } = options;
+
+  const paths = resolveKitPaths({ kitRoot, targetHome });
+  process.stderr.write('[install 1/5] 校验核心毕业插件 27 文件与整树指纹 225899b6e283...\n');
+  const sourceCheck = verifySourcePlugin(paths);
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      homeDir: paths.homeDir,
+      targetPluginDir: paths.targetPluginDir,
+      sourcePlugin: {
+        fileCount: sourceCheck.fileCount,
+        pluginTreeSha256: sourceCheck.pluginTreeSha256,
+        engineSha256: sourceCheck.engineSha256,
+      },
+      withRecommendedRules,
+      willPreserveExistingGeminiMd: existsSync(paths.geminiMdPath),
+    };
+  }
+
+  process.stderr.write('[install 2/5] 自动备份目标电脑既有配置与插件...\n');
+  const backup = backupCurrentEnvironment(paths);
+
+  try {
+    mkdirSync(paths.pluginsDir, { recursive: true });
+    mkdirSync(paths.rulesDir, { recursive: true });
+    mkdirSync(paths.toolsDir, { recursive: true });
+
+    process.stderr.write('[install 3/5] 部署核心毕业插件并按本机用户目录适配路径...\n');
+    syncDirectoryExact(paths.srcPluginDir, paths.targetPluginDir);
+    const adaptRes = adaptInstalledPluginPaths(paths.targetPluginDir);
+
+    process.stderr.write('[install 4/5] 部署全局自动初始化工具、规则并安全合并 hooks.json...\n');
+
+    copyFileSync(
+      join(paths.srcGlobalDir, 'rules', 'studio-lifecycle-and-bootstrap.md'),
+      join(paths.rulesDir, 'studio-lifecycle-and-bootstrap.md'),
+    );
+    copyFileSync(
+      join(paths.srcGlobalDir, 'tools', 'studio-project-bootstrap.mjs'),
+      join(paths.toolsDir, 'studio-project-bootstrap.mjs'),
+    );
+    copyFileSync(
+      join(paths.srcGlobalDir, 'tools', 'studio-session-start-hook.mjs'),
+      join(paths.toolsDir, 'studio-session-start-hook.mjs'),
+    );
+
+    const hookFragment = JSON.parse(readFileSync(join(paths.srcGlobalDir, 'hooks.fragment.json'), 'utf8'));
+    const hooksMergeRes = mergeHooksJson(paths.hooksPath, hookFragment);
+
+    const installedOptionalRules = [];
+    let geminiMdAction = 'untouched';
+    if (withRecommendedRules) {
+      for (const rf of RECOMMENDED_RULES) {
+        copyFileSync(join(paths.srcOptionalDir, 'rules', rf), join(paths.rulesDir, rf));
+        installedOptionalRules.push(rf);
+      }
+      if (!existsSync(paths.geminiMdPath)) {
+        copyFileSync(join(paths.srcOptionalDir, 'GEMINI.recommended.md'), paths.geminiMdPath);
+        geminiMdAction = 'created_from_recommended_template';
+      } else {
+        geminiMdAction = 'preserved_existing_user_file';
+      }
+    }
+
+    let pluginDisabledWarning = null;
+    if (existsSync(paths.configJsonPath)) {
+      try {
+        const cfg = JSON.parse(readFileSync(paths.configJsonPath, 'utf8'));
+        if (cfg?.plugins?.['mengren-master-studio']?.enabled === false) {
+          pluginDisabledWarning =
+            '检测到 config.json 中曾将 mengren-master-studio 设为 disabled，请在 Antigravity 插件管理中重新启用。';
+        }
+      } catch {}
+    }
+
+    const stateDoc = {
+      schema: 1,
+      installedAt: new Date().toISOString(),
+      studioVersion: '225899b6e283',
+      homeDir: paths.homeDir,
+      targetPluginDir: paths.targetPluginDir,
+      pathAdapted: adaptRes.adapted,
+      adaptedFiles: adaptRes.adaptedFiles,
+      backupDir: backup.backupDir,
+      hookKey: HOOK_KEY_NAME,
+      withRecommendedRules,
+      installedOptionalRules,
+      geminiMdAction,
+    };
+    mkdirSync(dirname(paths.installStatePath), { recursive: true });
+    writeFileSync(paths.installStatePath, JSON.stringify(stateDoc, null, 2) + '\n', 'utf8');
+
+    process.stderr.write('[install 5/5] 执行安装后全量自检（指纹、安全护栏、断点钩子与官方回归）...\n');
+    const verifyRes = runVerification({
+      kitRoot,
+      targetHome: paths.homeDir,
+      skipOfficialTests: skipTests,
+    });
+    if (!verifyRes.ok) {
+      throw new Error(`POST_INSTALL_VERIFICATION_FAILED:${JSON.stringify(verifyRes.errors)}`);
+    }
+
+    return {
+      ok: true,
+      homeDir: paths.homeDir,
+      targetPluginDir: paths.targetPluginDir,
+      backupDir: backup.backupDir,
+      pathAdapted: adaptRes.adapted,
+      adaptedFiles: adaptRes.adaptedFiles,
+      hooksMerge: hooksMergeRes,
+      withRecommendedRules,
+      installedOptionalRules,
+      geminiMdAction,
+      pluginDisabledWarning,
+      verification: verifyRes,
+    };
+  } catch (err) {
+    let rollbackResult = null;
+    try {
+      rollbackResult = restoreFromBackup({
+        backupDir: backup.backupDir,
+        targetHome: paths.homeDir,
+      });
+      if (existsSync(paths.installStatePath)) rmSync(paths.installStatePath, { force: true });
+    } catch (rbErr) {
+      rollbackResult = { ok: false, error: rbErr instanceof Error ? rbErr.message : String(rbErr) };
+    }
+    const wrapped = new Error(
+      `INSTALL_FAILED_AND_ROLLED_BACK: ${err instanceof Error ? err.message : String(err)} | rollback=${JSON.stringify(rollbackResult)}`,
+    );
+    wrapped.rollbackResult = rollbackResult;
+    throw wrapped;
+  }
+}
+
+async function main() {
+  const { flags } = parseCliArgs(process.argv.slice(2));
+  const withRecommendedRules = await promptRecommendedRules(flags);
+  const res = await runInstall({
+    kitRoot: KIT_ROOT,
+    targetHome: flags['target-home'],
+    withRecommendedRules,
+    dryRun: Boolean(flags['dry-run']),
+    skipTests: Boolean(flags['skip-tests']),
+  });
+  console.log(JSON.stringify(res, null, 2));
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(THIS_FILE)) {
+  main().catch((err) => {
+    console.error(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }, null, 2));
+    process.exit(1);
+  });
+}

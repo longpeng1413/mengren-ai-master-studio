@@ -84,15 +84,30 @@ node scripts/bootstrap-batch.mjs "D:\Projects"
 
 ---
 
-## 四、与 Codex / Claude Code 等其他 AI 工具共存协作
+## 四、一键同步到 Claude Code / Codex / Cursor / DeepSeek / Kimi / Trae / WorkBuddy / Copilot（v1.2.0 新增）
 
-为了避免越权和配置冲突，本套工具**绝不修改** Codex 或 Claude Code 的全局配置、账号或权限。
+从 `v1.2.0` 起，本套件自带**一份源码、多软件一键安装器**（`scripts/install-universal.mjs` 与 `一键同步全部AI软件.bat`），在**绝对不覆盖用户原有规则、技能和 Hooks** 的前提下，按各软件原生规范精准增量挂载：
 
-| 工具 | 接入方式 | 实际共享的能力 | 技术边界 |
+| 工具 | 接入方式 | 实际共享的能力 | 安全保障 |
 | :--- | :--- | :--- | :--- |
-| **Antigravity（全部模型）** | **原生全自动接入**（全局插件 + `SessionStart` 钩子 + 全局规则） | 五岗大师、12 个技能、确定性引擎、`PreToolUse` 安全护栏、开窗自动注入上下文与断点、跨模型切换无缝接手 | 首次安装后需冷重启客户端一次 |
-| **Codex** | **项目级标准兼容**（根目录 `AGENTS.md` + `.agents/` + `.audit/`） | 直接读取同一套项目规则、验证命令、历史错误经验与未完结断点，亦可直接调用本机 `studio-engine.mjs` | 不会自动触发 Antigravity 专属 `hooks.json` |
-| **Claude Code** | **项目级标准兼容**（`CLAUDE.md` / `AGENTS.md` + `.agents/`） | 同上，共享同一套项目规范、验证脚本与回归清单 | 同上，不自动触发 Antigravity 专属 `hooks.json` |
+| **Antigravity（全部模型）** | 原生全自动插件 + `SessionStart` 钩子 + 全局规则 | 五岗大师、12 技能、确定性引擎、`PreToolUse` 安全护栏、开窗自动注入上下文与断点 | 装前自动备份，异常自动回滚 |
+| **Claude Code** | `~/.claude/skills` 目录联接 + `agents/` + `CLAUDE.md` 标记块 + `settings.json` `PreToolUse` Bash 护栏 | 共享唯一源码 12 技能、4 子智能体、总章程与原生 `permissionDecision` 拦截 | 完整保留原有中文规矩、代理与其他 Hooks |
+| **Codex** | `~/.codex/skills` 目录联接 + `AGENTS.md` 标记块 | 共享 12 技能、总章程与确定性引擎路径 | 不动 `.system` 与原有配置 |
+| **Cursor** | 全局 `~/.cursor` 或项目 `.cursor/`（`.mdc` 常驻规则 + 12 技能 + 4 子智能体 + `beforeShellExecution` 护栏） | 原生 `alwaysApply: true` 规则与官方 Shell 护栏 | 幂等合并用户原有 `hooks.json` |
+| **DeepSeek Harness / 网页版** | `~/.dsh/skills` + `AGENTS.md` + 专属导出 `exports/deepseek-master-studio.md` | 本地工作区技能共享 + 对话预设即贴即用 | 保留原有配置与工作区 |
+| **Kimi（Desktop / CLI / 网页版）** | `~/.kimi` & `~/.kimi-work` 双目录联接 + 专属导出 `exports/kimi-master-studio.md` | 本地技能同步 + Kimi+ 提示词即贴即用 | 不动自带工具目录 |
+| **Trae CN / WorkBuddy AI / GitHub Copilot / 通用 `.agents`** | 各软件原生 `skills/` 目录联接 + 独立规则文件 / 标记块 | 共享唯一 12 技能与总调度规则 | 不动内置技能与个人档案 |
+
+```bash
+# 自动检测本机已安装的全部 AI 软件并一键同步（默认采用共享源码目录联接）
+node scripts/install-universal.mjs --action install --target auto
+
+# 查看全部 10 类宿主的挂载状态
+node scripts/install-universal.mjs --action status
+
+# 安全卸载（仅移除本插件内容，绝不删除源码原件与用户原有配置）
+node scripts/install-universal.mjs --action uninstall --target claude,codex
+```
 
 ---
 

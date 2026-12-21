@@ -1,6 +1,6 @@
 # 土豆姐 AI 大师研发体系 · 跨电脑一键部署与开源方法论（`mengren-ai-master-studio`）
 
-> **当前正式版本**：**`v1.1.0`**（独立复审通过基线 **`3ef5e4629792`** · 核心引擎 `studio-engine.mjs` 指纹 `1f56877764e8` · **33/33** 官方防作弊与多语言安全回归全绿）
+> **当前正式版本**：**`v1.2.0`**（核心毕业插件冻结基线 **`3ef5e4629792`** · 核心引擎 `studio-engine.mjs` 指纹 `1f56877764e8` · **33/33** 官方防作弊回归 + **全平台 10 类 AI 软件一键同步**）
 >
 > **一句话介绍**：灵感源自 Lauren Tan（土豆姐 / Poteto）的 `pstack` 工程方法论，经过深度汉化与**确定性代码门禁引擎**硬化。它**不只是改了几份提示词规则**，而是由「系统钩子门禁 + 确定性治理引擎（`studio-engine.mjs`）+ 五岗大师编制 + 项目独立档案」组成的 4 层自动研发工厂——**你（老板）只需在 1 个窗口用大白话提需求和最后 30 秒验货，其余全自动闭环。**
 >
@@ -34,6 +34,26 @@ node scripts/install.mjs --with-recommended-rules --yes
 2. 解压到本地普通文件夹，双击 **`一键安装.bat`**；
 3. 脚本自动完成：**验核心插件 28 文件指纹（`3ef5e4629792`） → 备份本机原配置 → 自动适配本机用户名路径 → 安全合并 `hooks.json` → 实跑 33/33 官方防作弊与多语言安全回归测试**（全程约 2～3 分钟，任何异常自动回滚）；
 4. **彻底关闭并重新打开 Antigravity** 即可生效！
+
+### 方式 3：一份源码，一键同步到电脑里的全部 AI 软件（v1.2.0 新增）
+
+除了 Antigravity，现在支持把同一份核心插件源码通过目录联接（Windows Junction / POSIX Symlink）自动同步到本机已安装的 **Claude Code、Codex、Cursor、DeepSeek Harness、Kimi（Desktop/CLI）、Trae CN、WorkBuddy AI、GitHub Copilot 与通用 `.agents` 标准**（绝不覆盖用户原有配置，重复安装幂等，支持安全卸载且不伤源码），并同步在 `exports/` 生成 **通用网页版、DeepSeek 专属版、Kimi 专属版**三份即贴即用提示词：
+
+- **Windows 双击**：直接双击根目录 **`一键同步全部AI软件.bat`**
+- **命令行（Windows / macOS / Linux）**：
+  ```bash
+  # 自动识别本机已安装的所有 AI 软件并一键同步
+  node scripts/install-universal.mjs --action install --target auto
+
+  # 查看全部 10 类 AI 宿主的挂载状态
+  node scripts/install-universal.mjs --action status
+
+  # 为单个项目单独同步 Cursor / Trae / Copilot / .agents 规则与技能
+  node scripts/install-universal.mjs --target cursor,trae,copilot,agents --project "<项目路径>"
+
+  # 单独导出网页/桌面版系统指令（通用版 + DeepSeek 版 + Kimi 版）
+  node scripts/install-universal.mjs --action export-web
+  ```
 
 ### 后续一键拉取 GitHub 更新 / 给旧项目批量接入
 

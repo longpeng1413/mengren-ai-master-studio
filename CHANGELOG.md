@@ -2,6 +2,20 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v1.2.0] - 2026-12-21（一份源码、全平台多 AI 软件一键同步升级）
+
+### 新增能力（100% 保持核心毕业插件基线 `3ef5e4629792` 逐字节无损）
+- **全平台多 AI 软件一键安装器（`scripts/install-universal.mjs` + `一键同步全部AI软件.bat`）**：
+  - 自动探测并一键同步至 **Antigravity、Claude Code、Codex、Cursor、DeepSeek Harness、Kimi（CLI & Desktop/Work）、Trae CN、WorkBuddy AI、GitHub Copilot、通用 `.agents` 标准** 共 10 类 AI 宿主；
+  - Windows 下默认采用目录联接（Directory Junction）共享唯一源码，修改一份源码所有软件实时同步；卸载时自动识别联接点安全解除挂载，绝不递归损伤源码原件；
+  - 对既有配置文件（`CLAUDE.md`、`AGENTS.md`、`copilot-instructions.md`、`settings.json`、`hooks.json`）采用起止标记块与按项过滤的幂等增量融合，绝不覆盖用户原有规则与 hooks。
+- **跨宿主通用门禁脚本（`02-全局自动化配套层/tools/studio-universal-guard.mjs`）**：
+  - 原生适配 `--host antigravity`、`--host claude`（`PreToolUse` `permissionDecision` 标准协议）与 `--host cursor`（`beforeShellExecution` `permission` 标准协议）。
+- **网页/桌面聊天 AI 一键导出（`--action export-web`）**：
+  - 由唯一源码动态编译生成 3 份专属即贴即用系统指令：`exports/mengren-master-studio-web-prompt.md`（ChatGPT / Claude / 豆包等）、`exports/deepseek-master-studio.md`（DeepSeek 专属）与 `exports/kimi-master-studio.md`（Kimi 专属）。
+- **自动化验证扩展**：
+  - 新增 `tests/universal-installer.test.mjs` 并纳入 `npm test`，在隔离沙箱完整覆盖 10 类宿主安装、幂等性、原配置零覆盖、Junction 安全卸载、三家门禁协议与网页导出验证。
+
 ## [v1.1.0] - 2026-12-21（接入加固与独立复审通过基线 `3ef5e4629792`）
 
 ### 核心升级（保留原 V1 全部 28 项毕业回归，新增 5 项接入/安全/多语言回归，共 33/33 全绿）

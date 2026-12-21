@@ -74,7 +74,7 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
   const gitattrs = readFileSync(join(KIT_ROOT, '.gitattributes'), 'utf8');
   assert.ok(gitattrs.includes('01-核心毕业插件-3ef5e4629792/** text eol=lf'));
 
-  for (const bat of ['一键安装.bat', '一键更新并重装.bat', '一键检查环境.bat', '一键卸载与回滚.bat']) {
+  for (const bat of ['一键安装.bat', '一键同步全部AI软件.bat', '一键更新并重装.bat', '一键检查环境.bat', '一键卸载与回滚.bat']) {
     const buf = readFileSync(join(KIT_ROOT, bat));
     assert.ok(buf.length > 100, `${bat} 不应为空`);
     assert.ok(!(buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf), `${bat} 不应含 UTF-8 BOM`);

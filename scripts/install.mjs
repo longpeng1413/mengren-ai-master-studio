@@ -14,6 +14,7 @@ import {
 } from './lib/kit-utils.mjs';
 import { runVerification } from './verify-install.mjs';
 import { restoreFromBackup } from './uninstall.mjs';
+import { runUniversalInstaller } from './install-universal.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
@@ -63,6 +64,7 @@ function backupCurrentEnvironment(paths) {
   recordFile('rules/studio-lifecycle-and-bootstrap.md', join(paths.rulesDir, 'studio-lifecycle-and-bootstrap.md'));
   recordFile('tools/studio-project-bootstrap.mjs', join(paths.toolsDir, 'studio-project-bootstrap.mjs'));
   recordFile('tools/studio-session-start-hook.mjs', join(paths.toolsDir, 'studio-session-start-hook.mjs'));
+  recordFile('tools/studio-universal-guard.mjs', join(paths.toolsDir, 'studio-universal-guard.mjs'));
   for (const rf of RECOMMENDED_RULES) {
     recordFile(`rules/${rf}`, join(paths.rulesDir, rf));
   }
@@ -99,12 +101,13 @@ export async function runInstall(options = {}) {
     kitRoot = KIT_ROOT,
     targetHome,
     withRecommendedRules = false,
+    syncMultiAi = false,
     dryRun = false,
     skipTests = false,
   } = options;
 
   const paths = resolveKitPaths({ kitRoot, targetHome });
-  process.stderr.write('[install 1/5] 校验核心插件 28 文件与整树指纹 e6dd2c01c039...\n');
+  process.stderr.write('[install 1/5] 校验核心插件 28 文件与整树指纹 c58860d78a25...\n');
   const sourceCheck = verifySourcePlugin(paths);
 
   if (dryRun) {
@@ -149,6 +152,12 @@ export async function runInstall(options = {}) {
       join(paths.srcGlobalDir, 'tools', 'studio-session-start-hook.mjs'),
       join(paths.toolsDir, 'studio-session-start-hook.mjs'),
     );
+    if (existsSync(join(paths.srcGlobalDir, 'tools', 'studio-universal-guard.mjs'))) {
+      copyFileSync(
+        join(paths.srcGlobalDir, 'tools', 'studio-universal-guard.mjs'),
+        join(paths.toolsDir, 'studio-universal-guard.mjs'),
+      );
+    }
 
     const hookFragment = JSON.parse(readFileSync(join(paths.srcGlobalDir, 'hooks.fragment.json'), 'utf8'));
     const hooksMergeRes = mergeHooksJson(paths.hooksPath, hookFragment);
@@ -182,7 +191,7 @@ export async function runInstall(options = {}) {
     const stateDoc = {
       schema: 1,
       installedAt: new Date().toISOString(),
-      studioVersion: 'e6dd2c01c039',
+      studioVersion: 'c58860d78a25',
       homeDir: paths.homeDir,
       targetPluginDir: paths.targetPluginDir,
       pathAdapted: adaptRes.adapted,
@@ -206,6 +215,17 @@ export async function runInstall(options = {}) {
       throw new Error(`POST_INSTALL_VERIFICATION_FAILED:${JSON.stringify(verifyRes.errors)}`);
     }
 
+    let multiAiSync = null;
+    if (syncMultiAi) {
+      multiAiSync = runUniversalInstaller({
+        action: 'install',
+        target: 'auto',
+        mode: 'link',
+        sourceRoot: paths.targetPluginDir,
+        homeDir: paths.homeDir,
+      });
+    }
+
     return {
       ok: true,
       homeDir: paths.homeDir,
@@ -218,6 +238,7 @@ export async function runInstall(options = {}) {
       installedOptionalRules,
       geminiMdAction,
       pluginDisabledWarning,
+      multiAiSync,
       verification: verifyRes,
     };
   } catch (err) {
@@ -246,6 +267,7 @@ async function main() {
     kitRoot: KIT_ROOT,
     targetHome: flags['target-home'],
     withRecommendedRules,
+    syncMultiAi: Boolean(flags['sync-multi-ai']),
     dryRun: Boolean(flags['dry-run']),
     skipTests: Boolean(flags['skip-tests']),
   });

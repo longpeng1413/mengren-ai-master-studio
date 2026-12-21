@@ -2,11 +2,11 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
-## [v1.2.0] - 2026-12-21（吸收盲审/破局/漂移巡检/安全回滚五大升级基线 `e6dd2c01c039`）
+## [v1.3.0] - 2026-12-21（猛字官标 + 金鱼盲审/反拍马屁/TRIZ破局/漂移巡检/安全回滚五大升级基线 `c58860d78a25`）
 
-### 核心升级（保留全部 33/33 官方防作弊与多语言安全回归，强化架构盲审与反拍马屁机制）
+### 核心升级（保留全部 33/33 官方防作弊与多语言安全回归 + 10 平台多 AI 通用安装器）
 - **核心插件升级（28 文件，纯 LF）**：
-  - 整树 SHA-256：`e6dd2c01c0399f93e5a6e4d09c1852767e0cbfb644958e15aa0f603cde26d97c`
+  - 整树 SHA-256：`c58860d78a25e8cb1836163abe573538ffa4718e13cfd7f6809f1e390400d659`
   - 核心引擎 `studio-engine.mjs` SHA-256：`1f56877764e8952eb4e12363bf07802357456d9d44d27582829ea4bfba92fa4c`（零改动稳态保持）
 - **1. 失忆金鱼盲审（Stateless Goldfish Audit，升级 `pstack-architect` 与 `pstack-arena`）**：
   - 跨模块大改/核心架构拍板前，派不带历史聊天上下文的全新只读子智能体冷眼盲审（按 `Blocker / Major / Nit` 分级）；
@@ -22,8 +22,23 @@
   - 梳理某逻辑任务关联的全部代码与文档提交（历史改写时反查幽灵提交），默认无损 `git revert --no-edit` 逆序撤销并复跑门禁，严禁未经老板二次确认直接 `git reset --hard`。
 - **6. 全新朱砂红锻金「猛」字官方图标**：
   - 将插件 `assets/logo.svg` 与离线 HTML 实战手册的品牌图标、浏览器标签页 `favicon` 全部统一升级为朱砂红锻金「猛」字图标（纯 LF 矢量封装，兼顾暗黑界面高辨识度与跨平台纯 LF 校验）。
-- **离线 HTML 手册体验修正**：
-  - 修正「③ 进度条、后台大师和流程图在哪看？」说明，明确标出“派 3 步以上正式干活任务时，对话进度区才会自动弹出带 ✓ / 进行中 / ○ 的步骤打勾清单（简单问答不弹）”，并同步新增第 7 项仓库自动化契约测试。
+- **离线 HTML 手册体验修正与多平台安装器同步**：
+  - 修正「③ 进度条、后台大师和流程图在哪看？」说明，明确标出“派 3 步以上正式干活任务时，对话进度区才会自动弹出带 ✓ / 进行中 / ○ 的步骤打勾清单（简单问答不弹）”；
+  - 同步升级 `scripts/install-universal.mjs` 指向 `v1.3.0` 新核心基线，并新增第 7 项仓库契约回归测试。
+
+## [v1.2.0] - 2026-12-21（一份源码、全平台多 AI 软件一键同步升级）
+
+### 新增能力（100% 保持核心毕业插件基线 `3ef5e4629792` 逐字节无损）
+- **全平台多 AI 软件一键安装器（`scripts/install-universal.mjs` + `一键同步全部AI软件.bat`）**：
+  - 自动探测并一键同步至 **Antigravity、Claude Code、Codex、Cursor、DeepSeek Harness、Kimi（CLI & Desktop/Work）、Trae CN、WorkBuddy AI、GitHub Copilot、通用 `.agents` 标准** 共 10 类 AI 宿主；
+  - Windows 下默认采用目录联接（Directory Junction）共享唯一源码，修改一份源码所有软件实时同步；卸载时自动识别联接点安全解除挂载，绝不递归损伤源码原件；
+  - 对既有配置文件（`CLAUDE.md`、`AGENTS.md`、`copilot-instructions.md`、`settings.json`、`hooks.json`）采用起止标记块与按项过滤的幂等增量融合，绝不覆盖用户原有规则与 hooks。
+- **跨宿主通用门禁脚本（`02-全局自动化配套层/tools/studio-universal-guard.mjs`）**：
+  - 原生适配 `--host antigravity`、`--host claude`（`PreToolUse` `permissionDecision` 标准协议）与 `--host cursor`（`beforeShellExecution` `permission` 标准协议）。
+- **网页/桌面聊天 AI 一键导出（`--action export-web`）**：
+  - 由唯一源码动态编译生成 3 份专属即贴即用系统指令：`exports/mengren-master-studio-web-prompt.md`（ChatGPT / Claude / 豆包等）、`exports/deepseek-master-studio.md`（DeepSeek 专属）与 `exports/kimi-master-studio.md`（Kimi 专属）。
+- **自动化验证扩展**：
+  - 新增 `tests/universal-installer.test.mjs` 并纳入 `npm test`，在隔离沙箱完整覆盖 10 类宿主安装、幂等性、原配置零覆盖、Junction 安全卸载、三家门禁协议与网页导出验证。
 
 ## [v1.1.0] - 2026-12-21（接入加固与独立复审通过基线 `3ef5e4629792`）
 

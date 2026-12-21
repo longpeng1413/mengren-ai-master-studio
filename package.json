@@ -1,9 +1,9 @@
 {
   "name": "mengren-ai-master-studio",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": false,
   "type": "module",
-  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.2.0：Hooks 自动门禁 + 确定性防假通过引擎 + 五岗大师（含金鱼盲审/反拍马屁先挑刺/TRIZ破局/漂移巡检/安全回滚）+ 9大斜杠速查与跨电脑一键部署套件",
+  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.3.0：一份源码 10 平台多 AI 软件一键同步 + 确定性防假通过引擎 + 五岗大师（朱砂红猛字官标/金鱼盲审/反拍马屁先挑刺/TRIZ破局/漂移巡检/安全回滚）",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
@@ -11,12 +11,17 @@
   "scripts": {
     "install:studio": "node scripts/install.mjs --with-recommended-rules --yes",
     "install:core": "node scripts/install.mjs --core-only --yes",
+    "install:multi": "node scripts/install-universal.mjs --action install --target auto",
+    "install:multi:all": "node scripts/install-universal.mjs --action install --target all",
+    "status:multi": "node scripts/install-universal.mjs --action status",
+    "uninstall:multi": "node scripts/install-universal.mjs --action uninstall --target all",
+    "export:web": "node scripts/install-universal.mjs --action export-web",
     "update": "node scripts/update.mjs --with-recommended-rules --yes",
     "verify": "node scripts/verify-install.mjs",
     "uninstall:studio": "node scripts/uninstall.mjs",
     "rollback": "node scripts/uninstall.mjs --restore-backup",
     "bootstrap": "node scripts/bootstrap-batch.mjs",
-    "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs"
+    "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs"
   },
   "repository": {
     "type": "git",

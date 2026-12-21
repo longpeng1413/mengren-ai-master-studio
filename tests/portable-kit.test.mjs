@@ -40,7 +40,7 @@ function runNode(scriptPath, args = []) {
   });
 }
 
-test('1. 核心插件源件 28 文件纯 LF 与整树指纹 e6dd2c01c039 逐字节一致', () => {
+test('1. 核心插件源件 28 文件纯 LF 与整树指纹 c58860d78a25 逐字节一致', () => {
   const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
   const res = verifySourcePlugin(paths);
   assert.equal(res.ok, true);
@@ -62,7 +62,7 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
 
   const violations = [];
   for (const rel of files) {
-    if (rel.startsWith('01-核心毕业插件-e6dd2c01c039/')) continue;
+    if (rel.startsWith('01-核心毕业插件-c58860d78a25/')) continue;
     if (rel === 'scripts/lib/kit-utils.mjs' || rel === 'tests/portable-kit.test.mjs') continue;
     const text = readFileSync(join(KIT_ROOT, rel), 'utf8');
     for (const pat of sensitivePatterns) {
@@ -72,9 +72,9 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
   assert.deepEqual(violations, [], `发现未脱敏或隐私泄露: ${violations.join(', ')}`);
 
   const gitattrs = readFileSync(join(KIT_ROOT, '.gitattributes'), 'utf8');
-  assert.ok(gitattrs.includes('01-核心毕业插件-e6dd2c01c039/** text eol=lf'));
+  assert.ok(gitattrs.includes('01-核心毕业插件-c58860d78a25/** text eol=lf'));
 
-  for (const bat of ['一键安装.bat', '一键更新并重装.bat', '一键检查环境.bat', '一键卸载与回滚.bat']) {
+  for (const bat of ['一键安装.bat', '一键同步全部AI软件.bat', '一键更新并重装.bat', '一键检查环境.bat', '一键卸载与回滚.bat']) {
     const buf = readFileSync(join(KIT_ROOT, bat));
     assert.ok(buf.length > 100, `${bat} 不应为空`);
     assert.ok(!(buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf), `${bat} 不应含 UTF-8 BOM`);
@@ -191,7 +191,7 @@ test('7. v1.2.0 五大吸收升级条款与 HTML 手册步骤打勾清单准确�
   const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
   const readPlugin = (rel) => readFileSync(join(paths.srcPluginDir, rel), 'utf8');
 
-  assert.equal(JSON.parse(readPlugin('plugin.json')).version, '1.2.0');
+  assert.equal(JSON.parse(readPlugin('plugin.json')).version, '1.3.0');
   assert.match(readPlugin('skills/pstack-clarify/SKILL.md'), /反拍马屁与先挑刺压力测试/);
   assert.match(readPlugin('skills/pstack-architect/SKILL.md'), /破局催化与落地就绪双审/);
   assert.match(readPlugin('skills/pstack-architect/SKILL.md'), /失忆金鱼盲审/);
@@ -207,8 +207,8 @@ test('7. v1.2.0 五大吸收升级条款与 HTML 手册步骤打勾清单准确�
     'utf8',
   );
   assert.match(html, /派 3 步以上正式干活任务时/);
-  assert.match(html, /v1\.2\.0/);
-  assert.match(html, /e6dd2c01c039/);
+  assert.match(html, /v1\.3\.0/);
+  assert.match(html, /c58860d78a25/);
   assert.match(html, /<link rel="icon" type="image\/png" href="data:image\/png;base64,/);
   assert.match(html, /<img class="brand-logo" src="data:image\/png;base64,/);
   assert.ok(!html.includes('👑 AI 大师一站式手册'));

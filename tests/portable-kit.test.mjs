@@ -216,4 +216,12 @@ test('7. v1.2.0 五大吸收升级条款与 HTML 手册步骤打勾清单准确�
   const logoSvg = readPlugin('assets/logo.svg');
   assert.match(logoSvg, /<image href="data:image\/png;base64,/);
   assert.ok(!logoSvg.includes('M68 156 L80 94'));
+  assert.match(html, /15 大一键复制派活口令库/);
+  assert.match(html, /id="p12"/);
+  assert.match(html, /id="p13"/);
+  assert.match(html, /id="p14"/);
+  assert.match(html, /id="p15"/);
+  assert.match(html, /一键同步全部AI软件\.bat/);
+  const readme = readFileSync(join(KIT_ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /v1\.3\.0 新增 5 大能力后，使用方式有变化吗/);
 });

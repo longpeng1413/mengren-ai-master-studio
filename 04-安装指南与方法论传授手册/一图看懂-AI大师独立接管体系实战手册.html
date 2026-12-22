@@ -175,7 +175,7 @@
       <div class="nav-links">
         <a href="#quick-qa">3秒上手</a>
         <a href="#slash">9大斜杠</a>
-        <a href="#prompts">11大口令</a>
+        <a href="#prompts">15大口令</a>
         <a href="#team">五岗+引擎+12技能</a>
         <a href="#anti-fake">4层原理&amp;6硬锁</a>
         <a href="#verify">验货&amp;红线</a>
@@ -232,6 +232,11 @@
           <span class="step-pill">6. 除草冻结+真机实测</span><span class="arrow">→</span>
           <span class="step-pill">7. 放回旧错必败入库</span><span class="arrow">→</span>
           <span class="step-pill">8. 三行清爽老板简报</span>
+        </div>
+
+        <div class="callout" style="margin-top:12px;">
+          <strong>🆕 v1.3.0 使用方式有变化吗？一句话说清：</strong>
+          平时日常干活<strong>完全不用改习惯</strong>（照旧只在 1 个窗口说大白话，反拍马屁先挑刺、金鱼零偏见盲审、TRIZ 破局与落地就绪审查会在讨论构想/跨模块大改时<strong>后台自动生效</strong>）；如果你想<strong>主动点名</strong>做方案挑刺、金鱼盲审、查文档与代码漂移或按任务无损回滚，直接去下方「15 大派活口令库」点 <strong>🧪 盲审 / 漂移 / 回滚</strong> 一键复制即可！
         </div>
 
         <div class="grid-2" style="margin-top:12px;">
@@ -321,15 +326,16 @@
       </div>
     </section>
 
-    <!-- 3. 11 大高频派活口令库 -->
+    <!-- 3. 15 大高频派活口令库 -->
     <section id="prompts">
-      <h2>三、高频场景「11 大一键复制派活口令库」（改括号里的字就能发）</h2>
+      <h2>三、高频场景「15 大一键复制派活口令库」（改括号里的字就能发）</h2>
       <p class="sec-sub">按场景点标签快速筛选，点右下角橙色按钮直接复制去聊天框粘贴发送：</p>
 
       <div class="filter-row">
-        <button class="filter-btn active" onclick="filterPrompts('all', this)">全部模板（11）</button>
+        <button class="filter-btn active" onclick="filterPrompts('all', this)">全部模板（15）</button>
         <button class="filter-btn" onclick="filterPrompts('daily', this)">🟢 日常派活 &amp; 修 Bug</button>
         <button class="filter-btn" onclick="filterPrompts('heavy', this)">🔴 重火力 / 过夜 / 访谈</button>
+        <button class="filter-btn" onclick="filterPrompts('audit', this)">🧪 盲审 / 漂移 / 回滚（v1.3 新增）</button>
         <button class="filter-btn" onclick="filterPrompts('handoff', this)">🔄 换窗接手 &amp; 新项目</button>
         <button class="filter-btn" onclick="filterPrompts('backup', this)">🐋 外援顶班 &amp; 瘦身</button>
       </div>
@@ -441,6 +447,53 @@
             <div class="p-box" id="p11">/compact</div>
           </div>
           <button class="copy-btn" onclick="copyText('p11', this)">📋 一键复制 /compact</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="audit" data-kw="反拍马屁 先挑刺 压力测试 反方论据 暗坑 盲区 pstack-clarify">
+          <div>
+            <div class="p-head"><span class="p-title">12. 🥊 方案压力测试（反拍马屁 · 先挑暗坑）</span><span class="tag tag-red">v1.3 新增 · 禁盲目夸赞</span></div>
+            <div class="p-when">适用：刚想出新点子、交易规则或产品大方向，怕 AI 顺着夸，让它先拿最狠反方视角泼冷水找坑。</div>
+            <div class="p-box" id="p12">先别急着同意也别夸我！针对下面这个想法/方案：【填入你的想法或方案文件路径】，请启动反拍马屁压力测试：
+1. 先列出最致命的反方论据、我没看到的边界盲区和成本上限；
+2. 指出最容易在真机或上线后翻车的 3 个隐患；
+3. 如果你觉得有伪妥协，顺便给更优破局方案并写明副作用。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p12', this)">📋 一键复制先挑刺口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="audit" data-kw="金鱼盲审 失忆 盲审 TRIZ 破局 落地就绪 架构审查 not run">
+          <div>
+            <div class="p-head"><span class="p-title">13. 🐟 失忆金鱼盲审 + TRIZ 破局与落地就绪检查</span><span class="tag tag-purple">v1.3 新增 · 零历史偏见</span></div>
+            <div class="p-when">适用：大功能动笔写代码前，派一个不带前情聊天偏见的全新只读架构师冷眼挑刺，堵死含糊蓝图。</div>
+            <div class="p-box" id="p13">先别急着写代码！请针对【填入方案文档或待改模块】，派一个不带当前聊天历史的全新只读架构师做一次「失忆金鱼盲审」：
+① 查架构里有没有“鱼和熊掌不可兼得”的伪妥协（给 TRIZ 破局模式并明示副作用）；
+② 按落地就绪标准逐行检查：改动文件、数据结构/接口签名、迁移回滚和验证断言是否写死（含糊项标 Blocker 打回）；
+③ 审稿失败/超时一律记 not run，绝不按 0 问题放行。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p13', this)">📋 一键复制金鱼盲审口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="audit" data-kw="文档 代码 漂移 巡检 drift README 货不对板 差异">
+          <div>
+            <div class="p-head"><span class="p-title">14. 🔍 文档-代码漂移巡检（专查货不对板）</span><span class="tag tag-blue">v1.3 新增 · 只报真差异</span></div>
+            <div class="p-when">适用：项目改了几轮后，快速查清 README / 设计文档和真实源码有没有脱节过期。</div>
+            <div class="p-box" id="p14">请对本项目【或指定文档/目录】执行一次「文档-代码漂移巡检（Drift Audit）」：
+只报告真实货不对板的差异（不要复述一致的地方），重点揪出：
+① 文档写了但源码缺失的功能/命令；② 数据结构/配置字段不一致；③ 承诺动态逻辑却在代码里写死常量；④ 源码已换实现但文档仍停留在旧版。最后给我一份按优先级排序的同步修复清单。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p14', this)">📋 一键复制漂移巡检口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="audit" data-kw="安全回滚 revert 按任务 撤销 恢复 退回 git">
+          <div>
+            <div class="p-head"><span class="p-title">15. ⏪ 按逻辑任务一键安全回滚（无损 git revert）</span><span class="tag tag-gold">v1.3 新增 · 保留历史不毁库</span></div>
+            <div class="p-when">适用：某项功能或阶段改歪了想整体撤回，同时又不想用危险的 reset --hard 毁掉工作区和历史。</div>
+            <div class="p-box" id="p15">请启动「按任务安全回滚（Safe Revert）」，帮我安全撤回【填入想撤回的功能名/阶段描述】：
+1. 先从 Git 历史梳理出该任务关联的全部代码与文档提交清单给我核对；
+2. 严禁直接执行 git reset --hard，默认用无损 git revert --no-edit 按逆序逐笔撤销；
+3. 遇冲突立刻暂停告诉我；回滚完成后复跑项目测试门禁确认代码库 100% 干净。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p15', this)">📋 一键复制安全回滚口令</button>
         </div>
       </div>
     </section>
@@ -604,7 +657,7 @@
             <li>确认已安装 <strong>Node.js 20+</strong>、<strong>Git</strong> 与 <strong>Antigravity</strong>。</li>
             <li>克隆或下载解压本仓库，双击根目录 <strong><code>一键安装.bat</code></strong>（推荐规则选回车或 <code>Y</code>，绝不覆盖已有 <code>GEMINI.md</code>）。</li>
             <li>等待自动校验 28 文件指纹（<code>c58860d78a25</code>）并跑通 <strong>33/33 官方全量回归</strong>，彻底重启 Antigravity 生效！</li>
-            <li>日后同步 GitHub 新版：直接双击 <strong><code>一键更新并重装.bat</code></strong>；随时还原旧环境双击 <strong><code>一键卸载与回滚.bat</code></strong>。</li>
+            <li>日后同步 GitHub 新版：直接双击 <strong><code>一键更新并重装.bat</code></strong>；想把同一份源码同步到电脑里装的其他 10 类 AI 软件（Claude Code / Codex / Cursor / DeepSeek / Kimi / Trae 等），双击 <strong><code>一键同步全部AI软件.bat</code></strong>；随时还原旧环境双击 <strong><code>一键卸载与回滚.bat</code></strong>。</li>
           </ol>
         </div>
 
@@ -621,6 +674,14 @@
           <div class="cmd-line">
             <span id="cmdUpdate">node scripts/update.mjs --with-recommended-rules --yes</span>
             <button class="mini-copy" onclick="copyText('cmdUpdate', this)">复制</button>
+          </div>
+          <div class="cmd-line">
+            <span id="cmdMulti">node scripts/install-universal.mjs --action install --target auto</span>
+            <button class="mini-copy" onclick="copyText('cmdMulti', this)">复制</button>
+          </div>
+          <div class="cmd-line">
+            <span id="cmdExportWeb">node scripts/install-universal.mjs --action export-web</span>
+            <button class="mini-copy" onclick="copyText('cmdExportWeb', this)">复制</button>
           </div>
           <div class="cmd-line">
             <span id="cmdRollback">node scripts/uninstall.mjs --restore-backup</span>

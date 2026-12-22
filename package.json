@@ -1,9 +1,9 @@
 {
   "name": "mengren-ai-master-studio",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": false,
   "type": "module",
-  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.4.0：五岗物理分权硬锁 + 六位一体实名播报 + GateStateV3 防绕过三联铁门 + 确定性治理引擎 CLI 升级（36/36 官方回归）+ 10 平台一键同步",
+  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.4.1：实战照妖镜（正常态 vs 异常漏洞态一眼自检）+ GitHub Pages 免下载直看手册 + 五岗物理分权硬锁 + 六位一体实名播报 + GateStateV3 防绕过三联铁门（核心基线 v1.4.0 / 36/36 官方回归）+ 10 平台一键同步",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
@@ -21,6 +21,8 @@
     "uninstall:studio": "node scripts/uninstall.mjs",
     "rollback": "node scripts/uninstall.mjs --restore-backup",
     "bootstrap": "node scripts/bootstrap-batch.mjs",
+    "sync:docs": "node scripts/sync-docs-manual.mjs",
+    "check:docs": "node scripts/sync-docs-manual.mjs --check",
     "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs tests/delivery-gate-hook.test.mjs"
   },
   "repository": {

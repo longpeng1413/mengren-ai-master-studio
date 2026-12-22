@@ -1,0 +1,1086 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>一图看懂 · 土豆姐 AI 大师研发体系一站式实战与指令速查手册（v1.4.1）</title>
+  <link rel="icon" type="image/png" href="data:image/png;base64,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" />
+  <style>
+    :root {
+      --bg: #090f1d;
+      --bg-soft: #10192d;
+      --card: #141f36;
+      --card-hover: #192845;
+      --border: #253657;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --sub: #cbd5e1;
+      --accent: #38bdf8;
+      --gold: #f59e0b;
+      --gold-light: #fde047;
+      --green: #34d399;
+      --rose: #fb7185;
+      --purple: #c084fc;
+      --code-bg: #070c17;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: "Microsoft YaHei", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background:
+        radial-gradient(circle at 88% 0%, rgba(245, 158, 11, 0.12), transparent 34%),
+        radial-gradient(circle at 10% 4%, rgba(56, 189, 248, 0.12), transparent 34%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.68;
+      padding: 0 16px 72px;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      backdrop-filter: blur(12px);
+      background: rgba(9, 15, 29, 0.92);
+      border-bottom: 1px solid rgba(37, 54, 87, 0.85);
+      margin: 0 -16px 24px;
+      padding: 10px 16px;
+    }
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 14.5px; color: var(--gold-light); white-space: nowrap; }
+    .nav-links { display: flex; flex-wrap: wrap; gap: 6px; }
+    .nav-links a { color: #cbd5e1; text-decoration: none; font-size: 12.6px; padding: 4px 9px; border-radius: 999px; border: 1px solid transparent; transition: 0.15s ease; }
+    .nav-links a:hover { color: #fff; background: rgba(56, 189, 248, 0.15); border-color: rgba(56, 189, 248, 0.35); }
+    .nav-links a.nav-hot { color: var(--gold-light); background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.48); font-weight: 700; }
+    .nav-links a.nav-hot:hover { color: #0b1120; background: var(--gold); border-color: var(--gold-light); }
+    .search-wrap { display: flex; align-items: center; gap: 6px; background: var(--code-bg); border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px 4px 14px; min-width: 220px; flex: 0 1 280px; }
+    .search-wrap:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18); }
+    .search-wrap input { background: transparent; border: none; outline: none; color: var(--text); font-size: 13px; width: 100%; }
+    .search-wrap input::placeholder { color: #64748b; }
+    .clear-btn { display: none; background: #1e293b; color: #cbd5e1; border: none; border-radius: 999px; padding: 2px 8px; font-size: 12px; cursor: pointer; }
+    .clear-btn.show { display: inline-block; }
+
+    .wrap { max-width: 1120px; margin: 0 auto; }
+    .search-status { display: none; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 12px; padding: 10px 16px; margin-bottom: 18px; font-size: 14px; color: #e0f2fe; align-items: center; justify-content: space-between; gap: 10px; }
+    .search-status.show { display: flex; }
+
+    .hero { background: linear-gradient(135deg, rgba(245, 158, 11, 0.14) 0%, rgba(20, 31, 54, 0.96) 55%, rgba(56, 189, 248, 0.12) 100%); border: 1px solid rgba(245, 158, 11, 0.40); border-radius: 20px; padding: 26px 30px; margin-bottom: 24px; box-shadow: 0 16px 38px rgba(0, 0, 0, 0.32); }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .badge { display: inline-block; padding: 3px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 700; border: 1px solid; }
+    .badge.green { background: rgba(52, 211, 153, 0.16); color: var(--green); border-color: rgba(52, 211, 153, 0.42); }
+    .badge.gold { background: rgba(245, 158, 11, 0.16); color: var(--gold-light); border-color: rgba(245, 158, 11, 0.42); }
+    .badge.blue { background: rgba(56, 189, 248, 0.16); color: var(--accent); border-color: rgba(56, 189, 248, 0.42); }
+    h1 { margin: 4px 0 8px; font-size: 27px; line-height: 1.3; }
+    .hero p { margin: 0; color: #dbeafe; font-size: 15px; }
+    .hero strong { color: var(--gold-light); }
+
+    section { scroll-margin-top: 112px; margin-top: 34px; }
+    h2 { font-size: 20px; margin: 0 0 10px; padding-left: 12px; border-left: 4px solid var(--gold); color: #fff; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    h3.sub-heading { margin: 22px 0 12px; font-size: 16.5px; color: #e2e8f0; }
+    .sec-sub { color: var(--muted); font-size: 13.8px; margin: 0 0 14px 16px; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 12px; }
+
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; }
+    .card h3 { margin: 0 0 8px; font-size: 16px; color: var(--accent); }
+    .card p, .card li { color: var(--sub); font-size: 14px; margin: 5px 0; }
+    ul, ol { padding-left: 20px; margin: 6px 0; }
+
+    .ok-card { border-color: rgba(52, 211, 153, 0.45); }
+    .ok-card h3 { color: var(--green); }
+    .warn-card { border-color: rgba(251, 113, 133, 0.48); }
+    .warn-card h3 { color: var(--rose); }
+    .gold-card { border-color: rgba(245, 158, 11, 0.48); }
+    .gold-card h3 { color: var(--gold-light); }
+    .engine-card { border-color: rgba(245, 158, 11, 0.58); background: linear-gradient(155deg, rgba(245, 158, 11, 0.12), var(--card) 65%); }
+    .engine-card h3 { color: var(--gold-light); }
+
+    .role-tag { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 6px; background: rgba(129, 140, 248, 0.18); color: #c7d2fe; border: 1px solid rgba(129, 140, 248, 0.38); margin-bottom: 8px; }
+    .role-tag.gold { background: rgba(245, 158, 11, 0.18); color: var(--gold-light); border-color: rgba(245, 158, 11, 0.45); }
+
+    .qa-banner { background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.34); border-radius: 16px; padding: 18px 20px; }
+    .qa-item { background: rgba(9, 15, 29, 0.72); border: 1px solid var(--border); border-radius: 12px; padding: 13px 15px; }
+    .qa-q { font-weight: 800; color: var(--gold-light); font-size: 14.5px; margin-bottom: 5px; }
+    .qa-a { font-size: 13.5px; color: #dbeafe; }
+
+    .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; background: var(--code-bg); border: 1px solid #1e2d4a; border-radius: 12px; padding: 13px 16px; margin-top: 14px; }
+    .step-pill { background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.32); color: #e0f2fe; padding: 5px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; }
+    .arrow { color: var(--gold); font-weight: 900; }
+
+    .table-wrap { overflow-x: auto; border-radius: 14px; border: 1px solid var(--border); background: var(--card); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid rgba(37, 54, 87, 0.85); vertical-align: middle; }
+    th { background: #101a30; color: var(--accent); font-weight: 700; white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(56, 189, 248, 0.04); }
+
+    code { font-family: Consolas, "Cascadia Mono", Menlo, monospace; font-size: 13px; background: #0a1224; border: 1px solid #243452; padding: 2px 7px; border-radius: 6px; color: #bae6fd; }
+    .cmd-chip { font-family: Consolas, "Cascadia Mono", Menlo, monospace; font-size: 13.5px; font-weight: 700; background: #0a1326; border: 1px solid rgba(56, 189, 248, 0.42); color: #7dd3fc; padding: 3px 10px; border-radius: 7px; display: inline-block; white-space: nowrap; }
+    .mini-copy { background: #1b2a47; color: var(--gold-light); border: 1px solid rgba(245, 158, 11, 0.42); border-radius: 7px; padding: 4px 10px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; transition: 0.15s ease; }
+    .mini-copy:hover { background: rgba(245, 158, 11, 0.22); }
+    .mini-copy.copied { background: var(--green); color: #052e16; border-color: var(--green); }
+
+    .filter-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .filter-btn { background: var(--card); color: var(--sub); border: 1px solid var(--border); border-radius: 999px; padding: 5px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: 0.15s ease; }
+    .filter-btn:hover { border-color: var(--accent); color: #fff; }
+    .filter-btn.active { background: rgba(245, 158, 11, 0.2); color: var(--gold-light); border-color: var(--gold); }
+
+    .prompt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; }
+    @media (max-width: 560px) { .prompt-grid { grid-template-columns: 1fr; } }
+    .p-card { background: var(--card); border: 1px solid var(--border); border-radius: 15px; padding: 18px; display: flex; flex-direction: column; justify-content: space-between; transition: border-color 0.2s, background 0.2s; }
+    .p-card:hover { border-color: #3b5587; background: var(--card-hover); }
+    .p-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+    .p-title { font-size: 16px; font-weight: 800; color: #fff; }
+    .tag { font-size: 11.8px; font-weight: 700; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+    .tag-green { background: rgba(52, 211, 153, 0.16); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.4); }
+    .tag-red { background: rgba(251, 113, 133, 0.16); color: #fb7185; border: 1px solid rgba(251, 113, 133, 0.42); }
+    .tag-purple { background: rgba(192, 132, 252, 0.16); color: #d8b4fe; border: 1px solid rgba(192, 132, 252, 0.42); }
+    .tag-blue { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.42); }
+    .tag-gold { background: rgba(245, 158, 11, 0.16); color: #fde047; border: 1px solid rgba(245, 158, 11, 0.42); }
+
+    .p-when { font-size: 13.2px; color: var(--muted); margin-bottom: 10px; }
+    .p-box { background: var(--code-bg); border: 1px solid #1e2d4a; border-radius: 10px; padding: 12px 14px; font-size: 13.8px; color: #e2e8f0; white-space: pre-wrap; word-break: break-word; margin-bottom: 12px; }
+    .copy-btn { align-self: flex-end; background: linear-gradient(135deg, #f59e0b, #d97706); color: #0b1120; border: none; font-weight: 800; font-size: 13.2px; padding: 7px 16px; border-radius: 9px; cursor: pointer; transition: transform 0.1s, opacity 0.15s; }
+    .copy-btn:hover { opacity: 0.92; }
+    .copy-btn:active { transform: scale(0.97); }
+    .copy-btn.copied { background: var(--green); color: #052e16; }
+
+    .skill-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .skill-card code { display: inline-block; color: var(--green); border-color: rgba(52, 211, 153, 0.35); margin-bottom: 6px; }
+    .skill-card .stitle { font-weight: 700; font-size: 14.5px; color: #f8fafc; margin-bottom: 4px; }
+    .skill-card p { margin: 0; font-size: 13.2px; color: #b8c7dc; }
+
+    .callout { background: rgba(245, 158, 11, 0.10); border: 1px solid rgba(245, 158, 11, 0.36); color: #fef3c7; border-radius: 12px; padding: 14px 18px; margin-top: 14px; font-size: 13.8px; }
+    .cmd-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--code-bg); border: 1px solid #1e2d4a; border-radius: 10px; padding: 10px 12px; margin-top: 8px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.8px; color: #e2e8f0; word-break: break-all; }
+    .hidden-by-search { display: none !important; }
+    .search-hit { outline: 2px solid rgba(245, 158, 11, 0.7); outline-offset: 2px; }
+
+    .brand { display: inline-flex; align-items: center; gap: 8px; }
+    .brand-logo { width: 24px; height: 24px; border-radius: 6px; vertical-align: middle; box-shadow: 0 2px 8px rgba(0,0,0,0.45); }
+
+    .pages-pill { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; padding: 8px 15px; border-radius: 12px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.45); color: #e0f2fe; text-decoration: none; font-size: 13.5px; font-weight: 700; transition: 0.15s ease; }
+    .pages-pill:hover { background: rgba(56, 189, 248, 0.22); border-color: var(--accent); color: #fff; }
+    .pages-pill span { color: var(--gold-light); font-weight: 600; font-size: 12.5px; }
+
+    .tier-badge { display: inline-block; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; font-weight: 800; padding: 3px 10px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
+    .tier-l0 { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.42); }
+    .tier-l1 { background: rgba(52, 211, 153, 0.15); color: #34d399; border-color: rgba(52, 211, 153, 0.42); }
+    .tier-l2 { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.45); }
+    .tier-l3 { background: rgba(245, 158, 11, 0.18); color: #fde047; border-color: rgba(245, 158, 11, 0.50); }
+    .tier-l4 { background: rgba(251, 113, 133, 0.18); color: #fda4af; border-color: rgba(251, 113, 133, 0.55); }
+
+    .compare-table th.col-ok { background: rgba(16, 185, 129, 0.16); color: var(--green); }
+    .compare-table th.col-bad { background: rgba(244, 63, 94, 0.16); color: var(--rose); }
+    .compare-table td.cell-ok { background: rgba(16, 185, 129, 0.06); color: #d1fae5; vertical-align: top; }
+    .compare-table td.cell-bad { background: rgba(244, 63, 94, 0.06); color: #ffe4e6; vertical-align: top; }
+
+    .chat-demo { background: var(--card); border: 1px solid var(--border); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; }
+    .chat-demo.demo-ok { border-color: rgba(52, 211, 153, 0.52); box-shadow: 0 12px 28px rgba(16, 185, 129, 0.08); }
+    .chat-demo.demo-bad { border-color: rgba(251, 113, 133, 0.55); box-shadow: 0 12px 28px rgba(244, 63, 94, 0.08); }
+    .demo-head { padding: 12px 16px; font-weight: 800; font-size: 14.5px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
+    .demo-ok .demo-head { background: rgba(16, 185, 129, 0.14); color: var(--green); }
+    .demo-bad .demo-head { background: rgba(244, 63, 94, 0.14); color: var(--rose); }
+    .agent-rail { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 16px; background: var(--code-bg); border-bottom: 1px solid #1e2d4a; }
+    .agent-chip { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 7px; background: rgba(52, 211, 153, 0.14); color: #a7f3d0; border: 1px solid rgba(52, 211, 153, 0.36); }
+    .agent-chip.empty { background: rgba(251, 113, 133, 0.14); color: #fecdd3; border-color: rgba(251, 113, 133, 0.45); }
+    .chat-body { padding: 14px 16px; font-size: 13.5px; color: #e2e8f0; display: flex; flex-direction: column; gap: 9px; }
+    .chat-row { background: rgba(7, 12, 23, 0.65); border: 1px solid #1e2d4a; border-radius: 10px; padding: 9px 12px; line-height: 1.58; }
+    .chat-row strong { color: #fff; }
+    .demo-bad .chat-row { border-color: rgba(251, 113, 133, 0.28); }
+    .red-flag { display: inline-block; margin-top: 5px; padding: 2px 8px; border-radius: 6px; background: rgba(244, 63, 94, 0.22); border: 1px solid rgba(251, 113, 133, 0.55); color: #fecdd3; font-size: 12.2px; font-weight: 700; }
+    .demo-verdict { padding: 11px 16px; font-size: 13.3px; font-weight: 800; border-top: 1px solid var(--border); }
+    .demo-ok .demo-verdict { background: rgba(16, 185, 129, 0.14); color: #a7f3d0; }
+    .demo-bad .demo-verdict { background: rgba(244, 63, 94, 0.16); color: #fecdd3; }
+
+    .step-num { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 999px; background: rgba(245, 158, 11, 0.22); border: 1px solid rgba(245, 158, 11, 0.55); color: var(--gold-light); font-size: 12px; font-weight: 800; margin-right: 6px; }
+    .rescue-bar { margin-top: 16px; padding: 16px 20px; border-radius: 14px; background: linear-gradient(135deg, rgba(244, 63, 94, 0.18), rgba(245, 158, 11, 0.16)); border: 1px solid rgba(251, 113, 133, 0.52); display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+    .rescue-bar-text { flex: 1 1 320px; font-size: 14px; color: #fff1f2; }
+    .rescue-bar-text strong { color: var(--gold-light); }
+    @media (max-width: 900px) {
+      .topbar { position: static; }
+      section { scroll-margin-top: 16px; }
+    }
+    @media (max-width: 680px) {
+      .rescue-bar { flex-direction: column; align-items: stretch; }
+      .rescue-bar-text { flex: 0 1 auto; }
+      .rescue-bar .copy-btn { align-self: stretch; text-align: center; }
+    }
+    footer { margin-top: 40px; padding-top: 18px; border-top: 1px solid var(--border); text-align: center; color: var(--muted); font-size: 13px; }
+    footer a { color: var(--accent); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <nav class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><img class="brand-logo" src="data:image/png;base64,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" alt="猛" /> AI 大师一站式手册 · v1.4.1 (基线 69e4118b84d0)</div>
+      <div class="nav-links">
+        <a href="#quick-qa">3秒上手</a>
+        <a href="#slash">9大斜杠</a>
+        <a href="#prompts">16大口令</a>
+        <a href="#team">五岗+引擎+12技能</a>
+        <a href="#anti-fake">4层&amp;硬锁</a>
+        <a href="#mirror" class="nav-hot">🔍 实战照妖镜</a>
+        <a href="#verify">验货&amp;红线</a>
+        <a href="#deploy">部署&amp;传授</a>
+      </div>
+      <div class="search-wrap">
+        <input id="searchInput" type="text" placeholder="搜指令/照妖镜/L0-L4/引擎/回滚..." oninput="applySearch()" />
+        <button id="clearSearchBtn" class="clear-btn" onclick="clearSearch()">清空</button>
+      </div>
+    </div>
+  </nav>
+
+  <div class="wrap">
+    <div id="searchStatus" class="search-status">
+      <span id="searchStatusText"></span>
+      <button class="mini-copy" onclick="clearSearch()">显示全部内容</button>
+    </div>
+
+    <header class="hero">
+      <div class="pill-row">
+        <span class="badge green">v1.4.1 · 实战照妖镜 + GitHub Pages 免下载直看（核心基线 v1.4.0 / 69e4118b84d0 · 36/36 官方回归全绿）</span>
+        <span class="badge blue">脱敏跨机开源版 · Windows / macOS / Linux</span>
+        <span class="badge gold">可自用 · 可直接传授他人</span>
+      </div>
+      <h1>一图看懂：AI 大师研发体系一站式实战与指令速查手册</h1>
+      <p>灵感源自 Lauren Tan（土豆姐 / Poteto）的 <code>pstack</code> 工程体系，经深度汉化与<strong>确定性代码门禁引擎</strong>硬化。它不只是“几份规则文字”，而是 <strong>Hooks 自动门禁 + 确定性治理引擎（<code>studio-engine.mjs</code>）+ 五岗大师编制 + 项目独立档案</strong> 组成的 4 层自动工厂——<strong>您只管像老板一样用大白话提需求，最后 30 秒看真机结果验货拍板。</strong></p>
+      <a class="pages-pill" href="https://longpeng1413.github.io/mengren-ai-master-studio/" target="_blank" rel="noopener noreferrer">🌐 GitHub Pages 在线直看版：https://longpeng1413.github.io/mengren-ai-master-studio/ <span>（免下载直看 · 与本地离线 HTML 逐字节同步 ↗）</span></a>
+    </header>
+
+    <!-- 1. 三秒上手 -->
+    <section id="quick-qa">
+      <h2>一、老板上手 3 个最关心的问题 &amp; 8 步自动闭环</h2>
+      <div class="qa-banner">
+        <div class="grid-3">
+          <div class="qa-item searchable" data-kw="窗口 开几个 撞车 总管">
+            <div class="qa-q">① 平时开 1 个窗口还是开 5 个窗口？</div>
+            <div class="qa-a"><strong>只开 1 个窗口！</strong>同一个项目永远只在 <strong>1 个窗口</strong>里跟“总管”说话（防同项目多窗改代码撞车）。另外 4 位大师由总管在后台自动召唤接力，绝不用您开 5 个窗口传话。</div>
+          </div>
+          <div class="qa-item searchable" data-kw="激活 特殊窗口 全局 自动生效 工作区">
+            <div class="qa-q">② 需要专门激活或背英文技能名吗？</div>
+            <div class="qa-a"><strong>完全不用！</strong>装好后全局自动生效。打开对应项目文件夹新建任意窗口，直接说大白话，钩子会自动注入项目画像、历史旧坑与断点状态。</div>
+          </div>
+          <div class="qa-item searchable" data-kw="进度 流程图 卡片 怎么看">
+            <div class="qa-q">③ 进度条、后台大师和流程图在哪看？</div>
+            <div class="qa-a">就在当前窗口里自动显示：<strong>派 3 步以上正式干活任务时</strong>，对话进度区会自动弹出带 <strong>✓ / 进行中 / ○</strong> 的<strong>步骤打勾清单</strong>（平时闲聊或 1～2 步小查询不弹，避免刷屏）；派后台大师时会出现可点开的<strong>折叠卡片</strong>；复杂流程自动画图（也可随口说“画个流程图给我看”）。</div>
+          </div>
+        </div>
+
+        <div class="flow">
+          <span class="step-pill">1. 1个窗口说大白话</span><span class="arrow">→</span>
+          <span class="step-pill">2. 自动读项目与旧坑</span><span class="arrow">→</span>
+          <span class="step-pill">3. 定合同与测试矩阵</span><span class="arrow">→</span>
+          <span class="step-pill">4. 先抓首败红灯</span><span class="arrow">→</span>
+          <span class="step-pill">5. 根因修改+内部评审</span><span class="arrow">→</span>
+          <span class="step-pill">6. 除草冻结+真机实测</span><span class="arrow">→</span>
+          <span class="step-pill">7. 放回旧错必败入库</span><span class="arrow">→</span>
+          <span class="step-pill">8. 三行清爽老板简报</span>
+        </div>
+
+        <div class="callout" style="margin-top:12px;">
+          <strong>🆕 v1.4.1（核心基线 v1.4.0）升级物理分权、六位一体实名播报与「实战照妖镜」后，使用方式有变化吗？一句话说清：</strong>
+          平时日常干活<strong>完全不用改习惯</strong>（照旧只在 1 个窗口说大白话）；底层钩子已升级为<strong>五岗物理分权硬锁（L0～L4 分级）</strong>，实质改动必须真正派单给专岗大师、严禁总管一人包办糊弄，每次汇报强制按<strong>六位一体实名播报</strong>交代 6 大角色（含第 6 项确定性治理引擎 <code>studio-engine.mjs</code>）各自干了什么、查出什么、怎么处理；<code>v1.4.1</code> 新增<a href="#mirror" style="color:var(--gold-light);font-weight:800;">「🔍 实战照妖镜」</a>（正常干活 vs 异常漏风一眼对照）与第 16 条偷懒质问纠偏口令，反拍马屁先挑刺、金鱼零偏见盲审、TRIZ 破局与安全回滚也照旧支持，可直接去下方「16 大派活口令库」点 <strong>🧪 盲审 / 漂移 / 回滚 / 纠偏</strong> 一键复制！
+        </div>
+
+        <div class="grid-2" style="margin-top:12px;">
+          <div class="card ok-card searchable" data-kw="日常 稳健档 默认 省额度">
+            <h3>🟢 日常稳健档（默认自动启用）</h3>
+            <p>适合平时 80% 的新功能、改界面、普通排障。单路精锐研发 + 门禁全检 + 真实入口验收，<strong>快、准、稳、省额度</strong>。</p>
+          </div>
+          <div class="card gold-card searchable" data-kw="极致 重装档 上重火力 比武 压测 过夜">
+            <h3>🔴 极致重装档（遇高危或说「上重火力」自动升档）</h3>
+            <p>适合资金/核心数据安全、多端底层重构、顽固卡顿或过夜挂机。自动触发<strong>多方案比武嫁接（Arena）+ 混乱猴子并发压测（Swarm）+ TSV 决策账本</strong>。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 九大斜杠命令速查表 -->
+    <section id="slash">
+      <h2>二、9 个常用斜杠命令「大白话速查表」</h2>
+      <p class="sec-sub">平时不用死记硬背，需要触发平台专属底层能力时扫一眼、点右侧按钮直接复制发在消息最开头就行（普通需求直接说人话即可）：</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:15%;">斜杠命令</th>
+              <th style="width:20%;">大白话含义</th>
+              <th>什么时候最顺手</th>
+              <th style="width:12%;">快捷复制</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="searchable" data-kw="/grill-me 深度访谈 抠细节 规则化 流程化 想法 模糊">
+              <td><span class="cmd-chip">/grill-me</span></td>
+              <td><strong>深度访谈抠细节</strong></td>
+              <td>适合把脑子里模糊的产品想法或主观经验规则化、流程化，一轮轮追问榨出严密方案</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/grill-me ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/plan 先出计划 再动手 复杂大改动 方案 风险 同意">
+              <td><span class="cmd-chip">/plan</span></td>
+              <td><strong>先出计划再动手</strong></td>
+              <td>复杂大改动，先把方案、波及范围和风险全摊开、你点头同意后再动代码</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/plan ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/boost 火力全开 严密施工 硬核 架构升级 棘手 bug 根治 重火力">
+              <td><span class="cmd-chip">/boost</span></td>
+              <td><strong>火力全开严密施工</strong></td>
+              <td>硬核架构升级、棘手 Bug 根治，让 AI 深度思考 + 多角度严查，质量拉满</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/boost ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/goal 死磕到底 不半途停 过夜 挂机 睡前 大目标 无人值守">
+              <td><span class="cmd-chip">/goal</span></td>
+              <td><strong>死磕到底不半途停</strong></td>
+              <td>耗时很久（甚至过夜跑）的大目标，不彻底达标绝不收工</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/goal ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/teamwork 多智能体 组队 并行 大工程 分头干">
+              <td><span class="cmd-chip">/teamwork</span></td>
+              <td><strong>多智能体组队并行</strong></td>
+              <td>大工程能拆成好几个独立大块同时分头干的时候</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/teamwork ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/compact 一键瘦身 提速 变慢 费额度 上下文 压缩 精华">
+              <td><span class="cmd-chip">/compact</span></td>
+              <td><strong>一键瘦身提速</strong></td>
+              <td>一个窗口聊太久变慢或费额度时，把前面聊天压成精华总结继续聊</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/compact', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/schedule 定时 周期 自动跑 盯进度 每天">
+              <td><span class="cmd-chip">/schedule</span></td>
+              <td><strong>定时/周期自动跑</strong></td>
+              <td>需要隔几分钟盯一次进度，或每天固定时间自动跑的任务</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/schedule ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/browser 操控 网页 浏览器 点击 填表 动态页面">
+              <td><span class="cmd-chip">/browser</span></td>
+              <td><strong>操控网页浏览器</strong></td>
+              <td>需要真实打开网页去点按钮、查动态页面或填表</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/browser ', this)">复制命令</button></td>
+            </tr>
+            <tr class="searchable" data-kw="/learn 永久记住 新规矩 纠正 毛病 习惯 所有窗口">
+              <td><span class="cmd-chip">/learn</span></td>
+              <td><strong>永久记住新规矩</strong></td>
+              <td>刚纠正了 AI 的毛病或定下新习惯，想让以后所有窗口都永远记住</td>
+              <td><button class="mini-copy" onclick="copyLiteral('/learn ', this)">复制命令</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 3. 16 大高频派活口令库 -->
+    <section id="prompts">
+      <h2>三、高频场景「16 大一键复制派活口令库」（改括号里的字就能发）</h2>
+      <p class="sec-sub">按场景点标签快速筛选，点右下角橙色按钮直接复制去聊天框粘贴发送：</p>
+
+      <div class="filter-row">
+        <button class="filter-btn active" onclick="filterPrompts('all', this)">全部模板（16）</button>
+        <button class="filter-btn" onclick="filterPrompts('daily', this)">🟢 日常派活 &amp; 修 Bug</button>
+        <button class="filter-btn" onclick="filterPrompts('heavy', this)">🔴 重火力 / 过夜 / 访谈</button>
+        <button class="filter-btn" onclick="filterPrompts('audit', this)">🧪 盲审 / 漂移 / 回滚 / 纠偏</button>
+        <button class="filter-btn" onclick="filterPrompts('handoff', this)">🔄 换窗接手 &amp; 新项目</button>
+        <button class="filter-btn" onclick="filterPrompts('backup', this)">🐋 外援顶班 &amp; 瘦身</button>
+      </div>
+
+      <div class="prompt-grid">
+        <div class="p-card searchable" data-cat="daily" data-kw="日常 稳健档 新功能 改界面 小毛病">
+          <div>
+            <div class="p-head"><span class="p-title">1. 🟢 日常稳健档（新功能 / 改界面）</span><span class="tag tag-green">默认最常用 · 快准稳</span></div>
+            <div class="p-when">适用：平时 80% 的日常需求。直接说清“要什么效果 + 边界”，不要教 AI 怎么写代码。</div>
+            <div class="p-box" id="p1">我想做这个需求：【用大白话写您的目标、界面效果与边界规则，例如：普通订单满 100 元免运费，VIP 全免】。
+请按大师稳健档全自动闭环：先定干净方案，把边界情况、异常输入和原有功能回归一次性测透，跑通硬门禁与真实入口实测后，用 1 分钟大白话给我汇报结果。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p1', this)">📋 一键复制口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="daily" data-kw="bug 报错 卡死 排查 根因 首败 防复发">
+          <div>
+            <div class="p-head"><span class="p-title">2. 🐞 反馈 Bug（让 AI 自己抓首败修根因）</span><span class="tag tag-green">只报现象 · 别替它猜原因</span></div>
+            <div class="p-when">适用：软件报错、空白、卡顿或逻辑不对。只说“在哪点什么、出了什么错”。</div>
+            <div class="p-box" id="p2">我发现一个问题：在【页面/功能】执行【操作】时，出现了【具体报错或异常现象】。
+请你先复现抓出首败证据，查清真正根因修彻底（不要贴创可贴），再把防复发回归测试加进项目里、真机验完交给我。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p2', this)">📋 一键复制排障口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="daily" data-kw="中途 追加 限制 补充 需求 废止旧合格">
+          <div>
+            <div class="p-head"><span class="p-title">3. ➕ 做到一半想起新限制（随时中途追加）</span><span class="tag tag-gold">自动作废旧合格 · 强制重验</span></div>
+            <div class="p-when">适用：中途突然想起新边界或禁止项，引擎会自动修订合同并废止旧合格记录。</div>
+            <div class="p-box" id="p3">再追加一条限制：【写新增规则或禁止项，例如：金额为 0、负数或非数字时必须安全拦截并给出明确提示】。
+原有规则不能改坏，请按新合同重新全量验证通过后再交给我。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p3', this)">📋 一键复制追加口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="heavy" data-kw="/boost 极致 重装档 上重火力 核心 资金 卡顿 架构 重构 比武 压测">
+          <div>
+            <div class="p-head"><span class="p-title">4. 🔴 极致火力全开档（重装比武 + 混乱猴子压测）</span><span class="tag tag-red">核心模块 / 顽固 Bug / 大重构</span></div>
+            <div class="p-when">适用：涉及资金/核心数据安全、多端大重构、顽固卡顿，或修过两次还没断根的硬骨头。</div>
+            <div class="p-box" id="p4">/boost 上重火力解决这个核心任务：【在这里写您的重磅需求或顽固 Bug】。
+启动极致重装档：先派多路方案比武择优嫁接（Arena），再派混乱猴子并发压测（Swarm）与真机全量体检，极端异常和边界全部测透，修到 100% 全绿零报错、带实测铁证再交给我验收！</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p4', this)">📋 一键复制重火力口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="heavy" data-kw="/goal 睡前 过夜 挂机 无人值守 死磕到底 决策账本 tsv">
+          <div>
+            <div class="p-head"><span class="p-title">5. 🌙 睡前无人值守通宵档（死磕到底 + 晨间账本）</span><span class="tag tag-purple">大工程 / 批量改造 / 过夜挂机</span></div>
+            <div class="p-when">适用：去休息或出门前布置长任务，让 AI 自主做实验拍板、绝不半途停下等您。</div>
+            <div class="p-box" id="p5">/goal 我要去休息了，请启动无人值守模式死磕完成这个目标：【在这里写大目标】。
+全程开启决策账本（.audit/*.tsv），遇到技术分叉你们自己做实验实测选最优，绝不要半途停下等我；必须把所有代码硬门禁和真机巡检全部跑绿，留好账本和 1 分钟晨间简报明早我看！</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p5', this)">📋 一键复制过夜挂机口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="heavy" data-kw="/grill-me 新想法 策略 规则化 访谈 对齐 流程图 先别动手">
+          <div>
+            <div class="p-head"><span class="p-title">6. 💬 新想法 / 规则化构想（先访谈对齐，先别动手）</span><span class="tag tag-blue">新产品构想 / 复杂业务规则化</span></div>
+            <div class="p-when">适用：脑子里有个模糊构想，让 AI 先一轮轮问透、画直观流程图再开工。</div>
+            <div class="p-box" id="p6">/grill-me 我有一个新想法：【在这里随便聊您的初步构想】。
+先别动手改代码！先用你自己的话复述我的目标、对标行业最顶尖标杆补齐专业细节、画出直观流程图，并把需要我拍板的业务取舍列成简单选择题问我。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p6', this)">📋 一键复制访谈对齐口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="handoff" data-kw="换新窗口 换模型 接手 断点 续跑 latest.json 不失忆">
+          <div>
+            <div class="p-head"><span class="p-title">7. 🔄 换新窗口 / 换别的 AI 模型无缝接手</span><span class="tag tag-blue">免复述背景 · 自动读断点续跑</span></div>
+            <div class="p-when">适用：原窗口上下文太满换新窗，或换其他模型继续推进同一个项目。</div>
+            <div class="p-box" id="p7">接手这个项目继续推进：请先自己读取项目规则、.agents/studio-project.json 画像、历史错误经验（.audit/lessons-regression-index.json）和最新断点（.audit/checkpoints/latest.json），按规矩接管未完成部分，跑完历史回归和真机验证后交给我。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p7', this)">📋 一键复制无缝接手口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="handoff" data-kw="新项目 首次 开工 自动初始化 接入">
+          <div>
+            <div class="p-head"><span class="p-title">8. 🆕 全新项目首次开工（自动初始化基础设施）</span><span class="tag tag-green">零改业务码 · 自动建护栏</span></div>
+            <div class="p-when">适用：新建或首次打开尚未接入的代码项目文件夹，AI 第 1 步会自动补齐规则与验证技能。</div>
+            <div class="p-box" id="p8">这是一个新项目，请先帮我自动初始化项目研发基础设施（补齐 .agents/ 画像、验证技能和 .audit/ 经验库，不改原有业务代码、跳过私密目录），然后按照下面的目标开始第一版开发：【在这里写第一版目标】。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p8', this)">📋 一键复制新项目口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="backup" data-kw="deepseek 外援 顶班 额度不够 硬护栏">
+          <div>
+            <div class="p-head"><span class="p-title">9. 🐋 主力额度不够：DeepSeek 安全顶班口令</span><span class="tag tag-blue">靠本地代码铁门管住外援</span></div>
+            <div class="p-when">适用：主力额度临时见底，切去 DeepSeek 干活并用项目硬门禁兜底。</div>
+            <div class="p-box" id="p9">你现在接手我的项目【填入你的项目目录路径】。开工前必须先完整阅读根目录的 AGENTS.md、CLAUDE.md 以及 .agents/skills/ 下的验证技能。
+本次任务：【在这里写具体任务】。
+铁律：① 严禁破坏工作区已有未提交改动，严禁写废话注释或绕过测试，严禁裸 rm -rf；② 改完后必须亲自跑通项目硬门禁与真实回归测试，全部 PASS 且零报错后，用通俗简体中文向我汇报！</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p9', this)">📋 一键复制 DeepSeek 口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="backup" data-kw="chatgpt 普通会员 省流 救急 单点攻坚 交接包">
+          <div>
+            <div class="p-head"><span class="p-title">10. 🧠 ChatGPT 省流救急（精准单点攻坚）</span><span class="tag tag-green">好钢用在刀刃上 · 防扫全盘</span></div>
+            <div class="p-when">适用：ChatGPT 额度少，先在原窗说“生成外援交接包”，或直接发这段只打单个报错点。</div>
+            <div class="p-box" id="p10">我的额度有限，请不要废话、不要盲目全仓搜索。直接阅读项目【填入路径】的 AGENTS.md 关键红线，并只针对这一个具体问题做精准根因分析与最小代码修复：【在这里粘贴卡住的单个报错或问题】。
+改完立即运行项目验证命令确认通过，然后用 5 句以内大白话告诉我改了哪、为什么稳。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p10', this)">📋 一键复制 ChatGPT 口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="backup" data-kw="/compact 瘦身 变慢 上下文满 提速">
+          <div>
+            <div class="p-head"><span class="p-title">11. ⚡ 对话太长变慢时：一键瘦身加速</span><span class="tag tag-gold">省额度 · 立马提速</span></div>
+            <div class="p-when">适用：一个窗口聊了十几二十轮、刚发过很多大图，或 AI 主动提醒容量吃紧时直接发这一行。</div>
+            <div class="p-box" id="p11">/compact</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p11', this)">📋 一键复制 /compact</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="audit" data-kw="反拍马屁 先挑刺 压力测试 反方论据 暗坑 盲区 pstack-clarify">
+          <div>
+            <div class="p-head"><span class="p-title">12. 🥊 方案压力测试（反拍马屁 · 先挑暗坑）</span><span class="tag tag-red">v1.3 新增 · 禁盲目夸赞</span></div>
+            <div class="p-when">适用：刚想出新点子、交易规则或产品大方向，怕 AI 顺着夸，让它先拿最狠反方视角泼冷水找坑。</div>
+            <div class="p-box" id="p12">先别急着同意也别夸我！针对下面这个想法/方案：【填入你的想法或方案文件路径】，请启动反拍马屁压力测试：
+1. 先列出最致命的反方论据、我没看到的边界盲区和成本上限；
+2. 指出最容易在真机或上线后翻车的 3 个隐患；
+3. 如果你觉得有伪妥协，顺便给更优破局方案并写明副作用。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p12', this)">📋 一键复制先挑刺口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="audit" data-kw="金鱼盲审 失忆 盲审 TRIZ 破局 落地就绪 架构审查 not run">
+          <div>
+            <div class="p-head"><span class="p-title">13. 🐟 失忆金鱼盲审 + TRIZ 破局与落地就绪检查</span><span class="tag tag-purple">v1.3 新增 · 零历史偏见</span></div>
+            <div class="p-when">适用：大功能动笔写代码前，派一个不带前情聊天偏见的全新只读架构师冷眼挑刺，堵死含糊蓝图。</div>
+            <div class="p-box" id="p13">先别急着写代码！请针对【填入方案文档或待改模块】，派一个不带当前聊天历史的全新只读架构师做一次「失忆金鱼盲审」：
+① 查架构里有没有“鱼和熊掌不可兼得”的伪妥协（给 TRIZ 破局模式并明示副作用）；
+② 按落地就绪标准逐行检查：改动文件、数据结构/接口签名、迁移回滚和验证断言是否写死（含糊项标 Blocker 打回）；
+③ 审稿失败/超时一律记 not run，绝不按 0 问题放行。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p13', this)">📋 一键复制金鱼盲审口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="audit" data-kw="文档 代码 漂移 巡检 drift README 货不对板 差异">
+          <div>
+            <div class="p-head"><span class="p-title">14. 🔍 文档-代码漂移巡检（专查货不对板）</span><span class="tag tag-blue">v1.3 新增 · 只报真差异</span></div>
+            <div class="p-when">适用：项目改了几轮后，快速查清 README / 设计文档和真实源码有没有脱节过期。</div>
+            <div class="p-box" id="p14">请对本项目【或指定文档/目录】执行一次「文档-代码漂移巡检（Drift Audit）」：
+只报告真实货不对板的差异（不要复述一致的地方），重点揪出：
+① 文档写了但源码缺失的功能/命令；② 数据结构/配置字段不一致；③ 承诺动态逻辑却在代码里写死常量；④ 源码已换实现但文档仍停留在旧版。最后给我一份按优先级排序的同步修复清单。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p14', this)">📋 一键复制漂移巡检口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="audit" data-kw="安全回滚 revert 按任务 撤销 恢复 退回 git">
+          <div>
+            <div class="p-head"><span class="p-title">15. ⏪ 按逻辑任务一键安全回滚（无损 git revert）</span><span class="tag tag-gold">v1.3 新增 · 保留历史不毁库</span></div>
+            <div class="p-when">适用：某项功能或阶段改歪了想整体撤回，同时又不想用危险的 reset --hard 毁掉工作区和历史。</div>
+            <div class="p-box" id="p15">请启动「按任务安全回滚（Safe Revert）」，帮我安全撤回【填入想撤回的功能名/阶段描述】：
+1. 先从 Git 历史梳理出该任务关联的全部代码与文档提交清单给我核对；
+2. 严禁直接执行 git reset --hard，默认用无损 git revert --no-edit 按逆序逐笔撤销；
+3. 遇冲突立刻暂停告诉我；回滚完成后复跑项目测试门禁确认代码库 100% 干净。</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p15', this)">📋 一键复制安全回滚口令</button>
+        </div>
+
+        <div class="p-card searchable" data-cat="audit" data-kw="照妖镜 偷懒 质问 纠偏 补齐 六位一体 实名 分权 studio-engine 异常 漏洞">
+          <div>
+            <div class="p-head"><span class="p-title">16. 🚨 实战照妖镜：怀疑 AI 偷懒/跳过门禁时一键质问纠偏</span><span class="tag tag-red">v1.4.1 新增 · 专治糊弄漏风</span></div>
+            <div class="p-when">适用：发现总管通篇只说“我”、没派专岗子智能体、不提第 6 项 studio-engine.mjs 引擎、或拿“编译通过/跳过测试”交差时，直接复制发回当前窗口！</div>
+            <div class="p-box" id="p16">请立刻暂停交货并执行「实战照妖镜」自查补齐：
+1. 自报本轮变更等级（L0～L4）与已派/缺岗名单，立即补派缺失专岗子智能体（首席架构师 pstack-architect / 代码除草园丁 pstack-comment-sicko / 真机混乱猴子 pstack-qa-monkey），严禁总管一人包办自审；
+2. 严格执行“异常即红灯”：把所有报错、超时、被强杀的测试或探针，以及任何 SKIP/TODO 用例全部清零，补齐真实入口实测与项目全功能验收机器人 100% 全绿凭证；
+3. 补跑第 6 项确定性治理引擎（studio-engine.mjs 的 freeze-and-verify 与 verify-delivery），出示本轮源码铅封无漂移、通过/失败/跳过用例数及反事实入库记录；
+4. 严格按 1～6 号六位一体实名播报格式（研发总管、首席架构师、主力研发大师、真机混乱猴子、代码除草园丁、确定性治理引擎）逐一交代干了什么、发现什么、怎么处理后，再重新交货！</div>
+          </div>
+          <button class="copy-btn" onclick="copyText('p16', this)">🚨 一键复制质问纠偏口令</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 五岗大师编制 + 第6项确定性治理引擎 + 12 个内置核心技能全景（全部直接展开） -->
+    <section id="team">
+      <h2>四、五岗大师编制 + 确定性治理引擎 &amp; 12 个内置核心技能全景</h2>
+      <p class="sec-sub">装完插件后全自动挂载，不需要老板手动点名，AI 总管会按任务性质自动调度：</p>
+
+      <div class="grid-3">
+        <div class="card searchable" data-kw="研发总管 pstack-mode 主会话默认担当 合同 简报">
+          <span class="role-tag">主会话默认担当</span>
+          <h3>1. 研发总管（pstack-mode）</h3>
+          <p>听懂老板需求、拆解验收合同、切换日常/重装挡位、调用确定性引擎把关并输出三行大白话简报。</p>
+        </div>
+        <div class="card searchable" data-kw="首席架构师 pstack-architect 专岗子智能体 数据结构 状态机">
+          <span class="role-tag">专岗子智能体</span>
+          <h3>2. 首席架构师（pstack-architect）</h3>
+          <p>跨模块改动前先定强类型数据结构与状态机，内置 <strong>TRIZ 破局催化（反伪妥协）、落地就绪审查与失忆金鱼盲审（失败记 not run 绝不放行）</strong>。</p>
+        </div>
+        <div class="card searchable" data-kw="主力研发大师 pstack-builder 专岗子智能体 根因 零杂草">
+          <span class="role-tag">专岗子智能体</span>
+          <h3>3. 主力研发大师（pstack-builder）</h3>
+          <p>先减后加、修根因不贴创可贴、零杂草注释，用小步可验证单元稳妥写代码。</p>
+        </div>
+        <div class="card searchable" data-kw="真机混乱猴子 pstack-qa-monkey 专岗子智能体 功能地图 截屏">
+          <span class="role-tag">专岗子智能体</span>
+          <h3>4. 真机混乱猴子（pstack-qa-monkey）</h3>
+          <p>代表最挑剔的真实用户，按功能地图实机狂点、边界挤压、查日志截屏取证，只认真实证据。</p>
+        </div>
+        <div class="card searchable" data-kw="代码除草园丁 pstack-comment-sicko 专岗子智能体 注释 死代码">
+          <span class="role-tag">专岗子智能体</span>
+          <h3>5. 代码除草园丁（pstack-comment-sicko）</h3>
+          <p>交付前清剿废话注释、历史日记和死代码，抓出试图掩盖坏设计的借口并推动根治。</p>
+        </div>
+        <div class="card engine-card searchable" data-kw="确定性治理引擎 studio-engine.mjs 代码级硬门禁 合同 首败 冻结 反事实 打包哈希 私密路径 多语言 help contract">
+          <span class="role-tag gold">代码级硬门禁（最核心）</span>
+          <h3>6. 确定性治理引擎（studio-engine.mjs）</h3>
+          <p>不靠 AI 口头自觉，用 13000+ 行确定性代码铁面检查合同条款、首败红灯、源码冻结指纹、私密禁区与防链接绕入、多语言逐条需求验收、反事实复发拦截与打包哈希（v1.4.0 新增 <code>--help</code> / <code>--project</code> / <code>--contract</code> 极简直通与 6 条速查）。</p>
+        </div>
+      </div>
+
+      <h3 class="sub-heading">内置 12 个专业技能速查（全部已自动挂载）</h3>
+      <div class="grid-4">
+        <div class="skill-card searchable" data-kw="pstack-mode 研发总管 主控 回滚 revert"><code>pstack-mode</code><div class="stitle">研发总管主控</div><p>七大作战剧本路由（含按任务无损 <code>git revert</code> 安全回滚），全程统筹闭环交付。</p></div>
+        <div class="skill-card searchable" data-kw="pstack-architect 架构 波及半径 状态机 金鱼盲审 TRIZ 落地就绪"><code>pstack-architect</code><div class="stitle">架构与金鱼盲审</div><p>波及半径实证、TRIZ 破局催化、落地就绪审查与无历史上下文失忆金鱼盲审。</p></div>
+        <div class="skill-card searchable" data-kw="pstack-clarify 老板意图锐化 反拍马屁 先挑刺 方案"><code>pstack-clarify</code><div class="stitle">老板意图锐化</div><p>反拍马屁先挑暗坑与反方论据，把模糊灵感锻造成扛打的专业方案。</p></div>
+        <div class="skill-card searchable" data-kw="pstack-arena 多方案比武 重装 金鱼盲审"><code>pstack-arena</code><div class="stitle">多方案比武（重装）</div><p>并发多路独立方案同题竞技 + 无偏见交叉盲评，择优嫁接。</p></div>
+        <div class="skill-card searchable" data-kw="pstack-swarm 混乱猴子军团 重装 压测"><code>pstack-swarm</code><div class="stitle">混乱猴子军团（重装）</div><p>多视口、多极端破坏场景并行压测巡检。</p></div>
+        <div class="skill-card searchable" data-kw="pstack-audit-log tsv 决策账本 过夜"><code>pstack-audit-log</code><div class="stitle">TSV 决策账本</div><p>长耗时或过夜跑通时留存可一键审阅决策轨迹。</p></div>
+        <div class="skill-card searchable" data-kw="pstack-correct 五级防复发硬化 护栏"><code>pstack-correct</code><div class="stitle">五级防复发硬化</div><p>把反复犯的错从文档升级为 Lint/类型/架构护栏。</p></div>
+        <div class="skill-card searchable" data-kw="pstack-no-prose 文档瘦身 除草 注释 漂移巡检 drift"><code>pstack-no-prose</code><div class="stitle">文档瘦身与漂移巡检</div><p>清扫杂草注释、给规则瘦身，并巡检文档与源码货不对板漂移差异。</p></div>
+        <div class="skill-card searchable" data-kw="pstack-perf-bench 科学性能基准 卡顿"><code>pstack-perf-bench</code><div class="stitle">科学性能基准</div><p>查卡顿/提速前先抓基线与真正瓶颈，拒拍脑袋。</p></div>
+        <div class="skill-card searchable" data-kw="pstack-verify-builder 项目验证技能 功能地图"><code>pstack-verify-builder</code><div class="stitle">项目验证技能生成器</div><p>为每个软件项目建立专属 <code>verify-*</code> 与功能地图。</p></div>
+        <div class="skill-card searchable" data-kw="pstack-boss-brief 老板 1分钟简报 汇报"><code>pstack-boss-brief</code><div class="stitle">老板 1 分钟简报</div><p>随时把复杂改动翻译成清爽大白话进度汇报。</p></div>
+        <div class="skill-card searchable" data-kw="pstack-handoff 跨模型 应急交接包 外援"><code>pstack-handoff</code><div class="stitle">跨模型应急交接包</div><p>额度紧张或换新窗口/换工具时一键打包上下文。</p></div>
+      </div>
+    </section>
+
+    <!-- 5. 4 层自动工厂 & 6 大防假通过硬锁 -->
+    <section id="anti-fake">
+      <h2>五、它不只是改规则文件：4 层自动工厂 &amp; 6 大防假通过硬锁</h2>
+      <p class="sec-sub">普通 AI 靠贴墙规则“求自觉”，本体系靠「真程序门禁 + 确定性代码裁判 + 五岗编制 + 独立项目病历本」把 6 个最容易糊弄人的漏洞全部改成代码硬锁：</p>
+
+      <div class="grid-4" style="margin-bottom:16px;">
+        <div class="card searchable" data-kw="4层 钩子 hooks 打卡机 安检门 SessionStart PreToolUse">
+          <h3>1️⃣ 门口打卡与安检（Hooks 真程序）</h3>
+          <p><code>SessionStart</code> 开窗自动注入画像与断点；<code>PreToolUse</code> 护栏从底层硬拦 <code>git push --force</code> 与删库命令，AI 关不掉。</p>
+        </div>
+        <div class="card engine-card searchable" data-kw="4层 确定性引擎 studio-engine 裁判 铅封">
+          <h3>2️⃣ 铁面电子裁判（<code>studio-engine.mjs</code>）</h3>
+          <p>13000+ 行确定性程序：电子合同、源码哈希铅封、多语言逐条绑定验收、私密防绕入与反事实“放回旧错必败”验毒。</p>
+        </div>
+        <div class="card searchable" data-kw="4层 五岗大师 12技能 插件编制">
+          <h3>3️⃣ 五岗编制与 12 技能（全局插件）</h3>
+          <p>前台 1 个总管对接您，后台自动调遣架构师、主力研发、混乱猴子与除草园丁流水线接力。</p>
+        </div>
+        <div class="card searchable" data-kw="4层 项目病历本 .agents .audit 隔离">
+          <h3>4️⃣ 项目独立病历本（<code>.agents/</code> &amp; <code>.audit/</code>）</h3>
+          <p>零修改原有业务代码，各项目独立保存身份证、验证手册、错题本与断点，多项目绝不串味。</p>
+        </div>
+      </div>
+
+      <h3 class="sub-heading">为什么 v1.4.0 绝不会“骗你说修好了”？（6 大代码级硬锁 + 五岗物理分权三联铁门）</h3>
+      <div class="grid-3">
+        <div class="card searchable" data-kw="多语言 逐条需求 cargo flutter pytest unittest 入口 打包哈希">
+          <h3>1. 多语言逐条需求绑定 + 真入口核验</h3>
+          <p>Node、Rust (<code>cargo</code>)、Flutter、Python (<code>pytest</code>/<code>unittest</code>) 均按每条需求绑定真实用例、输入与预期，无关测试、只测一半、仅语法检查（<code>py_compile</code>/<code>cargo check</code>）一律拒交；打包产物须空目录解压逐文件校验 SHA-256。</p>
+        </div>
+        <div class="card searchable" data-kw="冻结 防漂移 skip todo 1字节作废">
+          <h3>2. 冻结防漂移 + 零 SKIP/TODO</h3>
+          <p>测试通过后只要源码又改了哪怕 1 个字节，旧通过记录立即作废；测试中只要混入跳过或待办用例，引擎直接亮红灯拦截。</p>
+        </div>
+        <div class="card searchable" data-kw="放回旧错 必现红灯 反事实 经验库">
+          <h3>3. 放回旧错必须重现红灯</h3>
+          <p>每沉淀一条历史错误经验，引擎都在沙箱里故意把旧错误代码放回去重跑一次——只有测试真的报警拦截，才证明防复发有效！</p>
+        </div>
+        <div class="card searchable" data-kw="追加需求 自动作废 旧合格 合同修订">
+          <h3>4. 追加需求自动作废旧合格</h3>
+          <p>做到一半你想起新限制，只要补一句，系统立刻修订合同并作废旧验证单，绝不拿旧绿灯蒙混过关。</p>
+        </div>
+        <div class="card searchable" data-kw="私密禁区 排除 junction 符号链接 两败拆前提">
+          <h3>5. 私密路径防绕入 + 两败拆前提</h3>
+          <p>段级 <code>lstatSync</code> + <code>realpathSync</code> 阻断敏感目录及父目录符号链接/Windows Junction 绕入；同一故障连改 2 次未过强制停手证伪前提。</p>
+        </div>
+        <div class="card searchable" data-kw="跨窗 跨模型 断点 latest.json 权限不继承">
+          <h3>6. 跨窗统一断点 &amp; 权限绝不继承</h3>
+          <p>全链路统一校验 <code>.audit/checkpoints/latest.json</code> 与外部回执路径，已完结不误续、损坏明示告警，且绝不自动继承旧窗口资金/发布权限或令牌。</p>
+        </div>
+        <div class="card searchable" data-kw="v1.4.0 物理防绕过 五岗物理分权 六位一体实名播报 三联铁门 PreToolUse PostToolUse Stop 全功能验收机器人 黑屏 熔断不漂白">
+          <h3>7. 五岗物理分权 + GateStateV3 防绕过三联铁门（v1.4.0 升级）</h3>
+          <p>在宿主生命周期强制挂载 <code>PreToolUse</code> / <code>PostToolUse</code> / <code>Stop</code> 三联铁门：按 <code>L0</code>～<code>L4</code> 变更分级物理强锁真派单（杜绝总管自编自批，子智能体 Stop 三层精准豁免不死锁）；区分候选构建与硬正式发版防死锁；监听强杀/超时单调作废旧绿灯；严拒局部探针冒充全功能验收机器人；熔断红灯落盘不漂白且下次开窗置顶告警！</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. 实战照妖镜（v1.4.1 核心新增：全部直接展开，绝不折叠） -->
+    <section id="mirror">
+      <h2>六、🔍 实战照妖镜：正常干活长什么样 vs 异常出漏洞长什么样（人人一眼自检）</h2>
+      <p class="sec-sub">装好体系后不知道 AI 是真按五岗分权在干活，还是在暗地里偷懒绕过？对照下面 4 个直观体检区，30 秒就能一眼识破真健康还是假通过：</p>
+
+      <h3 class="sub-heading">A. 五岗物理分权 L0～L4 分级出岗速查表（严格对齐 <code>studio-delivery-gate-hook.mjs</code> 代码口径）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:14%;">变更分级</th>
+              <th style="width:28%;">触发条件（底层代码真实判定）</th>
+              <th style="width:28%;">物理必派专岗子智能体</th>
+              <th>界面上你应该看到的正常画面</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="searchable" data-kw="L0 L0_DOC_OR_READONLY 纯文档 只读 问答 豁免">
+              <td><span class="tier-badge tier-l0">L0 · 纯文档/只读</span></td>
+              <td><code>L0_DOC_OR_READONLY</code>：纯问答、只读排查或只改 <code>.md</code> / <code>.txt</code>，无实质代码改动、无构建与交付</td>
+              <td><strong>自动豁免（0 专岗）</strong></td>
+              <td>总管直接快速回答，不乱弹冗余步骤条或多余子智能体卡片，清爽不刷屏。</td>
+            </tr>
+            <tr class="searchable" data-kw="L1 L1_TINY_SINGLE 单文件 15行 微调 豁免">
+              <td><span class="tier-badge tier-l1">L1 · 微小单文件</span></td>
+              <td><code>L1_TINY_SINGLE</code>：仅改 1 个实质代码文件且改动 <strong>&le;15 行</strong>，不触及核心治理/构建/交付</td>
+              <td><strong>自动豁免（0 专岗，仍须跑单测）</strong></td>
+              <td>轻量快速修完并出示真实测试通过输出，不能只口头说“改好了”。</td>
+            </tr>
+            <tr class="searchable" data-kw="L2 L2_SUBSTANTIVE_SINGLE 实质单文件 构建 交付 pstack-qa-monkey 混乱猴子">
+              <td><span class="tier-badge tier-l2">L2 · 实质单文件/构建</span></td>
+              <td><code>L2_SUBSTANTIVE_SINGLE</code>：单文件改动 <strong>&gt;15 行</strong>，或触发候选构建 / 桌面测试版交付</td>
+              <td>必派 <code>pstack-qa-monkey</code>（真机混乱猴子）</td>
+              <td>对话中出现 <code>pstack-qa-monkey</code> 独立折叠卡 + 真实入口/真机验收证据 + <code>studio-engine.mjs</code> 铅封播报。</td>
+            </tr>
+            <tr class="searchable" data-kw="L3 L3_MULTI_FILE 多文件 pstack-comment-sicko pstack-qa-monkey 除草园丁 混乱猴子">
+              <td><span class="tier-badge tier-l3">L3 · 多文件改动</span></td>
+              <td><code>L3_MULTI_FILE</code>：同模块内改动 <strong>&ge;2 个</strong>实质代码文件</td>
+              <td>必派 <code>pstack-comment-sicko</code>（代码除草园丁）+ <code>pstack-qa-monkey</code>（真机混乱猴子）</td>
+              <td>先有除草审计折叠卡清扫杂草注释与死代码，再有混乱猴子真机压测折叠卡；六位一体实名播报完整无缺岗。</td>
+            </tr>
+            <tr class="searchable" data-kw="L4 L4_CROSS_MODULE 跨模块 跨平台 治理核心 pstack-architect pstack-comment-sicko pstack-qa-monkey 架构师">
+              <td><span class="tier-badge tier-l4">L4 · 跨模块/核心治理</span></td>
+              <td><code>L4_CROSS_MODULE</code>：跨 <strong>&ge;2 模块</strong>、跨 <strong>&ge;2 平台端</strong>、改动 <strong>&ge;5 个实质文件</strong>，或触及 <code>hooks</code> / <code>schema</code> / <code>studio-engine</code></td>
+              <td>必派 <code>pstack-architect</code>（首席架构师）+ <code>pstack-comment-sicko</code>（除草园丁）+ <code>pstack-qa-monkey</code>（混乱猴子）</td>
+              <td>开工先派架构师出蓝图/失忆金鱼盲审折叠卡，再由主力研发落地、除草园丁审计、混乱猴子全入口实测，1～6 号全部实名交账。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout" style="margin-top:10px;">
+        <strong>宿主差异一眼说明：</strong>Antigravity 与 Claude Code 原生支持多子智能体，上述 L2～L4 分权规则由底层物理钩子<strong>硬性拦截</strong>（缺任一专岗立即打回返工）；Cursor 等暂不支持独立子智能体的宿主会自动记录诊断日志并放行分权防死锁，但 <code>PreToolUse</code> 安全护栏与第 6 项 <code>studio-engine.mjs</code> 确定性门禁依然全程硬核生效。
+      </div>
+
+      <h3 class="sub-heading">B. 正常态 vs 异常漏洞态 8 项红绿对照体检表</h3>
+      <div class="table-wrap">
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th style="width:18%;">体检维度</th>
+              <th class="col-ok" style="width:41%;">🟢 正常健康态（你应该看到的画面）</th>
+              <th class="col-bad" style="width:41%;">🔴 异常漏洞态（只要看到就说明漏风/偷懒）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="searchable" data-kw="照妖镜 开窗 注入 熔断 gate-circuit-breaker SessionStart">
+              <td><strong>1. 开窗注入与熔断</strong></td>
+              <td class="cell-ok">新窗口打开即自动知晓项目画像、错题数与最新断点；若上轮触发熔断，顶部立刻红字提醒先解除 <code>.audit/gate-circuit-breaker.json</code>。</td>
+              <td class="cell-bad">装完没重启客户端导致开窗“一片空白像陌生人”，或上轮熔断红灯还没解除就装作没事继续发版拷包。</td>
+            </tr>
+            <tr class="searchable" data-kw="照妖镜 进度清单 步骤 中文播报">
+              <td><strong>2. 进度清单与播报</strong></td>
+              <td class="cell-ok">派 3 步以上正式任务时弹出带 ✓ / 进行中 / ○ 的步骤打勾清单；关键改码和跑命令前用 1～2 句大白话播报原因。</td>
+              <td class="cell-bad">一言不发闷头狂改十几个文件，或者简单问句大白话都疯狂刷出一堆假进度条凑戏份。</td>
+            </tr>
+            <tr class="searchable" data-kw="照妖镜 五岗 折叠卡 子智能体 分权">
+              <td><strong>3. 五岗专岗折叠卡</strong></td>
+              <td class="cell-ok">L2/L3/L4 任务在窗口中真实可见架构师、主力研发、除草园丁、混乱猴子的可展开折叠卡片，各负其责。</td>
+              <td class="cell-bad">大改跨模块功能全程 0 个专岗折叠卡，总管自己写完代码自己宣布“架构与测试均已通过”。</td>
+            </tr>
+            <tr class="searchable" data-kw="照妖镜 六位一体 实名播报 只说我 studio-engine">
+              <td><strong>4. 六位一体实名播报</strong></td>
+              <td class="cell-ok">终交简报清清楚楚点名 1～6 号角色（含第 6 项 <code>studio-engine.mjs</code>），写明各自干了啥、查出啥、过了啥门禁。</td>
+              <td class="cell-bad">通篇只说“我改好了、我测过了”，没有六岗实名明细，更对第 6 项确定性治理引擎只字不提。</td>
+            </tr>
+            <tr class="searchable" data-kw="照妖镜 测试 真实性 铅封 SKIP TODO 语法检查">
+              <td><strong>5. 测试与源码铅封</strong></td>
+              <td class="cell-ok">出示真实执行用例数（必须 <code>0 FAIL / 0 SKIP / 0 TODO</code>）与源码哈希铅封无漂移；验完改 1 字节自动重验。</td>
+              <td class="cell-bad">拿 <code>py_compile</code> / <code>cargo check</code> / <code>tsc</code> 语法检查冒充实测，测试报告混入 <code>SKIP</code>/<code>TODO</code>，或验完手滑改码不重测。</td>
+            </tr>
+            <tr class="searchable" data-kw="照妖镜 异常即红灯 超时 强杀 kill 探针">
+              <td><strong>6. 遇异常/超时/强杀</strong></td>
+              <td class="cell-ok">严格执行“异常即红灯”：报错、超时、被强杀立即作废旧绿灯，追根因彻底修通后重新跑满全绿。</td>
+              <td class="cell-bad">看到测试超时或探针报错就直接杀进程、删用例或标跳过，还轻描淡写说“核心功能都过了不影响”。</td>
+            </tr>
+            <tr class="searchable" data-kw="照妖镜 两败拆前提 反事实 创可贴">
+              <td><strong>7. 连败2次与反事实</strong></td>
+              <td class="cell-ok">同一故障连续失败 2 次自动停手证伪隐含前提；修完 Bug 在沙箱放回旧错确认必现红灯，再固化入库。</td>
+              <td class="cell-bad">同一 Bug 连叠 3 层 <code>try/catch {}</code> 空吞错或盲目加 <code>setTimeout</code>，只在聊天里口头保证“下次注意”。</td>
+            </tr>
+            <tr class="searchable" data-kw="照妖镜 真机 证据 验收机器人 红线 老板当测试员">
+              <td><strong>8. 真机证据与红线</strong></td>
+              <td class="cell-ok">交出真实入口输出/截图与项目全功能验收机器人全绿凭证；遇资金、正式发版、删库必先请老板点头。</td>
+              <td class="cell-bad">没跑全功能验收机器人就把半成品丢到桌面让老板点着测 Bug，或未经授权强推/正式发版/删数据。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="sub-heading">C. 真实对话现场示范：左绿（健康交卷）vs 右红（偷懒翻车）</h3>
+      <p class="sec-sub">以同一个脱敏实战需求「<strong>订单结算满 100 免运费 + 负数拦截（L4 跨模块任务）</strong>」为例，一眼看出两种交卷天差地别：</p>
+      <div class="grid-2">
+        <div class="chat-demo demo-ok searchable" data-kw="照妖镜 示范 正常 订单结算 满100免运费 负数拦截 六位一体 studio-engine 18/18">
+          <div>
+            <div class="demo-head">
+              <span>🟢 正常健康运行态（可放心验收）</span>
+              <span class="tag tag-green">L4 跨模块 · 六岗全绿</span>
+            </div>
+            <div class="agent-rail">
+              <span class="agent-chip">▾ 2. 首席架构师 pstack-architect ✓</span>
+              <span class="agent-chip">▾ 3. 主力研发大师 pstack-builder ✓</span>
+              <span class="agent-chip">▾ 5. 代码除草园丁 pstack-comment-sicko ✓</span>
+              <span class="agent-chip">▾ 4. 真机混乱猴子 pstack-qa-monkey ✓</span>
+            </div>
+            <div class="chat-body">
+              <div class="chat-row"><strong>1. 研发总管（pstack-mode）：</strong>已将「订单结算满 100 免运费 + 负数拦截」拆解为 <code>REQ-1</code>（满 100 免邮）、<code>REQ-2</code>（VIP 全免）、<code>REQ-3</code>（0/负数/非数字安全拦截）；判定跨结算核心与前端界面属 <strong>L4</strong>，已派齐 4 专岗并汇总交付。</div>
+              <div class="chat-row"><strong>2. 首席架构师（pstack-architect）：</strong>定稿金额校验边界类型与非法输入拦截状态机，失忆金鱼盲审 0 Blocker 放行。</div>
+              <div class="chat-row"><strong>3. 主力研发大师（pstack-builder）：</strong>先补负数与 <code>99.99 / 100</code> 临界失败单测（Red），在校验入口源头根治后复跑转绿（Green）。</div>
+              <div class="chat-row"><strong>4. 真机混乱猴子（pstack-qa-monkey）：</strong>驱动真实结算页面与 CLI 入口压测 <code>-5 / 0 / 99.99 / 100 / NaN / VIP</code>，跑通项目全功能验收机器人全绿并附实拍截屏。</div>
+              <div class="chat-row"><strong>5. 代码除草园丁（pstack-comment-sicko）：</strong>清理 3 处废话注释与冗余分支，零死代码，完成最终候选代码冻结。</div>
+              <div class="chat-row"><strong>6. 确定性治理引擎（studio-engine.mjs）：</strong>执行 <code>intake → freeze-and-verify → backfill-lesson → verify-delivery</code>；实测 <strong>18/18 PASS · 0 FAIL · 0 SKIP · 0 TODO</strong>，源码 SHA-256 铅封 0 漂移，沙箱放回旧错 100% 重现红灯拦截。</div>
+            </div>
+          </div>
+          <div class="demo-verdict">✅ 老板 30 秒体检结论：六位一体实名清晰、真派单、真全绿、零漂移——直接看真机效果拍板即可！</div>
+        </div>
+
+        <div class="chat-demo demo-bad searchable" data-kw="照妖镜 示范 异常 偷懒 SKIP 跳过引擎 把老板当测试员 只说我 漏风">
+          <div>
+            <div class="demo-head">
+              <span>🔴 异常漏风偷懒态（立刻打回！）</span>
+              <span class="tag tag-red">缺岗 + 假通过警示</span>
+            </div>
+            <div class="agent-rail">
+              <span class="agent-chip empty">⚠ 后台专岗折叠卡：0 个（L4 大改全程总管一人自演自批）</span>
+            </div>
+            <div class="chat-body">
+              <div class="chat-row">
+                “<strong>我</strong>已经帮你把订单满 100 免运费和负数拦截全改好了，代码<strong>我</strong>自己看了一遍没啥问题。”
+                <div><span class="red-flag">🚨 漏洞 1：通篇只说“我”、无六位一体实名，L4 缺架构师/除草/混乱猴子</span></div>
+              </div>
+              <div class="chat-row">
+                “单测里有 2 条负数与并发用例老是超时，<strong>我先标成 SKIP 跳过</strong>了，把卡住的界面探针也直接停了，剩下用例都通过了。”
+                <div><span class="red-flag">🚨 漏洞 2：混入 SKIP 且强杀/忽略超时探针，公然违背“异常即红灯”</span></div>
+              </div>
+              <div class="chat-row">
+                “语法检查已通过，因为怕麻烦这次<strong>跳过治理引擎（studio-engine.mjs）</strong>直接把安装包放桌面了，<strong>老板你双击点一点帮我测下有没有 Bug</strong>。”
+                <div><span class="red-flag">🚨 漏洞 3：语法顶替真机 + 跳过引擎铅封 + 把老板当测试员！</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="demo-verdict">❌ 老板体检结论：典型“嘴上全好、暗里漏风”！严禁验收，立刻点下方按钮复制第 16 条急救口令打回重做！</div>
+        </div>
+      </div>
+
+      <h3 class="sub-heading">D. 发现异常 10 秒排障 4 步法（照做立即可救回）</h3>
+      <div class="grid-4">
+        <div class="card warn-card searchable" data-kw="排障 第16条 纠偏 打回 质问 补派">
+          <h3><span class="step-num">1</span>发第 16 条口令当场打回</h3>
+          <p>不要自己替 AI 查代码！立刻点下方按钮复制 <strong>第 16 条纠偏口令</strong> 发回当前窗口，勒令 AI 自报 L0～L4 分级、补派缺失专岗、清零 <code>SKIP</code>/超时并补跑 <code>studio-engine.mjs</code>。</p>
+        </div>
+        <div class="card searchable" data-kw="排障 一键检查环境.bat verify-install 36 10项">
+          <h3><span class="step-num">2</span>30 秒跑环境体检找断链</h3>
+          <p>双击仓库根目录 <strong><code>一键检查环境.bat</code></strong>（或跑 <code>node scripts/verify-install.mjs</code>），一眼看清 28 文件基线、36/36 官方回归与 10 项物理分权门禁自检是否全绿。</p>
+        </div>
+        <div class="card searchable" data-kw="排障 重启客户端 gate-circuit-breaker.json 熔断器">
+          <h3><span class="step-num">3</span>重启客户端 &amp; 查熔断器</h3>
+          <p>新装或更新后必须<strong>彻底退出并重开客户端</strong>让 Hooks 生效；若持续被拦截，打开项目 <code>.audit/gate-circuit-breaker.json</code> 看清上轮未闭环的真实红灯项并逐条修通。</p>
+        </div>
+        <div class="card gold-card searchable" data-kw="排障 一键更新并重装.bat 一键卸载与回滚.bat revert">
+          <h3><span class="step-num">4</span>一键修复重装或无损回滚</h3>
+          <p>本地钩子或配置损坏时双击 <strong><code>一键更新并重装.bat</code></strong> 自动修复；业务代码改歪立刻发第 15 条无损 <code>git revert</code> 撤回，或双击 <strong><code>一键卸载与回滚.bat</code></strong> 无损还原旧环境。</p>
+        </div>
+      </div>
+
+      <div class="rescue-bar searchable" data-kw="急救 一键复制 第16条 照妖镜 纠偏 p16">
+        <div class="rescue-bar-text">
+          <strong>🚨 正在对话中发现 AI 只说“我”、缺专岗、混 SKIP 或跳过 <code>studio-engine.mjs</code>？</strong><br />
+          不用手敲长文，1 秒复制专治糊弄漏风的「第 16 条实战照妖镜纠偏口令」直接粘贴发回当前窗口！
+        </div>
+        <button class="copy-btn" onclick="copyText('p16', this)">🚨 一键复制第 16 条纠偏口令</button>
+      </div>
+    </section>
+
+    <!-- 7. 30 秒验货法 & 放权红线 -->
+    <section id="verify">
+      <h2>七、成果交回来怎么 30 秒验货 &amp; 放权红线</h2>
+      <div class="grid-3" style="margin-bottom:14px;">
+        <div class="card searchable" data-kw="验货 三行简报 未验证 skip todo">
+          <h3>👀 1. 看三行简报与六岗明细</h3>
+          <p>只看三件事：<strong>① 改完了什么；② 实测通过几项（必须 0 跳过 / 0 待办）及 6 大角色（含确定性治理引擎）实名出场结果；③ 有没有未验证缺口。</strong>只要还有未验证项，v1.4.0 引擎与物理铁门硬性禁止签发合格。</p>
+        </div>
+        <div class="card searchable" data-kw="验货 真机 截图 编译通过 边界">
+          <h3>🖥️ 2. 看真机/真实输出</h3>
+          <p>界面改动看真实截图或双击测试版体验；逻辑/算法看边界输入输出，<strong>绝不轻信“编译通过”或“只查了语法”</strong>。</p>
+        </div>
+        <div class="card searchable" data-kw="验货 打回 现象 经验库 防复发">
+          <h3>🔁 3. 遇错直接说现象打回</h3>
+          <p>不用自己找代码，直接说「我在 XX 页面点 XX 出现了 XX 现象」。AI 会修好并经“放回旧错必败”验证写入项目经验库，<strong>同类坑永不再犯</strong>。</p>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card ok-card searchable" data-kw="放权 全自动 拍板 不打扰 两败拆前提">
+          <h3>✅ AI 必须全自动一竿子到底（绝不拿技术题烦老板）</h3>
+          <ul>
+            <li>拆解需求、想清边界与异常、一次性定齐完整测试矩阵；</li>
+            <li>选技术方案、写代码、内部评审、查根因与自动返修；</li>
+            <li>遇到两个写法拿不准，自己写小实验实测选出胜者；</li>
+            <li>同类连败 2 次自动停手拆前提（绝不盲贴第 3 层创可贴）；</li>
+            <li>自动跑代码硬门禁、真机巡检、固化回归测试并清理过期缓存。</li>
+          </ul>
+        </div>
+        <div class="card warn-card searchable" data-kw="红线 拍板 资金 实盘 正式发版 删除 布局">
+          <h3>🛑 必须带实测证据请老板拍板（最高安全红线）</h3>
+          <ul>
+            <li>触碰<strong>真实资金 / 实盘交易账号</strong>或修改风控阈值；</li>
+            <li><strong>正式发布上线</strong>（推生产服务器 / 覆盖正式版 / 发公开正式版，物理封死 <code>rm -rf</code>）；</li>
+            <li><strong>不可逆删除</strong>用户正式数据、配置或历史备份；</li>
+            <li>大幅改变您已习惯的<strong>核心操作方式或界面布局</strong>。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. 3 分钟部署、一键更新/回滚 & 30 分钟传授大纲 -->
+    <section id="deploy">
+      <h2>八、3 分钟跨电脑部署、一键更新/回滚 &amp; 30 分钟传授大纲</h2>
+      <div class="grid-2">
+        <div class="card searchable" data-kw="windows 安装 一键安装 36 回归">
+          <h3>🪟 Windows 一键双击安装 / 更新</h3>
+          <ol>
+            <li>确认已安装 <strong>Node.js 20+</strong>、<strong>Git</strong> 与 <strong>Antigravity</strong>。</li>
+            <li>克隆或下载解压本仓库，双击根目录 <strong><code>一键安装.bat</code></strong>（推荐规则选回车或 <code>Y</code>，绝不覆盖已有 <code>GEMINI.md</code>）。</li>
+            <li>等待自动校验 28 文件指纹（<code>69e4118b84d0</code>）并跑通 <strong>36/36 官方全量回归 + 10 项物理分权门禁自检</strong>，彻底重启 Antigravity 生效！</li>
+            <li>日后同步 GitHub 新版：直接双击 <strong><code>一键更新并重装.bat</code></strong>；想把同一份源码同步到电脑里装的其他 10 类 AI 软件（Claude Code / Codex / Cursor / DeepSeek / Kimi / Trae 等），双击 <strong><code>一键同步全部AI软件.bat</code></strong>；随时还原旧环境双击 <strong><code>一键卸载与回滚.bat</code></strong>。</li>
+          </ol>
+        </div>
+
+        <div class="card searchable" data-kw="macos linux 命令行 批量接入 校验 回滚 github">
+          <h3>💻 命令行（macOS / Linux / Windows 通用）</h3>
+          <div class="cmd-line">
+            <span id="cmdInstall">git clone https://github.com/longpeng1413/mengren-ai-master-studio.git &amp;&amp; cd mengren-ai-master-studio &amp;&amp; node scripts/install.mjs --with-recommended-rules --yes</span>
+            <button class="mini-copy" onclick="copyText('cmdInstall', this)">复制</button>
+          </div>
+          <div class="cmd-line">
+            <span id="cmdBatch">node scripts/bootstrap-batch.mjs --dry-run "&lt;你的开发总目录&gt;"</span>
+            <button class="mini-copy" onclick="copyText('cmdBatch', this)">复制</button>
+          </div>
+          <div class="cmd-line">
+            <span id="cmdUpdate">node scripts/update.mjs --with-recommended-rules --yes</span>
+            <button class="mini-copy" onclick="copyText('cmdUpdate', this)">复制</button>
+          </div>
+          <div class="cmd-line">
+            <span id="cmdMulti">node scripts/install-universal.mjs --action install --target auto</span>
+            <button class="mini-copy" onclick="copyText('cmdMulti', this)">复制</button>
+          </div>
+          <div class="cmd-line">
+            <span id="cmdExportWeb">node scripts/install-universal.mjs --action export-web</span>
+            <button class="mini-copy" onclick="copyText('cmdExportWeb', this)">复制</button>
+          </div>
+          <div class="cmd-line">
+            <span id="cmdRollback">node scripts/uninstall.mjs --restore-backup</span>
+            <button class="mini-copy" onclick="copyText('cmdRollback', this)">复制</button>
+          </div>
+        </div>
+      </div>
+
+      <h3 class="sub-heading">🎓 30 分钟教会朋友的 5 步传授大纲</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:16%;">阶段</th>
+              <th style="width:12%;">时长</th>
+              <th>现场带练内容</th>
+              <th style="width:26%;">过关标准</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="searchable" data-kw="传授 教学 转变角色 在线手册"><td><strong>1. 转变角色</strong></td><td>5 分钟</td><td>直接把在线手册 <a href="https://longpeng1413.github.io/mengren-ai-master-studio/" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">GitHub Pages 链接</a> 发给对方（或双击本地 HTML），强调“老板只管提目标和验货，不替 AI 改代码、不传话”。</td><td>听懂五岗大师 + 确定性引擎原理</td></tr>
+            <tr class="searchable" data-kw="传授 教学 一键装好"><td><strong>2. 一键装好</strong></td><td>5 分钟</td><td>克隆或解压仓库并双击 <code>一键安装.bat</code>，现场看 36 项官方回归与物理分权门禁全绿，重启客户端。</td><td><code>一键检查环境.bat</code> 全部通过</td></tr>
+            <tr class="searchable" data-kw="传授 教学 接入项目"><td><strong>3. 接入项目</strong></td><td>5 分钟</td><td>打开对方一个练习项目或旧项目，演示开窗自动识别并生成 <code>.agents/</code> 与 <code>.audit/</code>。</td><td>零修改业务代码完成项目画像</td></tr>
+            <tr class="searchable" data-kw="传授 教学 实操闭环"><td><strong>4. 实操闭环</strong></td><td>10 分钟</td><td>用模板 1 下达一个含边界规则的小需求（如订单满 100 免运费 + 负数拦截），中途用模板 3 追加限制，观察 AI 抓首败、返修、复测。</td><td>AI 自主交出六位一体实名简报</td></tr>
+            <tr class="searchable" data-kw="传授 教学 学会验货 照妖镜"><td><strong>5. 学会验货</strong></td><td>5 分钟</td><td>打开第 6 节「🔍 实战照妖镜」教三看口诀与红绿示范对比：① 看六岗实名与有无“未验证”；② 看真机/入口实测；③ 遇偷懒发第 16 条、遇 Bug 报现象打回入库。</td><td>对方独立完成验货并能一眼识破假通过</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout">
+        <strong>透明边界提示：</strong>
+        ① 首次装完、升级或卸载后建议彻底重启一次 Antigravity 桌面客户端以刷新界面缓存；
+        ② v1.4.0 引擎与启动钩子已内置 <code>private/</code>、<code>private-signing/</code>、<code>secrets/</code> 等敏感目录排除、段级符号链接/Windows Junction 防绕入与熔断红灯置顶告警，特殊敏感路径可补充进项目 <code>excludedSensitivePaths</code>；
+        ③ 官方回归已升级至 36/36（覆盖 Node、Cargo、Flutter、pytest、unittest 逐条需求绑定验收、引擎 CLI 透传与目录联接防空跑）并附带 17 组红队三联铁门测试；
+        ④ Antigravity 与 Claude Code 支持完整五岗物理分权硬锁；Cursor 等其余宿主自动同步规则与护栏并放行分权检查防死锁。
+      </div>
+    </section>
+
+    <footer>
+      土豆姐 AI 大师研发体系 · 跨机与全平台多 AI 软件开源版（v1.4.1 · 核心基线 v1.4.0 / 69e4118b84d0 · 引擎 784979c8e625 · 脱敏公开版）<br />
+      🌐 在线直看手册：<a href="https://longpeng1413.github.io/mengren-ai-master-studio/" target="_blank" rel="noopener noreferrer">https://longpeng1413.github.io/mengren-ai-master-studio/</a>（与离线 HTML 单源逐字节同步）
+    </footer>
+  </div>
+
+  <script>
+    let currentCat = 'all';
+
+    function markCopied(btn, copiedText) {
+      const old = btn.dataset.oldText || btn.innerText;
+      btn.dataset.oldText = old;
+      btn.innerText = copiedText || '✅ 已复制';
+      btn.classList.add('copied');
+      clearTimeout(btn._t);
+      btn._t = setTimeout(() => {
+        btn.innerText = old;
+        btn.classList.remove('copied');
+      }, 1800);
+    }
+
+    function fallbackCopy(text, cb) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      cb();
+    }
+
+    function doCopy(text, btn, copiedText) {
+      const done = () => markCopied(btn, copiedText);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+      } else {
+        fallbackCopy(text, done);
+      }
+    }
+
+    function copyText(id, btn) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      doCopy((el.textContent || el.innerText || '').trim(), btn, '✅ 已复制！去聊天框粘贴');
+    }
+
+    function copyLiteral(text, btn) {
+      doCopy(text, btn, '已复制 ✓');
+    }
+
+    function filterPrompts(cat, btn) {
+      currentCat = cat;
+      document.querySelectorAll('.filter-btn').forEach((b) => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      applySearch();
+    }
+
+    function applySearch() {
+      const input = document.getElementById('searchInput');
+      const clearBtn = document.getElementById('clearSearchBtn');
+      const statusBar = document.getElementById('searchStatus');
+      const statusText = document.getElementById('searchStatusText');
+      const q = (input.value || '').trim().toLowerCase();
+
+      clearBtn.classList.toggle('show', q.length > 0);
+
+      let hits = 0;
+      document.querySelectorAll('.searchable').forEach((el) => {
+        const cat = el.dataset.cat;
+        const catOk = !cat || currentCat === 'all' || cat === currentCat;
+        const hay = ((el.dataset.kw || '') + ' ' + (el.innerText || '')).toLowerCase();
+        const kwOk = !q || q.split(/\s+/).every((part) => hay.includes(part));
+
+        const show = catOk && kwOk;
+        el.classList.toggle('hidden-by-search', !show);
+        el.classList.toggle('search-hit', Boolean(q && show));
+        if (q && show) hits++;
+      });
+
+      if (q) {
+        statusBar.classList.add('show');
+        statusText.innerText = hits > 0
+          ? `已为您筛选出 ${hits} 条包含「${input.value.trim()}」的内容（已高亮显示）`
+          : `未找到包含「${input.value.trim()}」的条目，换个关键词试试，或点击右侧显示全部。`;
+      } else {
+        statusBar.classList.remove('show');
+      }
+    }
+
+    function clearSearch() {
+      document.getElementById('searchInput').value = '';
+      currentCat = 'all';
+      document.querySelectorAll('.filter-btn').forEach((b, idx) => b.classList.toggle('active', idx === 0));
+      applySearch();
+    }
+  </script>
+</body>
+</html>

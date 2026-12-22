@@ -24,6 +24,7 @@ const VERIFY_SCRIPT = join(KIT_ROOT, 'scripts', 'verify-install.mjs');
 const UNINSTALL_SCRIPT = join(KIT_ROOT, 'scripts', 'uninstall.mjs');
 const UPDATE_SCRIPT = join(KIT_ROOT, 'scripts', 'update.mjs');
 const BATCH_SCRIPT = join(KIT_ROOT, 'scripts', 'bootstrap-batch.mjs');
+const SYNC_DOCS_SCRIPT = join(KIT_ROOT, 'scripts', 'sync-docs-manual.mjs');
 
 function walkAllFiles(dir, base = dir, out = []) {
   for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -234,6 +235,7 @@ test('7. v1.4.0 物理分权/六位一体播报/引擎CLI 与 HTML 手册完整�
   );
   assert.match(html, /派 3 步以上正式干活任务时/);
   assert.match(html, /v1\.4\.0/);
+  assert.match(html, /v1\.4\.1/);
   assert.ok(html.includes(PLUGIN_SHORT_ID));
   assert.match(html, /确定性治理引擎（studio-engine\.mjs）/);
   assert.match(html, /五岗物理分权/);
@@ -245,16 +247,20 @@ test('7. v1.4.0 物理分权/六位一体播报/引擎CLI 与 HTML 手册完整�
   const logoSvg = readPlugin('assets/logo.svg');
   assert.match(logoSvg, /<image href="data:image\/png;base64,/);
   assert.ok(!logoSvg.includes('M68 156 L80 94'));
-  assert.match(html, /15 大一键复制派活口令库/);
+  assert.match(html, /16 大一键复制派活口令库/);
   assert.match(html, /id="p12"/);
   assert.match(html, /id="p13"/);
   assert.match(html, /id="p14"/);
   assert.match(html, /id="p15"/);
+  assert.match(html, /id="p16"/);
   assert.match(html, /一键同步全部AI软件\.bat/);
   const readme = readFileSync(join(KIT_ROOT, 'README.md'), 'utf8');
   assert.match(readme, /v1\.4\.0/);
+  assert.match(readme, /v1\.4\.1/);
   assert.ok(readme.includes(PLUGIN_SHORT_ID));
   assert.match(readme, /六位一体实名播报/);
+  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '1.4.1');
+  assert.equal(PLUGIN_VERSION, '1.4.0');
 });
 
 test('8. CLI --home 等价别名、未知参数/缺值强报错 exit 2 与 Junction 入口独立执行', () => {
@@ -361,4 +367,106 @@ test('9. CLI --home 完整安装、Junction 验证与卸载闭环', () => {
     }
     rmSync(sandbox, { recursive: true, force: true });
   }
+});
+
+test('10. v1.4.1 实战照妖镜 4 大子模块、第 16 条纠偏口令与 GitHub Pages 单源零漂移永久门禁', async () => {
+  const srcHtmlPath = join(KIT_ROOT, '04-安装指南与方法论传授手册', '一图看懂-AI大师独立接管体系实战手册.html');
+  const docsIndexPath = join(KIT_ROOT, 'docs', 'index.html');
+  const docsNojekyllPath = join(KIT_ROOT, 'docs', '.nojekyll');
+  const pagesUrl = 'https://longpeng1413.github.io/mengren-ai-master-studio/';
+
+  const srcBuf = readFileSync(srcHtmlPath);
+  const html = srcBuf.toString('utf8');
+  assert.ok(!srcBuf.includes(13), '权威 HTML 手册必须为纯 LF');
+  assert.match(html, /id="mirror"/);
+  assert.match(html, /href="#mirror"/);
+  for (const tier of ['L0', 'L1', 'L2', 'L3', 'L4']) {
+    assert.match(html, new RegExp(`\\b${tier}\\b`), `缺少分级 ${tier} 说明`);
+  }
+  const mirrorIdx = html.indexOf('id="mirror"');
+  const verifyIdx = html.indexOf('id="verify"');
+  assert.ok(mirrorIdx > 0 && verifyIdx > mirrorIdx, '实战照妖镜必须位于 #verify 之前');
+  const mirrorHtml = html.slice(mirrorIdx, verifyIdx);
+  assert.match(mirrorHtml, /pstack-architect/);
+  assert.match(mirrorHtml, /pstack-comment-sicko/);
+  assert.match(mirrorHtml, /pstack-qa-monkey/);
+  assert.ok(!/<details\b/i.test(html), '严禁使用 <details> 默认折叠核心内容');
+
+  const okCardIdx = mirrorHtml.indexOf('demo-ok');
+  const badCardIdx = mirrorHtml.indexOf('demo-bad');
+  assert.ok(okCardIdx > 0 && badCardIdx > okCardIdx, '必须包含左绿右红两张高拟真示范卡（demo-ok / demo-bad）');
+  const okCardHtml = mirrorHtml.slice(okCardIdx, badCardIdx);
+  const badCardHtml = mirrorHtml.slice(badCardIdx);
+  for (const role of ['1.', '2.', '3.', '4.', '5.', '6.', 'studio-engine.mjs']) {
+    assert.ok(okCardHtml.includes(role), `示范绿卡缺少 ${role}`);
+  }
+  assert.match(badCardHtml, /SKIP/);
+  assert.match(badCardHtml, /跳过.*引擎|studio-engine/);
+  assert.match(badCardHtml, /老板当测试员|老板.*测/);
+  assert.match(badCardHtml, /只说[“"]我[”"]/);
+
+  assert.match(mirrorHtml, /一键检查环境\.bat/);
+  assert.match(mirrorHtml, /gate-circuit-breaker\.json/);
+  assert.match(mirrorHtml, /copyText\('p16',\s*this\)/);
+
+  const copyFnMatch = html.match(/function copyText\([^)]*\)\s*\{[\s\S]*?\}/);
+  assert.ok(copyFnMatch && copyFnMatch[0].includes('textContent'), 'copyText 必须支持 textContent 防止隐藏元素复制退化');
+
+  const desktopScrollMatch = html.match(/^\s*section\s*\{[^}]*scroll-margin-top:\s*(\d+)px/m);
+  assert.ok(desktopScrollMatch && Number(desktopScrollMatch[1]) >= 100, '桌面端 section scroll-margin-top 必须 >= 100px 以避开粘性顶栏');
+  const mobileTopbarMedia = html.match(/@media\s*\(max-width:\s*900px\)\s*\{[\s\S]*?\n\s*\}/);
+  assert.ok(
+    mobileTopbarMedia &&
+      /\.topbar\s*\{\s*position:\s*static;\s*\}/.test(mobileTopbarMedia[0]) &&
+      /section\s*\{\s*scroll-margin-top:\s*16px;\s*\}/.test(mobileTopbarMedia[0]),
+    '窄屏 <=900px 必须取消 .topbar 粘性并收敛 section scroll-margin-top 防止遮挡标题',
+  );
+  const rescueMedia = html.match(/@media\s*\(max-width:\s*680px\)\s*\{[\s\S]*?\n\s*\}/);
+  assert.ok(
+    rescueMedia && /\.rescue-bar-text\s*\{\s*flex:\s*0\s+1\s+auto;\s*\}/.test(rescueMedia[0]),
+    '窄屏 <=680px 必须重置 .rescue-bar-text { flex: 0 1 auto; } 防止列方向出现空白断层',
+  );
+
+  assert.equal(existsSync(docsIndexPath), true, '缺少 docs/index.html');
+  assert.equal(existsSync(docsNojekyllPath), true, '缺少 docs/.nojekyll');
+  assert.equal(readFileSync(docsNojekyllPath).length, 0, 'docs/.nojekyll 必须为 0 字节');
+  const docsBuf = readFileSync(docsIndexPath);
+  assert.equal(srcBuf.equals(docsBuf), true, 'docs/index.html 必须与权威 HTML 逐字节一致');
+  assert.ok(!docsBuf.includes(13), 'docs/index.html 必须为纯 LF');
+  assert.ok(!/<(?:script|link)[^>]*(?:src|href)=["']https?:\/\//i.test(docsBuf.toString('utf8')), 'docs/index.html 严禁外部 script/link');
+
+  const checkRun = runNode(SYNC_DOCS_SCRIPT, ['--check']);
+  assert.equal(checkRun.status, 0, `${checkRun.stdout}\n${checkRun.stderr}`);
+  const checkJson = JSON.parse(checkRun.stdout);
+  assert.equal(checkJson.ok, true);
+
+  const bogusRun = runNode(SYNC_DOCS_SCRIPT, ['--bogus-flag']);
+  assert.equal(bogusRun.status, 2);
+  assert.ok(bogusRun.stderr.includes('UNKNOWN_CLI_FLAG'));
+
+  const { checkDocsManualSync, syncDocsManual, MANUAL_SOURCE_REL, DOCS_INDEX_REL } = await import('../scripts/sync-docs-manual.mjs');
+  const sandbox = mkdtempSync(join(tmpdir(), 'studio-docs-sync-'));
+  try {
+    const sandboxSrc = join(sandbox, MANUAL_SOURCE_REL);
+    mkdirSync(resolve(sandboxSrc, '..'), { recursive: true });
+    writeFileSync(sandboxSrc, srcBuf);
+
+    const synced = syncDocsManual({ kitRoot: sandbox });
+    assert.equal(synced.ok, true);
+    assert.equal(checkDocsManualSync(sandbox).ok, true);
+
+    const sandboxDst = join(sandbox, DOCS_INDEX_REL);
+    writeFileSync(sandboxDst, Buffer.concat([readFileSync(sandboxDst), Buffer.from(' ')]));
+    const drifted = checkDocsManualSync(sandbox);
+    assert.equal(drifted.ok, false);
+    assert.ok(Array.isArray(drifted.errors) && drifted.errors.length > 0);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+
+  const readme = readFileSync(join(KIT_ROOT, 'README.md'), 'utf8');
+  assert.ok(readme.includes(pagesUrl), 'README.md 必须包含 GitHub Pages 在线直看 URL');
+  assert.ok(html.includes(pagesUrl), '权威 HTML 必须包含 GitHub Pages 在线直看 URL');
+  assert.match(readme, /实战照妖镜/);
+  assert.match(readme, /16 大/);
 });

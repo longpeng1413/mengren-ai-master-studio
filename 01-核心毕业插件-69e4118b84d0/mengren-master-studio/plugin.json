@@ -1,8 +1,8 @@
 {
   "name": "mengren-master-studio",
   "displayName": "猛人大师研发工坊 (pstack 定制版)",
-  "version": "1.3.0",
-  "description": "基于土豆姐 (Lauren Tan) pstack 深度汉化与本土化的大师级全自动研发团队（v1.3.0 升级朱砂红锻金猛字官标、金鱼零偏见盲审、反拍马屁先挑刺、TRIZ破局与落地就绪双审、文档代码漂移巡检及按任务安全Git回滚）：老板只管提需求，五岗大师按「日常稳健 / 极致重装」双挡全自动闭环交付。",
+  "version": "1.4.0",
+  "description": "基于土豆姐 (Lauren Tan) pstack 深度汉化与本土化的大师级全自动研发团队（v1.4.0 升级物理分权防绕过硬锁、六位一体实名播报制度、确定性治理引擎 CLI 易用性升级与防假通过铁门）：老板只管提需求，五岗大师与治理引擎按「日常稳健 / 极致重装」双挡全自动闭环交付。",
   "author": {
     "name": "Mengren Studio (adapted from Lauren Tan pstack)"
   },

@@ -20,7 +20,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SECRET_RE = /([?&]?(?:api[_-]?key|secret|passphrase|token|leaseToken|password|signature|private[_-]?key)["']?\s*[=:]\s*["']?)[^\s&,'")\}]+/gi;
 const IGNORED_DIRS = new Set(['.audit', '.git', 'node_modules', 'target', 'dist', 'build', '__pycache__', '.venv', 'venv', '.cache', '.dart_tool', '.tools']);
@@ -2044,6 +2044,301 @@ function extractReferencedTestRelPaths(root, args, cmd = '') {
   return [...new Set(out)];
 }
 
+const JS_REGEX_PREFIX_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'delete',
+  'void',
+  'typeof',
+  'yield',
+  'await',
+  'in',
+  'instanceof',
+  'of',
+  'new',
+  'else',
+  'do',
+  'export',
+  'default',
+]);
+
+const JS_CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
+function isJsAsciiLetter(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isJsAsciiDigit(code) {
+  return code >= 48 && code <= 57;
+}
+
+function isJsIdentStart(code) {
+  return isJsAsciiLetter(code) || code === 95 || code === 36 || code > 127;
+}
+
+function isJsIdentPart(code) {
+  return isJsIdentStart(code) || isJsAsciiDigit(code);
+}
+
+function scanJsLexical(code, stripStringBodies) {
+  const s = String(code || '');
+  const len = s.length;
+  let out = '';
+  let startIdx = 0;
+  if (len >= 2 && s[0] === '#' && s[1] === '!') {
+    while (startIdx < len && s[startIdx] !== '\n') startIdx++;
+    if (startIdx < len && s[startIdx] === '\n') {
+      out += '\n';
+      startIdx++;
+    }
+  }
+  let inTemplateText = false;
+  const templateBraceStack = [];
+  const parenControlStack = [];
+  let canStartRegex = true;
+  let afterDot = false;
+  let prevControlKeyword = false;
+
+  for (let i = startIdx; i < len; i++) {
+    const ch = s[i];
+    const next = s[i + 1];
+
+    if (inTemplateText) {
+      if (ch === '\\' && i + 1 < len) {
+        if (!stripStringBodies) out += ch + next;
+        i++;
+        continue;
+      }
+      if (ch === '`') {
+        out += ch;
+        inTemplateText = false;
+        canStartRegex = false;
+        afterDot = false;
+        prevControlKeyword = false;
+        continue;
+      }
+      if (ch === '$' && next === '{') {
+        out += '${';
+        templateBraceStack.push(0);
+        inTemplateText = false;
+        canStartRegex = true;
+        afterDot = false;
+        prevControlKeyword = false;
+        i++;
+        continue;
+      }
+      if (!stripStringBodies) out += ch;
+      continue;
+    }
+
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v' || ch === '\uFEFF') {
+      out += ch;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && s[i] !== '\n') i++;
+      if (i < len && s[i] === '\n') out += '\n';
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < len && !(s[i] === '*' && s[i + 1] === '/')) i++;
+      if (i < len) i++;
+      out += ' ';
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      const q = ch;
+      out += q;
+      i++;
+      while (i < len) {
+        const c = s[i];
+        if (c === '\\' && i + 1 < len) {
+          if (!stripStringBodies) out += c + s[i + 1];
+          i += 2;
+          continue;
+        }
+        if (c === q) {
+          out += q;
+          break;
+        }
+        if (!stripStringBodies) out += c;
+        i++;
+      }
+      canStartRegex = false;
+      afterDot = false;
+      prevControlKeyword = false;
+      continue;
+    }
+
+    if (ch === '`') {
+      out += ch;
+      inTemplateText = true;
+      continue;
+    }
+
+    if (ch === '/' && canStartRegex) {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < len) {
+        const c = s[j];
+        if (c === '\n' || c === '\r') break;
+        if (c === '\\') {
+          if (j + 1 >= len || s[j + 1] === '\n' || s[j + 1] === '\r') break;
+          j += 2;
+          continue;
+        }
+        if (inClass) {
+          if (c === ']') inClass = false;
+          j++;
+          continue;
+        }
+        if (c === '[') {
+          inClass = true;
+          j++;
+          continue;
+        }
+        if (c === '/') {
+          j++;
+          while (j < len && isJsAsciiLetter(s.charCodeAt(j))) j++;
+          closed = true;
+          break;
+        }
+        j++;
+      }
+      if (closed) {
+        out += stripStringBodies ? '/(?:)/' : s.slice(i, j);
+        i = j - 1;
+        canStartRegex = false;
+        afterDot = false;
+        prevControlKeyword = false;
+        continue;
+      }
+    }
+
+    if (ch === '{') {
+      if (templateBraceStack.length > 0) {
+        templateBraceStack[templateBraceStack.length - 1]++;
+      }
+      out += ch;
+      canStartRegex = true;
+      afterDot = false;
+      prevControlKeyword = false;
+      continue;
+    }
+
+    if (ch === '}') {
+      if (templateBraceStack.length > 0) {
+        if (templateBraceStack[templateBraceStack.length - 1] === 0) {
+          templateBraceStack.pop();
+          out += ch;
+          inTemplateText = true;
+          continue;
+        }
+        templateBraceStack[templateBraceStack.length - 1]--;
+      }
+      out += ch;
+      canStartRegex = true;
+      afterDot = false;
+      prevControlKeyword = false;
+      continue;
+    }
+
+    if (ch === '(') {
+      parenControlStack.push(prevControlKeyword);
+      out += ch;
+      canStartRegex = true;
+      afterDot = false;
+      prevControlKeyword = false;
+      continue;
+    }
+
+    if (ch === ')') {
+      const isCtrl = parenControlStack.length > 0 ? parenControlStack.pop() : false;
+      out += ch;
+      canStartRegex = isCtrl;
+      afterDot = false;
+      prevControlKeyword = false;
+      continue;
+    }
+
+    if (ch === '.' && next === '.' && s[i + 2] === '.') {
+      out += '...';
+      i += 2;
+      canStartRegex = true;
+      afterDot = false;
+      prevControlKeyword = false;
+      continue;
+    }
+
+    if (ch === '?' && next === '.' && !isJsAsciiDigit(s.charCodeAt(i + 2))) {
+      out += '?.';
+      i++;
+      canStartRegex = false;
+      afterDot = true;
+      prevControlKeyword = false;
+      continue;
+    }
+
+    if (ch === '.') {
+      out += ch;
+      canStartRegex = false;
+      afterDot = true;
+      prevControlKeyword = false;
+      continue;
+    }
+
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      out += ch + next;
+      i++;
+      afterDot = false;
+      prevControlKeyword = false;
+      continue;
+    }
+
+    const codePoint = s.charCodeAt(i);
+    if (isJsIdentStart(codePoint)) {
+      let j = i + 1;
+      while (j < len && isJsIdentPart(s.charCodeAt(j))) j++;
+      const word = s.slice(i, j);
+      out += word;
+      i = j - 1;
+      canStartRegex = !afterDot && JS_REGEX_PREFIX_KEYWORDS.has(word);
+      prevControlKeyword = !afterDot && (JS_CONTROL_PAREN_KEYWORDS.has(word) || (prevControlKeyword && word === 'await'));
+      afterDot = false;
+      continue;
+    }
+
+    if (isJsAsciiDigit(codePoint)) {
+      let j = i + 1;
+      while (j < len && isJsIdentPart(s.charCodeAt(j))) j++;
+      out += s.slice(i, j);
+      i = j - 1;
+      canStartRegex = false;
+      afterDot = false;
+      prevControlKeyword = false;
+      continue;
+    }
+
+    out += ch;
+    canStartRegex = ch !== ']';
+    afterDot = false;
+    prevControlKeyword = false;
+  }
+
+  return out;
+}
+
+function stripJsCommentsAndStringBodies(code) {
+  return scanJsLexical(code, true);
+}
+
 function scanTestFileSourceMarkers(absPath) {
   if (!absPath || !existsSync(absPath)) {
     return { hasSkipOrTodoMarker: false, declaredCases: [] };
@@ -2089,12 +2384,14 @@ function scanTestFileSourceMarkers(absPath) {
     }
     return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)] };
   }
+  const codeWithoutStrings = stripJsCommentsAndStringBodies(content);
   const hasSkipOrTodoMarker =
-    /\b(?:test|it|describe)\s*\.\s*(?:skip|todo)\s*\(/.test(content) ||
-    /\{\s*(?:skip|todo)\s*:\s*(?:true|['"`])/i.test(content);
+    /\b(?:test|it|describe)\s*\.\s*(?:skip|todo)\s*\(/.test(codeWithoutStrings) ||
+    /\{\s*(?:skip|todo)\s*:\s*(?:true|['"`])/i.test(codeWithoutStrings);
   const declaredCases = [];
+  const codeWithoutComments = stripCommentsPreserveStrings(content);
   const declRe = /\b(?:test|it)\s*(?:\.\s*(?:skip|todo|only))?\s*\(\s*(['"`])((?:\\.|(?!\1).)+)\1/g;
-  for (const m of content.matchAll(declRe)) {
+  for (const m of codeWithoutComments.matchAll(declRe)) {
     const title = String(m[2] || '').trim();
     if (title) declaredCases.push(title);
   }
@@ -4888,37 +5185,7 @@ function extractBalancedStatementRhs(code, startIdx) {
 }
 
 function stripCommentsPreserveStrings(code) {
-  let out = '';
-  let quote = '';
-  const s = String(code || '');
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    const next = s[i + 1];
-    if (quote) {
-      out += ch;
-      if (ch === '\\' && i + 1 < s.length) {
-        out += next;
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = '';
-      continue;
-    }
-    if (ch === '/' && next === '/') {
-      while (i < s.length && s[i] !== '\n') i++;
-      if (i < s.length) out += '\n';
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) i++;
-      i++;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === '`') quote = ch;
-    out += ch;
-  }
-  return out;
+  return scanJsLexical(code, false);
 }
 
 function extractTestCaseScopes(executableCode, rawCode = '') {
@@ -14461,12 +14728,142 @@ function parseBoolFlag(val, defaultVal = false) {
   throw new Error(`INVALID_BOOLEAN_FLAG:${val}`);
 }
 
-const STUDIO_CLI_KNOWN_FLAGS = new Set([
-  'project-dir', 'task-id', 'request', 'platforms', 'amend', 'event-id', 'owner', 'ttl-ms', 'force-takeover',
-  'cmd', 'arg', 'failure-key', 'read-only', 'allow-partial-debug', 'allow-dirty', 'note', 'summary', 'evidence',
-  'defect-id', 'symptom', 'root-cause', 'test-file', 'first-failure', 'fix-pass', 'case', 'supersede', 'reason',
-  'entry', 'active-subcommand', 'kind', 'detail', 'unverified', 'pending', 'manifest', 'pure-lf', 'min-files',
+const STUDIO_CLI_COMMANDS = [
+  'intake',
+  'amend-intake',
+  'acquire-lease',
+  'release-lease',
+  'freeze-and-verify',
+  'verify-frozen',
+  'checkpoint',
+  'resume',
+  'backfill-lesson',
+  'sync-regressions',
+  'audit-verify-skill',
+  'record-interaction',
+  'verify-delivery',
+  'verify-bundle',
+  'auto-cycle',
+];
+
+const STUDIO_CLI_BOOL_FLAGS = new Set([
+  'amend', 'read-only', 'partial-debug', 'allow-partial-debug',
+  'bootstrap', 'update-map', 'clean-replay',
+  'auto-entrypoint-probe', 'pure-lf', 'can-write', 'can-exec', 'help',
 ]);
+
+const STUDIO_CLI_BOOL_VALUE_RE = /^(?:true|false|1|0|yes|no|on|off)$/i;
+
+const STUDIO_CLI_COMMAND_USAGE = {
+  intake: 'intake [--project <dir>] ["<需求描述>"] [--task-id <id>] [--amend --contract <path>] [--platforms a,b]',
+  'amend-intake': 'amend-intake [--project <dir>] ["<补充要求>"] (--contract <path> | --task-id <id>)',
+  'acquire-lease': 'acquire-lease <coordDir> --resource <res> --owner <owner> [--ttl-ms 120000]',
+  'release-lease': 'release-lease <coordDir> --resource <res> --token <tok> --generation <n> [--next-owner <owner>]',
+  'freeze-and-verify': 'freeze-and-verify [--project <dir>] (--contract <path> | --task-id <id>) --cmd <exe> [--arg <a1> ...] [--read-only]',
+  'verify-frozen': 'verify-frozen [--project <dir>]',
+  checkpoint: 'checkpoint [--project <dir>] (--contract <path> | --task-id <id>) --coord-dir <dir> --resource <res> --token <tok> --generation <n> --phase <phase> --next "<下一步>"',
+  resume: 'resume [--project <dir>] --coord-dir <dir> --resource <res> --owner <owner> [--can-write] [--can-exec]',
+  'backfill-lesson': 'backfill-lesson [--project <dir>] [--contract <path> | --task-id <id>] --defect-id <id> --symptom "<症状>" --root-cause "<根因>" --regression-test <rel> --first-failure <rel> --fix-pass <rel>',
+  'sync-regressions': 'sync-regressions [--project <dir>] --defect-id <id> --regression-test <rel> [--verify-cmd <exe> --verify-arg <arg>]',
+  'audit-verify-skill': 'audit-verify-skill [--project <dir>] [--bootstrap] [--update-map]',
+  'record-interaction': 'record-interaction [--project <dir>] (--contract <path> | --task-id <id>) --kind <kind> [--detail "<说明>"]',
+  'verify-delivery': 'verify-delivery [--project <dir>] (--contract <path> | --task-id <id>) [--clean-replay]',
+  'verify-bundle': 'verify-bundle <bundleDir> <manifestPath> [--pure-lf] [--min-files <n>]',
+  'auto-cycle': 'auto-cycle [--project <dir>] (--contract <path> | --task-id <id>) --request "<需求>" --cmd <exe> [--arg <a1> ...]',
+};
+
+function formatStudioCliHelp(targetCmd = '') {
+  const lines = [
+    'Studio Deterministic Governance Engine CLI (studio-engine.mjs)',
+    'Usage: node studio-engine.mjs <command> [options]',
+    '',
+  ];
+  if (targetCmd && STUDIO_CLI_COMMAND_USAGE[targetCmd]) {
+    lines.push(`Command [${targetCmd}]:`, `  node studio-engine.mjs ${STUDIO_CLI_COMMAND_USAGE[targetCmd]}`, '');
+  }
+  lines.push(
+    'Common Options:',
+    '  --project <dir>, --project-dir <dir>  指定项目根目录（也可作为第 1 个位置参数传入）',
+    '  --contract <path>                     从合同 JSON 解析 taskId（合同在 <proj>/.audit/contract-*.json 时可自动推断项目目录）',
+    '  --help, -h                            查看帮助信息与 6 条最常用一行命令速查',
+    '',
+    '6 条最常用一行命令速查:',
+    '  1. 开工立合同 (intake):',
+    '     node studio-engine.mjs intake --project <dir> "需求描述"',
+    '  2. 中途追加限制 (intake --amend):',
+    '     node studio-engine.mjs intake --amend <dir> "补充要求" --contract <dir>/.audit/contract-<taskId>.json',
+    '  3. 冻结源码并跑真实验证 (freeze-and-verify):',
+    '     node studio-engine.mjs freeze-and-verify --project <dir> --contract <dir>/.audit/contract-<taskId>.json --cmd node --arg --test',
+    '  4. 交付总验收与三行简报 (verify-delivery):',
+    '     node studio-engine.mjs verify-delivery --project <dir> --contract <dir>/.audit/contract-<taskId>.json',
+    '  5. 保存带租约检查点 (checkpoint):',
+    '     node studio-engine.mjs checkpoint --project <dir> --contract <dir>/.audit/contract-<taskId>.json --coord-dir <coord> --resource <res> --token <tok> --generation <n> --phase in_progress --next "下一步"',
+    '  6. 断线/换窗安全续跑 (resume):',
+    '     node studio-engine.mjs resume --project <dir> --coord-dir <coord> --resource <res> --owner <win> --can-write --can-exec',
+    '',
+    `Available Commands (${STUDIO_CLI_COMMANDS.length}):`,
+    `  ${STUDIO_CLI_COMMANDS.join(', ')}`,
+  );
+  return lines.join('\n');
+}
+
+function inferProjectDirFromContract(contractPath) {
+  if (typeof contractPath !== 'string' || !contractPath.trim()) return '';
+  const abs = resolve(contractPath.trim());
+  const fileName = basename(abs);
+  const parentDir = dirname(abs);
+  if (/^contract-.+\.json$/i.test(fileName) && basename(parentDir) === '.audit') {
+    return dirname(parentDir);
+  }
+  return '';
+}
+
+function resolveProjectDir(flags, positional = [], { allowPositional = true } = {}) {
+  const explicit =
+    (typeof flags['project-dir'] === 'string' && flags['project-dir'].trim()) ||
+    (typeof flags.project === 'string' && flags.project.trim()) ||
+    '';
+  if (explicit) return explicit;
+  if (allowPositional && typeof positional[0] === 'string' && positional[0].trim()) {
+    return positional[0].trim();
+  }
+  if (typeof flags.contract === 'string' && flags.contract.trim()) {
+    return inferProjectDirFromContract(flags.contract);
+  }
+  return '';
+}
+
+function resolveTaskIdFromFlags(projectDir, flags) {
+  const explicitTaskId = typeof flags['task-id'] === 'string' ? flags['task-id'].trim() : '';
+  const hasContractFlag = flags.contract !== undefined && flags.contract !== null && flags.contract !== false;
+  if (!hasContractFlag) return explicitTaskId;
+  if (typeof flags.contract !== 'string' || !flags.contract.trim()) {
+    throw new Error('CLI_INVALID_CONTRACT_FILE');
+  }
+  const rawContractPath = flags.contract.trim();
+  let resolvedContractPath = rawContractPath;
+  if (!isAbsolute(rawContractPath)) {
+    const fromProject = projectDir ? resolve(projectDir, rawContractPath) : '';
+    resolvedContractPath = fromProject && existsSync(fromProject) ? fromProject : resolve(rawContractPath);
+  }
+  if (!existsSync(resolvedContractPath)) {
+    throw new Error(`CLI_INVALID_CONTRACT_FILE:${rawContractPath}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(resolvedContractPath, 'utf8'));
+  } catch {
+    throw new Error(`CLI_INVALID_CONTRACT_FILE:${rawContractPath}`);
+  }
+  const contractTaskId = typeof parsed?.taskId === 'string' ? parsed.taskId.trim() : '';
+  if (!contractTaskId) {
+    throw new Error(`CLI_INVALID_CONTRACT_FILE:${rawContractPath}`);
+  }
+  if (explicitTaskId && explicitTaskId !== contractTaskId) {
+    throw new Error(`CLI_TASK_ID_CONTRACT_MISMATCH:${explicitTaskId}!=${contractTaskId}`);
+  }
+  return contractTaskId;
+}
 
 function parseCliFlags(argv) {
   const positional = [];
@@ -14474,6 +14871,14 @@ function parseCliFlags(argv) {
   const multi = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--') {
+      positional.push(...argv.slice(i + 1));
+      break;
+    }
+    if (a === '-h') {
+      flags.help = true;
+      continue;
+    }
     if (a.startsWith('--')) {
       const eqIdx = a.indexOf('=');
       if (eqIdx > 2) {
@@ -14486,14 +14891,31 @@ function parseCliFlags(argv) {
       }
       const k = a.slice(2);
       const next = argv[i + 1];
-      const nextIsKnownStudioFlag = next !== undefined && next.startsWith('--') && STUDIO_CLI_KNOWN_FLAGS.has(next.slice(2).split('=')[0]);
-      if (next !== undefined && (!next.startsWith('--') || (k === 'arg' && !nextIsKnownStudioFlag))) {
+      if (k === 'arg' || k === 'verify-arg') {
+        if (next !== undefined) {
+          flags[k] = next;
+          if (!multi[k]) multi[k] = [];
+          multi[k].push(next);
+          i++;
+        }
+        continue;
+      }
+      if (STUDIO_CLI_BOOL_FLAGS.has(k)) {
+        if (next !== undefined && STUDIO_CLI_BOOL_VALUE_RE.test(next)) {
+          flags[k] = next;
+          if (!multi[k]) multi[k] = [];
+          multi[k].push(next);
+          i++;
+        } else {
+          flags[k] = true;
+        }
+        continue;
+      }
+      if (next !== undefined && !next.startsWith('--') && next !== '-h') {
         flags[k] = next;
         if (!multi[k]) multi[k] = [];
         multi[k].push(next);
         i++;
-      } else {
-        flags[k] = true;
       }
     } else {
       positional.push(a);
@@ -14510,43 +14932,60 @@ function runCli(argv) {
       JSON.stringify({
         ok: false,
         error: 'MISSING_COMMAND',
-        commands: [
-          'intake',
-          'amend-intake',
-          'acquire-lease',
-          'release-lease',
-          'freeze-and-verify',
-          'verify-frozen',
-          'checkpoint',
-          'resume',
-          'backfill-lesson',
-          'sync-regressions',
-          'audit-verify-skill',
-          'record-interaction',
-          'verify-delivery',
-          'verify-bundle',
-          'auto-cycle',
-        ],
+        commands: STUDIO_CLI_COMMANDS,
       }),
     );
     process.exit(2);
   }
+  if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
+    if (cmd === 'help' && positional[0]) {
+      if (!STUDIO_CLI_COMMANDS.includes(positional[0])) {
+        console.error(JSON.stringify({ ok: false, error: `UNKNOWN_COMMAND:${positional[0]}` }));
+        process.exit(2);
+      }
+      console.log(formatStudioCliHelp(positional[0]));
+      process.exit(0);
+    }
+    console.log(formatStudioCliHelp());
+    process.exit(0);
+  }
   try {
+    if (parseBoolFlag(flags.help, false)) {
+      if (!STUDIO_CLI_COMMANDS.includes(cmd)) {
+        console.error(JSON.stringify({ ok: false, error: `UNKNOWN_COMMAND:${cmd}` }));
+        process.exit(2);
+      }
+      console.log(formatStudioCliHelp(cmd));
+      process.exit(0);
+    }
     if (cmd === 'intake' || cmd === 'amend-intake') {
-      const projectDir = flags['project-dir'] || positional[0];
-      const plainRequest = flags.request || positional[1];
+      const hasExplicitProject =
+        (typeof flags['project-dir'] === 'string' && flags['project-dir'].trim().length > 0) ||
+        (typeof flags.project === 'string' && flags.project.trim().length > 0);
+      const inferOnlyFromContract =
+        !hasExplicitProject &&
+        typeof flags.contract === 'string' &&
+        flags.contract.trim().length > 0 &&
+        !flags.request &&
+        positional.length === 1 &&
+        Boolean(inferProjectDirFromContract(flags.contract));
+      const projectDir = resolveProjectDir(flags, positional, { allowPositional: !inferOnlyFromContract });
+      const plainRequest =
+        (typeof flags.request === 'string' && flags.request) ||
+        (hasExplicitProject || inferOnlyFromContract ? positional[0] : positional[1]);
       if (!projectDir || !plainRequest) throw new Error('CLI_INTAKE_REQUIRES_PROJECT_AND_REQUEST');
       const platforms =
         typeof flags.platforms === 'string'
           ? flags.platforms.split(',').map((s) => s.trim()).filter(Boolean)
           : undefined;
       if (cmd === 'amend-intake' || parseBoolFlag(flags.amend, false)) {
-        if (typeof flags['task-id'] !== 'string' || !flags['task-id'].trim()) {
+        const taskId = resolveTaskIdFromFlags(projectDir, flags);
+        if (!taskId) {
           throw new Error('CLI_AMEND_REQUIRES_TASK_ID');
         }
         const res = amendOnePageContract({
           projectDir,
-          taskId: flags['task-id'],
+          taskId,
           additionalRequest: plainRequest,
           platforms,
           positiveCases: multi.positive || [],
@@ -14600,25 +15039,26 @@ function runCli(argv) {
       return;
     }
     if (cmd === 'freeze-and-verify') {
-      const projectDir = flags['project-dir'] || positional[0];
-      if (!projectDir || !flags['task-id'] || !flags.cmd) throw new Error('CLI_FREEZE_VERIFY_MISSING_ARGS');
+      const projectDir = resolveProjectDir(flags, positional);
+      const taskId = resolveTaskIdFromFlags(projectDir, flags);
+      if (!projectDir || !taskId || !flags.cmd) throw new Error('CLI_FREEZE_VERIFY_MISSING_ARGS');
       const res = freezeAndVerifyCandidate({
         projectDir,
-        taskId: flags['task-id'],
+        taskId,
         verifyCmd: flags.cmd,
         verifyArgs: multi.arg || [],
         failureKey: typeof flags['failure-key'] === 'string' ? flags['failure-key'] : 'default-check',
         premiseResetNote: typeof flags['premise-note'] === 'string' ? flags['premise-note'] : '',
         premiseEvidenceRelPath: typeof flags['premise-evidence'] === 'string' ? flags['premise-evidence'] : '',
         readOnly: parseBoolFlag(flags['read-only'], false),
-        allowPartialDebug: parseBoolFlag(flags['partial-debug'], false),
+        allowPartialDebug: parseBoolFlag(flags['partial-debug'] ?? flags['allow-partial-debug'], false),
       });
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) process.exit(1);
       return;
     }
     if (cmd === 'verify-frozen') {
-      const projectDir = flags['project-dir'] || positional[0];
+      const projectDir = resolveProjectDir(flags, positional);
       if (!projectDir) throw new Error('CLI_VERIFY_FROZEN_MISSING_PROJECT_DIR');
       const res = verifyFrozenCandidateUnchanged(projectDir);
       console.log(JSON.stringify(res, null, 2));
@@ -14626,8 +15066,9 @@ function runCli(argv) {
       return;
     }
     if (cmd === 'checkpoint') {
-      const projectDir = flags['project-dir'] || positional[0];
-      if (!projectDir || !flags['coord-dir'] || !flags.resource || !flags.token || !flags.generation || !flags['task-id'] || !flags.phase || !flags.next) {
+      const projectDir = resolveProjectDir(flags, positional);
+      const taskId = resolveTaskIdFromFlags(projectDir, flags);
+      if (!projectDir || !flags['coord-dir'] || !flags.resource || !flags.token || !flags.generation || !taskId || !flags.phase || !flags.next) {
         throw new Error('CLI_CHECKPOINT_MISSING_ARGS');
       }
       const res = saveStudioCheckpoint({
@@ -14635,7 +15076,7 @@ function runCli(argv) {
         coordDir: flags['coord-dir'],
         resource: flags.resource,
         lease: { token: flags.token, generation: Number(flags.generation), owner: typeof flags.owner === 'string' ? flags.owner : 'cli-owner' },
-        taskId: flags['task-id'],
+        taskId,
         phase: flags.phase,
         verified: typeof flags.verified === 'string' ? flags.verified.split(',').map((s) => s.trim()).filter(Boolean) : [],
         unverified: typeof flags.unverified === 'string' ? flags.unverified.split(',').map((s) => s.trim()).filter(Boolean) : [],
@@ -14647,7 +15088,7 @@ function runCli(argv) {
       return;
     }
     if (cmd === 'resume') {
-      const projectDir = flags['project-dir'] || positional[0];
+      const projectDir = resolveProjectDir(flags, positional);
       if (!projectDir || !flags['coord-dir'] || !flags.resource || !flags.owner) {
         throw new Error('CLI_RESUME_MISSING_ARGS');
       }
@@ -14669,7 +15110,8 @@ function runCli(argv) {
       return;
     }
     if (cmd === 'backfill-lesson') {
-      const projectDir = flags['project-dir'] || positional[0];
+      const projectDir = resolveProjectDir(flags, positional);
+      const taskId = resolveTaskIdFromFlags(projectDir, flags);
       if (
         !projectDir ||
         !flags['defect-id'] ||
@@ -14683,7 +15125,7 @@ function runCli(argv) {
       }
       const res = backfillStudioLesson({
         projectDir,
-        taskId: typeof flags['task-id'] === 'string' ? flags['task-id'] : undefined,
+        taskId: taskId || undefined,
         defectId: flags['defect-id'],
         symptom: flags.symptom,
         rootCause: flags['root-cause'],
@@ -14697,7 +15139,7 @@ function runCli(argv) {
       return;
     }
     if (cmd === 'sync-regressions') {
-      const projectDir = flags['project-dir'] || positional[0];
+      const projectDir = resolveProjectDir(flags, positional);
       if (!projectDir || !flags['defect-id'] || !flags['regression-test']) {
         throw new Error('CLI_SYNC_REGRESSIONS_MISSING_ARGS');
       }
@@ -14716,7 +15158,7 @@ function runCli(argv) {
       return;
     }
     if (cmd === 'audit-verify-skill') {
-      const projectDir = flags['project-dir'] || positional[0];
+      const projectDir = resolveProjectDir(flags, positional);
       if (!projectDir) throw new Error('CLI_AUDIT_VERIFY_SKILL_MISSING_PROJECT');
       const res = auditOrBootstrapVerifySkill({
         projectDir,
@@ -14731,13 +15173,14 @@ function runCli(argv) {
       return;
     }
     if (cmd === 'record-interaction') {
-      const projectDir = flags['project-dir'] || positional[0];
-      if (!projectDir || !flags['task-id'] || !flags.kind) {
+      const projectDir = resolveProjectDir(flags, positional);
+      const taskId = resolveTaskIdFromFlags(projectDir, flags);
+      if (!projectDir || !taskId || !flags.kind) {
         throw new Error('CLI_RECORD_INTERACTION_MISSING_ARGS');
       }
       const res = recordTaskInteractionEvent({
         projectDir,
-        taskId: flags['task-id'],
+        taskId,
         kind: flags.kind,
         detail: typeof flags.detail === 'string' ? flags.detail : '',
         eventId: typeof flags['event-id'] === 'string' ? flags['event-id'] : '',
@@ -14746,11 +15189,12 @@ function runCli(argv) {
       return;
     }
     if (cmd === 'verify-delivery') {
-      const projectDir = flags['project-dir'] || positional[0];
-      if (!projectDir || !flags['task-id']) throw new Error('CLI_VERIFY_DELIVERY_MISSING_ARGS');
+      const projectDir = resolveProjectDir(flags, positional);
+      const taskId = resolveTaskIdFromFlags(projectDir, flags);
+      if (!projectDir || !taskId) throw new Error('CLI_VERIFY_DELIVERY_MISSING_ARGS');
       const res = evaluateTaskDelivery({
         projectDir,
-        taskId: flags['task-id'],
+        taskId,
         cleanReplayVerified: parseBoolFlag(flags['clean-replay'], false),
         allowAutoEntrypointProbe: parseBoolFlag(flags['auto-entrypoint-probe'], true),
         unverifiedItems: multi.unverified || [],
@@ -14782,13 +15226,14 @@ function runCli(argv) {
       return;
     }
     if (cmd === 'auto-cycle') {
-      const projectDir = flags['project-dir'] || positional[0];
-      if (!projectDir || !flags['task-id'] || !flags.request || !flags.cmd) {
+      const projectDir = resolveProjectDir(flags, positional);
+      const taskId = resolveTaskIdFromFlags(projectDir, flags);
+      if (!projectDir || !taskId || !flags.request || !flags.cmd) {
         throw new Error('CLI_AUTO_CYCLE_MISSING_ARGS');
       }
       const res = runAutonomousTaskCycle({
         projectDir,
-        taskId: flags['task-id'],
+        taskId,
         plainRequest: flags.request,
         verifyCmd: flags.cmd,
         verifyArgs: multi.arg || [],
@@ -14810,6 +15255,16 @@ function runCli(argv) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
+function normalizeEntryPath(p) {
+  let resolved = resolve(p);
+  try { resolved = realpathSync(resolved); } catch {}
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isMainEntry(metaUrl) {
+  return Boolean(process.argv[1]) && normalizeEntryPath(process.argv[1]) === normalizeEntryPath(fileURLToPath(metaUrl));
+}
+
+if (isMainEntry(import.meta.url)) {
   runCli(process.argv.slice(2));
 }

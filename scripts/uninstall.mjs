@@ -2,7 +2,8 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync 
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  HOOK_KEY_NAME,
+  isCliArgError,
+  isMainEntry,
   MANAGED_HOOK_KEYS,
   parseCliArgs,
   resolveKitPaths,
@@ -138,18 +139,21 @@ export function runUninstall({ kitRoot = KIT_ROOT, targetHome, restoreBackup = f
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(THIS_FILE)) {
-  const { flags } = parseCliArgs(process.argv.slice(2));
+const UNINSTALL_ALLOWED_FLAGS = ['target-home', 'home', 'restore-backup', 'backup-dir'];
+
+if (isMainEntry(import.meta.url)) {
   try {
+    const { flags, targetHome } = parseCliArgs(process.argv.slice(2), UNINSTALL_ALLOWED_FLAGS);
     const res = runUninstall({
       kitRoot: KIT_ROOT,
-      targetHome: flags['target-home'],
+      targetHome: targetHome || flags['target-home'],
       restoreBackup: Boolean(flags['restore-backup']),
       backupDir: flags['backup-dir'],
     });
     console.log(JSON.stringify(res, null, 2));
   } catch (err) {
-    console.error(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }, null, 2));
-    process.exit(1);
+    const code = isCliArgError(err) ? err.code : undefined;
+    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    process.exit(isCliArgError(err) ? 2 : 1);
   }
 }

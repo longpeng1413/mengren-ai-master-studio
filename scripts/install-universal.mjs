@@ -16,6 +16,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isCliArgError, isMainEntry, parseCliArgs as parseSharedCliArgs, PLUGIN_DIR_NAME } from './lib/kit-utils.mjs';
 
 export const BLOCK_START = '<!-- MENGREN-MASTER-STUDIO:START -->';
 export const BLOCK_END = '<!-- MENGREN-MASTER-STUDIO:END -->';
@@ -35,7 +36,7 @@ export const SUPPORTED_TARGETS = [
 
 const THIS_DIR = dirname(fileURLToPath(new URL(import.meta.url)));
 export const KIT_ROOT = resolve(THIS_DIR, '..');
-export const BUNDLED_PLUGIN_SOURCE = join(KIT_ROOT, '01-核心毕业插件-c58860d78a25', 'mengren-master-studio');
+export const BUNDLED_PLUGIN_SOURCE = join(KIT_ROOT, PLUGIN_DIR_NAME, 'mengren-master-studio');
 export const BUNDLED_UNIVERSAL_GUARD = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-universal-guard.mjs');
 export const BUNDLED_DELIVERY_GATE = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs');
 
@@ -122,6 +123,14 @@ function linkOrCopyDir(srcDir, dstDir, mode = 'link') {
   }
   cpSync(srcDir, dstDir, { recursive: true });
   return 'copy';
+}
+
+function removeDirIfEmpty(dirPath) {
+  try {
+    if (existsSync(dirPath) && readdirSync(dirPath).length === 0) {
+      rmdirSync(dirPath);
+    }
+  } catch {}
 }
 
 function syncFile(srcFile, dstFile) {
@@ -241,6 +250,7 @@ function buildHostRulesContent(sourceRoot, hostName) {
     `> - ${hint}`,
     `> - 确定性治理引擎路径：\`${enginePath}\``,
     `> - 五岗角色定义目录：\`${agentsDir}\``,
+    `> - 六位一体实名播报与异常即红灯：总管统筹 + 架构/研发/洁癖/质检四岗实名派单回报 + 确定性引擎落盘；任何报错、强杀、超时或证据异常立即判定红灯，严禁瞒报或把未验证当通过。`,
     '',
     coreRules,
   ].join('\n');
@@ -321,7 +331,7 @@ function statusAntigravity({ sourceRoot, homeDir }) {
   };
 }
 
-function installClaude({ sourceRoot, homeDir, mode, guardScript, deliveryGateScript }) {
+function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript }) {
   const claudeDir = join(homeDir, '.claude');
   ensureDir(claudeDir);
   const mounted = mountSkills(sourceRoot, join(claudeDir, 'skills'), mode);
@@ -332,30 +342,33 @@ function installClaude({ sourceRoot, homeDir, mode, guardScript, deliveryGateScr
   const claudeMdPath = join(claudeDir, 'CLAUDE.md');
   upsertManagedMarkdownFile(claudeMdPath, buildHostRulesContent(sourceRoot, 'claude'));
 
+  const srcGateScript = deliveryGateScript || resolveDeliveryGateScript(homeDir);
+  const hostGateScript = join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs');
+  syncFile(srcGateScript, hostGateScript);
+
   const settingsPath = join(claudeDir, 'settings.json');
   const settings = readJsonOrEmpty(settingsPath);
   if (!settings.hooks || typeof settings.hooks !== 'object') settings.hooks = {};
-  const gateScript = deliveryGateScript || resolveDeliveryGateScript(homeDir);
   const existingPre = Array.isArray(settings.hooks.PreToolUse) ? settings.hooks.PreToolUse : [];
   const filteredPre = existingPre.filter((entry) => !isStudioHookEntry(entry));
   filteredPre.push({
-    matcher: 'Bash',
-    hooks: [{ type: 'command', command: `node "${gateScript}" --event pre-tool --host claude`, timeout: 8 }],
+    matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task',
+    hooks: [{ type: 'command', command: `node "${hostGateScript}" --event pre-tool --host claude`, timeout: 8 }],
   });
   settings.hooks.PreToolUse = filteredPre;
 
   const existingPost = Array.isArray(settings.hooks.PostToolUse) ? settings.hooks.PostToolUse : [];
   const filteredPost = existingPost.filter((entry) => !isStudioHookEntry(entry));
   filteredPost.push({
-    matcher: 'Bash|Edit|Write|MultiEdit',
-    hooks: [{ type: 'command', command: `node "${gateScript}" --event post-tool --host claude`, timeout: 8 }],
+    matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task',
+    hooks: [{ type: 'command', command: `node "${hostGateScript}" --event post-tool --host claude`, timeout: 8 }],
   });
   settings.hooks.PostToolUse = filteredPost;
 
   const existingStop = Array.isArray(settings.hooks.Stop) ? settings.hooks.Stop : [];
   const filteredStop = existingStop.filter((entry) => !isStudioHookEntry(entry));
   filteredStop.push({
-    hooks: [{ type: 'command', command: `node "${gateScript}" --event stop --host claude`, timeout: 10 }],
+    hooks: [{ type: 'command', command: `node "${hostGateScript}" --event stop --host claude`, timeout: 10 }],
   });
   settings.hooks.Stop = filteredStop;
 
@@ -371,6 +384,7 @@ function installClaude({ sourceRoot, homeDir, mode, guardScript, deliveryGateScr
     agentsCount: agents.length,
     rulesUpdated: claudeMdPath,
     hookConfigured: true,
+    hookScript: hostGateScript,
   };
 }
 
@@ -383,6 +397,8 @@ function uninstallClaude({ sourceRoot, homeDir }) {
     if (removeEntrySafely(join(claudeDir, 'agents', file))) removedAgents += 1;
   }
   const rulesCleaned = cleanManagedMarkdownFile(join(claudeDir, 'CLAUDE.md'));
+  const hostGateRemoved = removeEntrySafely(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs'));
+  removeDirIfEmpty(join(claudeDir, 'tools'));
   const settingsPath = join(claudeDir, 'settings.json');
   let hookCleaned = false;
   if (existsSync(settingsPath)) {
@@ -397,9 +413,23 @@ function uninstallClaude({ sourceRoot, homeDir }) {
         }
       }
     }
-    if (hookCleaned) writeJsonPretty(settingsPath, settings);
+    if (hookCleaned) {
+      if (settings.hooks && Object.keys(settings.hooks).length === 0) {
+        delete settings.hooks;
+      }
+      writeJsonPretty(settingsPath, settings);
+    }
   }
-  return { target: 'claude', ok: true, action: 'uninstalled', removedSkills, removedAgents, rulesCleaned, hookCleaned };
+  return {
+    target: 'claude',
+    ok: true,
+    action: 'uninstalled',
+    removedSkills,
+    removedAgents,
+    rulesCleaned,
+    hookCleaned,
+    hostGateRemoved,
+  };
 }
 
 function statusClaude({ sourceRoot, homeDir }) {
@@ -412,8 +442,11 @@ function statusClaude({ sourceRoot, homeDir }) {
   const rulesInjected = existsSync(claudeMdPath) && readFileSync(claudeMdPath, 'utf8').includes(BLOCK_START);
   const settingsPath = join(claudeDir, 'settings.json');
   const settings = existsSync(settingsPath) ? readJsonOrEmpty(settingsPath) : {};
-  const hookConfigured = Array.isArray(settings?.hooks?.PreToolUse)
-    && settings.hooks.PreToolUse.some((e) => isStudioHookEntry(e));
+  const hasPre = Array.isArray(settings?.hooks?.PreToolUse) && settings.hooks.PreToolUse.some((e) => isStudioHookEntry(e));
+  const hasPost = Array.isArray(settings?.hooks?.PostToolUse) && settings.hooks.PostToolUse.some((e) => isStudioHookEntry(e));
+  const hasStop = Array.isArray(settings?.hooks?.Stop) && settings.hooks.Stop.some((e) => isStudioHookEntry(e));
+  const hostGateExists = existsSync(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs'));
+  const hookConfigured = hasPre && hasPost && hasStop && hostGateExists;
   return {
     target: 'claude',
     detected: existsSync(claudeDir),
@@ -495,6 +528,10 @@ function installCursor({ sourceRoot, homeDir, projectDir, mode, guardScript }) {
   ensureDir(dirname(rulePath));
   writeFileSync(rulePath, buildCursorRuleMdc(sourceRoot), 'utf8');
 
+  const srcGuardScript = guardScript || resolveUniversalGuardScript(sourceRoot, homeDir);
+  const hostGuardScript = join(cursorDir, 'tools', 'studio-universal-guard.mjs');
+  syncFile(srcGuardScript, hostGuardScript);
+
   const hooksPath = join(cursorDir, 'hooks.json');
   const hooksDoc = readJsonOrEmpty(hooksPath);
   if (typeof hooksDoc.version !== 'number') hooksDoc.version = 1;
@@ -503,7 +540,7 @@ function installCursor({ sourceRoot, homeDir, projectDir, mode, guardScript }) {
     ? hooksDoc.hooks.beforeShellExecution
     : [];
   const nextShell = existingShell.filter((entry) => !isStudioHookEntry(entry));
-  nextShell.push({ command: buildGuardCommand(guardScript, 'cursor') });
+  nextShell.push({ command: buildGuardCommand(hostGuardScript, 'cursor') });
   hooksDoc.hooks.beforeShellExecution = nextShell;
   writeJsonPretty(hooksPath, hooksDoc);
 
@@ -518,6 +555,7 @@ function installCursor({ sourceRoot, homeDir, projectDir, mode, guardScript }) {
     agentsCount: agents.length,
     rulesUpdated: rulePath,
     hookConfigured: true,
+    hookScript: hostGuardScript,
   };
 }
 
@@ -532,6 +570,8 @@ function uninstallCursor({ sourceRoot, homeDir, projectDir }) {
     if (removeEntrySafely(join(cursorDir, 'agents', file))) removedAgents += 1;
   }
   const rulesCleaned = removeEntrySafely(join(cursorDir, 'rules', 'mengren-master-studio.mdc'));
+  const hostGuardRemoved = removeEntrySafely(join(cursorDir, 'tools', 'studio-universal-guard.mjs'));
+  removeDirIfEmpty(join(cursorDir, 'tools'));
   const hooksPath = join(cursorDir, 'hooks.json');
   let hookCleaned = false;
   if (existsSync(hooksPath)) {
@@ -555,6 +595,7 @@ function uninstallCursor({ sourceRoot, homeDir, projectDir }) {
     removedAgents,
     rulesCleaned,
     hookCleaned,
+    hostGuardRemoved,
   };
 }
 
@@ -567,8 +608,10 @@ function statusCursor({ sourceRoot, homeDir, projectDir }) {
   const rulesInjected = existsSync(join(cursorDir, 'rules', 'mengren-master-studio.mdc'));
   const hooksPath = join(cursorDir, 'hooks.json');
   const hooksDoc = existsSync(hooksPath) ? readJsonOrEmpty(hooksPath) : {};
-  const hookConfigured = Array.isArray(hooksDoc?.hooks?.beforeShellExecution)
+  const hasBeforeShell = Array.isArray(hooksDoc?.hooks?.beforeShellExecution)
     && hooksDoc.hooks.beforeShellExecution.some((e) => isStudioHookEntry(e));
+  const hostGuardExists = existsSync(join(cursorDir, 'tools', 'studio-universal-guard.mjs'));
+  const hookConfigured = hasBeforeShell && hostGuardExists;
   return {
     target: 'cursor',
     scope: projectDir ? 'project' : 'global',
@@ -922,6 +965,11 @@ function buildWebPromptMarkdown({ coreRules, agents, skillSections, title, intro
     '',
     '---',
     '',
+    '## 六位一体实名播报与异常即红灯铁律',
+    '',
+    '- 每次跨岗执行须实名标注「总管统筹 / 架构·研发·洁癖·质检专家回报 / 确定性引擎落盘」。',
+    '- 任何报错、强杀、超时、探针失败或校验缺失立即判定红灯，严禁瞒报或把未验证当通过。',
+    '',
     '## 五岗专家视角（按需在单会话中切换扮演）',
     '',
     ...agents.flatMap((section) => [section, '']),
@@ -1118,48 +1166,71 @@ export function runUniversalInstaller({
   return payload;
 }
 
+const UNIVERSAL_ALLOWED_FLAGS = [
+  'action',
+  'target',
+  'mode',
+  'source',
+  'home',
+  'target-home',
+  'project',
+  'out',
+  'out-dir',
+  'help',
+  '-h',
+];
+const UNIVERSAL_VALUE_FLAGS = [
+  'action',
+  'target',
+  'mode',
+  'source',
+  'home',
+  'target-home',
+  'project',
+  'out',
+  'out-dir',
+];
+
 function parseCliArgs(argv) {
-  const opts = {
-    action: 'install',
-    target: 'auto',
-    mode: 'link',
-    sourceRoot: '',
-    homeDir: homedir(),
-    projectDir: '',
-    outPath: '',
-    outDir: '',
+  const { flags, targetHome } = parseSharedCliArgs(argv, {
+    allowedFlags: UNIVERSAL_ALLOWED_FLAGS,
+    valueFlags: UNIVERSAL_VALUE_FLAGS,
+  });
+  return {
+    action: flags.action || 'install',
+    target: flags.target || 'auto',
+    mode: flags.mode || 'link',
+    sourceRoot: flags.source || '',
+    homeDir: targetHome || flags['target-home'] || homedir(),
+    projectDir: flags.project || '',
+    outPath: flags.out || '',
+    outDir: flags['out-dir'] || '',
+    help: Boolean(flags.help || flags['-h']),
   };
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    const next = argv[i + 1];
-    if (arg === '--action' && next) { opts.action = next; i += 1; }
-    else if (arg === '--target' && next) { opts.target = next; i += 1; }
-    else if (arg === '--mode' && next) { opts.mode = next; i += 1; }
-    else if (arg === '--source' && next) { opts.sourceRoot = next; i += 1; }
-    else if ((arg === '--home' || arg === '--target-home') && next) { opts.homeDir = next; i += 1; }
-    else if (arg === '--project' && next) { opts.projectDir = next; i += 1; }
-    else if (arg === '--out' && next) { opts.outPath = next; i += 1; }
-    else if (arg === '--out-dir' && next) { opts.outDir = next; i += 1; }
-    else if (arg === '--help' || arg === '-h') { opts.help = true; }
-  }
-  return opts;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
-  const opts = parseCliArgs(process.argv.slice(2));
-  if (opts.help) {
-    console.log([
-      '猛人大师研发工坊 · 全平台多软件一键安装器 (v1.3.0)',
-      '用法: node scripts/install-universal.mjs [选项]',
-      '  --action  install | status | uninstall | export-web (默认: install)',
-      `  --target  auto | all | ${SUPPORTED_TARGETS.join(',')} (默认: auto 自动识别本机已装软件)`,
-      '  --mode    link | copy (默认: link，Windows 下使用 Directory Junction 共享唯一源码)',
-      '  --project <项目路径>  为指定项目同步 .cursor / .trae / .agents / .github 规则及技能',
-      '  --out-dir <导出目录>  export-web 模式下输出通用/DeepSeek/Kimi 专属提示词目录',
-    ].join('\n'));
-    process.exit(0);
+if (isMainEntry(import.meta.url)) {
+  try {
+    const opts = parseCliArgs(process.argv.slice(2));
+    if (opts.help) {
+      console.log([
+        '猛人大师研发工坊 · 全平台多软件一键安装器 (v1.4.0)',
+        '用法: node scripts/install-universal.mjs [选项]',
+        '  --action  install | status | uninstall | export-web (默认: install)',
+        `  --target  auto | all | ${SUPPORTED_TARGETS.join(',')} (默认: auto 自动识别本机已装软件)`,
+        '  --mode    link | copy (默认: link，Windows 下使用 Directory Junction 共享唯一源码)',
+        '  --home <用户主目录>   指定隔离主目录（与 --target-home 等价）',
+        '  --project <项目路径>  为指定项目同步 .cursor / .trae / .agents / .github 规则及技能',
+        '  --out-dir <导出目录>  export-web 模式下输出通用/DeepSeek/Kimi 专属提示词目录',
+      ].join('\n'));
+      process.exit(0);
+    }
+    const output = runUniversalInstaller(opts);
+    console.log(JSON.stringify(output, null, 2));
+    if (!output.ok) process.exit(1);
+  } catch (err) {
+    const code = isCliArgError(err) ? err.code : undefined;
+    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    process.exit(isCliArgError(err) ? 2 : 1);
   }
-  const output = runUniversalInstaller(opts);
-  console.log(JSON.stringify(output, null, 2));
-  if (!output.ok) process.exit(1);
 }

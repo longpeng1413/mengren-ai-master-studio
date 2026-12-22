@@ -27,13 +27,13 @@
    > 是否一并安装「推荐中文体验规则」（模型难度建议 / 斜杠指令中文翻译 / 成品定位，绝不覆盖已有 GEMINI.md）？[Y/n]
    - 希望拥有全中文大白话播报、难度选模型建议与斜杠指令翻译：直接按 **回车**（或输入 `Y` 回车）。
    - 如果对方已有自己的全局交流习惯，只想装核心研发体系：输入 `N` 回车。
-3. 等待约 2～3 分钟（脚本会完整跑完 33 项官方防作弊与多语言安全回归测试，黑框中会实时显示进度），安装器会自动完成全部 6 件事：
-   1. **验源码指纹**：逐字节核对 `01-核心毕业插件-c58860d78a25` 全部 28 个文件与整树哈希 `c58860d78a25...`，防传输损坏；
+3. 等待约 2～3 分钟（脚本会完整跑完 36 项官方防作弊与多语言安全回归测试，黑框中会实时显示进度），安装器会自动完成全部 6 件事：
+   1. **验源码指纹**：逐字节核对 `01-核心毕业插件-69e4118b84d0` 全部 28 个文件与整树哈希 `69e4118b84d0...`，防传输损坏；
    2. **自动备份旧环境**：把目标电脑原有的同名插件、`hooks.json`、同名规则完整备份到 `~/.gemini/antigravity/backups/studio-portable-pre-install-<时间戳>/`；
    3. **安装并自动适配本机用户路径**：把核心插件装入 `~/.gemini/config/plugins/mengren-master-studio/`。若当前电脑路径与原始冻结路径不同（例如换了 Windows 用户名或 macOS/Linux），安装器会自动把目标副本里 `hooks/hooks.json` 的安全护栏路径适配到当前电脑的真实位置，而核心引擎 `studio-engine.mjs` 等 26 个核心文件保持与复审冻结版逐字节一致；
-   4. **部署全局自动化配套层**：写入 `tools/studio-project-bootstrap.mjs`、`tools/studio-session-start-hook.mjs`、`rules/studio-lifecycle-and-bootstrap.md`，并以**安全合并**方式把 `mengren-studio-session-context` 写入 `~/.gemini/config/hooks.json`（保留用户原本的其他 hooks）；
+   4. **部署全局自动化配套层**：写入 `tools/studio-project-bootstrap.mjs`、`tools/studio-session-start-hook.mjs`、`tools/studio-delivery-gate-hook.mjs`、`tools/studio-universal-guard.mjs`、`rules/studio-lifecycle-and-bootstrap.md`，并以**安全合并**方式把 `mengren-studio-session-context` 与 `mengren-studio-delivery-gate` 写入 `~/.gemini/config/hooks.json`（保留用户原本的其他 hooks）；
    5. **按需写入推荐规则**：若选择了 `Y`，安装 3 条体验规则；仅当目标电脑原本**没有** `~/.gemini/config/GEMINI.md` 时才写入推荐模板，**已有 `GEMINI.md` 绝不覆盖**；
-   6. **运行安装后全量自检**：校验核心引擎指纹 `1f56877764e8...`、实测 `PreToolUse` 护栏（拦截 `git push --force` / 放行 `git status`）、实测 `SessionStart` 钩子与断点状态（未初始化 → 初始化 → 已加载 → 未完结断点脱敏识别 → 已完结不误续 → 损坏告警）、以及实跑 **33/33 官方全量回归测试**！任何一步不通过会自动回滚。
+   6. **运行安装后全量自检**：校验核心引擎指纹 `784979c8e625...`、实测 `PreToolUse` 护栏、实测 `GateStateV3` 五岗物理分权与 10 项防绕过攻防自检、实测 `SessionStart` 钩子与断点状态、以及实跑 **36/36 官方全量回归测试**！任何一步不通过会自动回滚。
 4. 看到 `[成功] 安装并全部自检通过！` 后，**完全关闭并重新打开 Antigravity** 即可生效。
 
 ### 方式 B：命令行 / macOS / Linux 安装
@@ -91,7 +91,7 @@ node scripts/bootstrap-batch.mjs "D:\Projects"
 | 工具 | 接入方式 | 实际共享的能力 | 安全保障 |
 | :--- | :--- | :--- | :--- |
 | **Antigravity（全部模型）** | 原生全自动插件 + `SessionStart` 钩子 + 全局规则 | 五岗大师、12 技能、确定性引擎、`PreToolUse` 安全护栏、开窗自动注入上下文与断点 | 装前自动备份，异常自动回滚 |
-| **Claude Code** | `~/.claude/skills` 目录联接 + `agents/` + `CLAUDE.md` 标记块 + `settings.json` `PreToolUse` Bash 护栏 | 共享唯一源码 12 技能、4 子智能体、总章程与原生 `permissionDecision` 拦截 | 完整保留原有中文规矩、代理与其他 Hooks |
+| **Claude Code** | `~/.claude/skills` 目录联接 + `agents/` + `CLAUDE.md` 标记块 + `settings.json` `PreToolUse`/`PostToolUse`/`Stop` 三联门禁 | 共享唯一源码 12 技能、4 子智能体、总章程与五岗物理分权硬锁 | 完整保留原有中文规矩、代理与其他 Hooks |
 | **Codex** | `~/.codex/skills` 目录联接 + `AGENTS.md` 标记块 | 共享 12 技能、总章程与确定性引擎路径 | 不动 `.system` 与原有配置 |
 | **Cursor** | 全局 `~/.cursor` 或项目 `.cursor/`（`.mdc` 常驻规则 + 12 技能 + 4 子智能体 + `beforeShellExecution` 护栏） | 原生 `alwaysApply: true` 规则与官方 Shell 护栏 | 幂等合并用户原有 `hooks.json` |
 | **DeepSeek Harness / 网页版** | `~/.dsh/skills` + `AGENTS.md` + 专属导出 `exports/deepseek-master-studio.md` | 本地工作区技能共享 + 对话预设即贴即用 | 保留原有配置与工作区 |
@@ -138,4 +138,4 @@ node scripts/install-universal.mjs --action uninstall --target claude,codex
    - Antigravity 的 `SessionStart` 钩子只有在会话绑定了真实项目工作区目录时，启动瞬间才知道你打开了哪个项目；未绑定工作区时，由全局规则 `studio-lifecycle-and-bootstrap.md` 兜底，你在对话里说出项目位置后 AI 一样会自动读取并接入。
 5. **怎样验证两台电脑装的核心引擎完全一致？**
    - 分别运行 **`一键检查环境.bat`**（或 `node scripts/verify-install.mjs`），核对输出的 `engineSha256` 均为：
-     `1f56877764e8952eb4e12363bf07802357456d9d44d27582829ea4bfba92fa4c`，且 `officialRegressionTests.pass >= 33`、`fail: 0`。
+     `784979c8e62573dbe64f66c0edcb4e09912b76a8f223d23e8cd9bbea6ad89d7f`，且 `officialRegressionTests.pass >= 36`、`fail: 0`。

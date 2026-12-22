@@ -1,7 +1,7 @@
 import { dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseCliArgs } from './lib/kit-utils.mjs';
+import { isCliArgError, isMainEntry, parseCliArgs } from './lib/kit-utils.mjs';
 import { runInstall } from './install.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -14,8 +14,20 @@ function runGit(args) {
   });
 }
 
+const UPDATE_ALLOWED_FLAGS = [
+  'target-home',
+  'home',
+  'skip-pull',
+  'with-recommended-rules',
+  'core-only',
+  'yes',
+  'sync-multi-ai',
+  'dry-run',
+  'skip-tests',
+];
+
 async function main() {
-  const { flags } = parseCliArgs(process.argv.slice(2));
+  const { flags, targetHome } = parseCliArgs(process.argv.slice(2), UPDATE_ALLOWED_FLAGS);
   const skipPull = Boolean(flags['skip-pull']);
 
   if (!skipPull) {
@@ -40,17 +52,19 @@ async function main() {
   const withRecommendedRules = !flags['core-only'];
   const installRes = await runInstall({
     kitRoot: KIT_ROOT,
-    targetHome: flags['target-home'],
+    targetHome: targetHome || flags['target-home'],
     withRecommendedRules,
+    syncMultiAi: Boolean(flags['sync-multi-ai']),
     dryRun: Boolean(flags['dry-run']),
     skipTests: Boolean(flags['skip-tests']),
   });
   console.log(JSON.stringify({ updatedFromGit: !skipPull, ...installRes }, null, 2));
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(THIS_FILE)) {
+if (isMainEntry(import.meta.url)) {
   main().catch((err) => {
-    console.error(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }, null, 2));
-    process.exit(1);
+    const code = isCliArgError(err) ? err.code : undefined;
+    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    process.exit(isCliArgError(err) ? 2 : 1);
   });
 }

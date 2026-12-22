@@ -1,13 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   EXPECTED_ENGINE_SHA,
+  EXPECTED_OFFICIAL_TEST_COUNT,
   EXPECTED_TREE_SHA,
+  parseCliArgs,
+  PLUGIN_DIR_NAME,
+  PLUGIN_SHORT_ID,
+  PLUGIN_VERSION,
   resolveKitPaths,
   verifySourcePlugin,
 } from '../scripts/lib/kit-utils.mjs';
@@ -17,6 +22,7 @@ const KIT_ROOT = resolve(THIS_DIR, '..');
 const INSTALL_SCRIPT = join(KIT_ROOT, 'scripts', 'install.mjs');
 const VERIFY_SCRIPT = join(KIT_ROOT, 'scripts', 'verify-install.mjs');
 const UNINSTALL_SCRIPT = join(KIT_ROOT, 'scripts', 'uninstall.mjs');
+const UPDATE_SCRIPT = join(KIT_ROOT, 'scripts', 'update.mjs');
 const BATCH_SCRIPT = join(KIT_ROOT, 'scripts', 'bootstrap-batch.mjs');
 
 function walkAllFiles(dir, base = dir, out = []) {
@@ -40,7 +46,7 @@ function runNode(scriptPath, args = []) {
   });
 }
 
-test('1. 核心插件源件 28 文件纯 LF 与整树指纹 c58860d78a25 逐字节一致', () => {
+test(`1. 核心插件源件 28 文件纯 LF 与整树指纹 ${PLUGIN_SHORT_ID} 逐字节一致`, () => {
   const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
   const res = verifySourcePlugin(paths);
   assert.equal(res.ok, true);
@@ -62,7 +68,7 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
 
   const violations = [];
   for (const rel of files) {
-    if (rel.startsWith('01-核心毕业插件-c58860d78a25/')) continue;
+    if (rel.startsWith(`${PLUGIN_DIR_NAME}/`)) continue;
     if (rel === 'scripts/lib/kit-utils.mjs' || rel === 'tests/portable-kit.test.mjs') continue;
     const text = readFileSync(join(KIT_ROOT, rel), 'utf8');
     for (const pat of sensitivePatterns) {
@@ -72,12 +78,27 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
   assert.deepEqual(violations, [], `发现未脱敏或隐私泄露: ${violations.join(', ')}`);
 
   const gitattrs = readFileSync(join(KIT_ROOT, '.gitattributes'), 'utf8');
-  assert.ok(gitattrs.includes('01-核心毕业插件-c58860d78a25/** text eol=lf'));
+  assert.ok(gitattrs.includes(`${PLUGIN_DIR_NAME}/** text eol=lf`));
 
-  for (const bat of ['一键安装.bat', '一键同步全部AI软件.bat', '一键更新并重装.bat', '一键检查环境.bat', '一键卸载与回滚.bat']) {
+  const requiredBats = ['一键安装.bat', '一键同步全部AI软件.bat', '一键更新并重装.bat', '一键检查环境.bat', '一键卸载与回滚.bat'];
+  const rootBats = readdirSync(KIT_ROOT).filter((name) => /\.bat$/i.test(name)).sort();
+  for (const bat of requiredBats) {
+    assert.ok(rootBats.includes(bat), `缺少必需批处理入口: ${bat}`);
+  }
+  for (const bat of rootBats) {
     const buf = readFileSync(join(KIT_ROOT, bat));
     assert.ok(buf.length > 100, `${bat} 不应为空`);
     assert.ok(!(buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf), `${bat} 不应含 UTF-8 BOM`);
+    let crlfCount = 0;
+    let bareLfCount = 0;
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] === 0x0a) {
+        if (i > 0 && buf[i - 1] === 0x0d) crlfCount++;
+        else bareLfCount++;
+      }
+    }
+    assert.equal(bareLfCount, 0, `${bat} 不得含裸 LF（实际 ${bareLfCount} 处）`);
+    assert.ok(crlfCount > 0, `${bat} 必须为纯 CRLF（至少 1 处 CRLF）`);
     assert.ok(buf.toString('utf8').includes('chcp 65001'), `${bat} 必须设置 UTF-8 代码页`);
   }
 
@@ -89,7 +110,7 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
   assert.ok(!/<(?:script|link)[^>]*(?:src|href)=["']https?:\/\//i.test(html));
 });
 
-test('3. 模拟全新跨用户名电脑完整安装、路径适配、33项回归口径、断点钩子与干净卸载', () => {
+test(`3. 模拟全新跨用户名电脑完整安装、路径适配、${EXPECTED_OFFICIAL_TEST_COUNT}项回归口径、断点钩子与干净卸载`, () => {
   const sandbox = mkdtempSync(join(tmpdir(), 'studio-repo-alice-'));
   const aliceHome = join(sandbox, 'UserAlice');
   mkdirSync(aliceHome, { recursive: true });
@@ -187,11 +208,16 @@ test('6. bootstrap-batch.mjs 跨技术栈批量初始化且严格跳过敏感子
   }
 });
 
-test('7. v1.2.0 五大吸收升级条款与 HTML 手册步骤打勾清单准确描述回归检查', () => {
+test('7. v1.4.0 物理分权/六位一体播报/引擎CLI 与 HTML 手册完整保真回归检查', () => {
   const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
   const readPlugin = (rel) => readFileSync(join(paths.srcPluginDir, rel), 'utf8');
 
-  assert.equal(JSON.parse(readPlugin('plugin.json')).version, '1.3.0');
+  assert.equal(JSON.parse(readPlugin('plugin.json')).version, PLUGIN_VERSION);
+  assert.match(readPlugin('rules/AGENTS.md'), /六位一体实名播报/);
+  assert.match(readPlugin('rules/AGENTS.md'), /五岗物理分权/);
+  assert.match(readPlugin('skills/pstack-mode/SKILL.md'), /6 条最常用一行命令速查/);
+  assert.match(readPlugin('skills/pstack-boss-brief/SKILL.md'), /六岗出场实名明细/);
+  assert.match(readPlugin('agents/pstack-qa-monkey.md'), /probe-\*\.mjs/);
   assert.match(readPlugin('skills/pstack-clarify/SKILL.md'), /反拍马屁与先挑刺压力测试/);
   assert.match(readPlugin('skills/pstack-architect/SKILL.md'), /破局催化与落地就绪双审/);
   assert.match(readPlugin('skills/pstack-architect/SKILL.md'), /失忆金鱼盲审/);
@@ -207,8 +233,11 @@ test('7. v1.2.0 五大吸收升级条款与 HTML 手册步骤打勾清单准确�
     'utf8',
   );
   assert.match(html, /派 3 步以上正式干活任务时/);
-  assert.match(html, /v1\.3\.0/);
-  assert.match(html, /c58860d78a25/);
+  assert.match(html, /v1\.4\.0/);
+  assert.ok(html.includes(PLUGIN_SHORT_ID));
+  assert.match(html, /确定性治理引擎（studio-engine\.mjs）/);
+  assert.match(html, /五岗物理分权/);
+  assert.match(html, /六位一体实名播报/);
   assert.match(html, /<link rel="icon" type="image\/png" href="data:image\/png;base64,/);
   assert.match(html, /<img class="brand-logo" src="data:image\/png;base64,/);
   assert.ok(!html.includes('👑 AI 大师一站式手册'));
@@ -223,5 +252,113 @@ test('7. v1.2.0 五大吸收升级条款与 HTML 手册步骤打勾清单准确�
   assert.match(html, /id="p15"/);
   assert.match(html, /一键同步全部AI软件\.bat/);
   const readme = readFileSync(join(KIT_ROOT, 'README.md'), 'utf8');
-  assert.match(readme, /v1\.3\.0 新增 5 大能力后，使用方式有变化吗/);
+  assert.match(readme, /v1\.4\.0/);
+  assert.ok(readme.includes(PLUGIN_SHORT_ID));
+  assert.match(readme, /六位一体实名播报/);
+});
+
+test('8. CLI --home 等价别名、未知参数/缺值强报错 exit 2 与 Junction 入口独立执行', () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'studio-cli-hardening-'));
+  const fakeHome = join(sandbox, 'FakeHome');
+  const fakeWs = join(sandbox, 'ws');
+  const scriptsJunction = join(sandbox, 'scripts-junction');
+  mkdirSync(join(fakeHome, '.gemini', 'config', 'plugins', 'mengren-master-studio'), { recursive: true });
+  mkdirSync(join(fakeWs, 'demo-node'), { recursive: true });
+  try {
+    assert.equal(parseCliArgs(['--home', fakeHome]).targetHome, fakeHome);
+    assert.equal(parseCliArgs([`--home=${fakeHome}`]).targetHome, fakeHome);
+    assert.equal(parseCliArgs([`--target-home=${fakeHome}`]).targetHome, fakeHome);
+    assert.throws(() => parseCliArgs(['--bogus-flag']), (e) => e.code === 'UNKNOWN_CLI_FLAG');
+    assert.throws(() => parseCliArgs(['--home']), (e) => e.code === 'MISSING_CLI_FLAG_VALUE');
+    assert.throws(() => parseCliArgs(['--home', '--dry-run']), (e) => e.code === 'MISSING_CLI_FLAG_VALUE');
+
+    writeFileSync(join(fakeHome, '.gemini', 'config', 'plugins', 'mengren-master-studio', 'dummy.txt'), 'x\n', 'utf8');
+    writeFileSync(
+      join(fakeHome, '.gemini', 'config', 'hooks.json'),
+      JSON.stringify({ 'keep-user': { SessionStart: [] }, 'mengren-studio-session-context': { SessionStart: [] } }, null, 2),
+      'utf8',
+    );
+    writeFileSync(join(fakeWs, 'demo-node', 'package.json'), '{"name":"demo-node"}\n', 'utf8');
+
+    symlinkSync(join(KIT_ROOT, 'scripts'), scriptsJunction, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const batchViaJunction = runNode(join(scriptsJunction, 'bootstrap-batch.mjs'), ['--home', fakeHome, '--dry-run', fakeWs]);
+    assert.equal(batchViaJunction.status, 0, batchViaJunction.stderr);
+    assert.equal(JSON.parse(batchViaJunction.stdout).discoveredCount, 1);
+
+    const uninstByHome = runNode(join(scriptsJunction, 'uninstall.mjs'), ['--home', fakeHome]);
+    assert.equal(uninstByHome.status, 0, uninstByHome.stderr);
+    const uninstJson = JSON.parse(uninstByHome.stdout);
+    assert.equal(uninstJson.ok, true);
+    assert.equal(uninstJson.homeDir, resolve(fakeHome));
+    assert.equal(existsSync(join(fakeHome, '.gemini', 'config', 'plugins', 'mengren-master-studio')), false);
+    const leftHooks = JSON.parse(readFileSync(join(fakeHome, '.gemini', 'config', 'hooks.json'), 'utf8'));
+    assert.ok('keep-user' in leftHooks && !('mengren-studio-session-context' in leftHooks));
+
+    const verifyMissingViaJunction = runNode(join(scriptsJunction, 'verify-install.mjs'), [`--home=${fakeHome}`, '--skip-tests']);
+    assert.equal(verifyMissingViaJunction.status, 1);
+    const verifyMissingJson = JSON.parse(verifyMissingViaJunction.stdout);
+    assert.equal(verifyMissingJson.ok, false);
+    assert.equal(verifyMissingJson.homeDir, resolve(fakeHome));
+
+    for (const scriptPath of [INSTALL_SCRIPT, UNINSTALL_SCRIPT, VERIFY_SCRIPT, UPDATE_SCRIPT, BATCH_SCRIPT]) {
+      const bogus = runNode(scriptPath, ['--home', fakeHome, '--bogus-flag']);
+      assert.equal(bogus.status, 2, `${scriptPath} must exit 2 on unknown flag`);
+      assert.ok(bogus.stderr.includes('UNKNOWN_CLI_FLAG'), `${scriptPath} stderr should mention UNKNOWN_CLI_FLAG`);
+
+      const missingVal = runNode(scriptPath, ['--home']);
+      assert.equal(missingVal.status, 2, `${scriptPath} must exit 2 when --home value missing`);
+      assert.ok(missingVal.stderr.includes('MISSING_CLI_FLAG_VALUE'), `${scriptPath} stderr should mention MISSING_CLI_FLAG_VALUE`);
+    }
+    const updateDryRun = runNode(UPDATE_SCRIPT, ['--with-recommended-rules', '--yes', '--skip-pull', '--dry-run', '--home', fakeHome]);
+    assert.equal(updateDryRun.status, 0, `${updateDryRun.stdout}\n${updateDryRun.stderr}`);
+    const updateDryJson = JSON.parse(updateDryRun.stdout);
+    assert.equal(updateDryJson.ok, true);
+    assert.equal(updateDryJson.dryRun, true);
+    assert.equal(updateDryJson.withRecommendedRules, true);
+    assert.equal(updateDryJson.homeDir, resolve(fakeHome));
+
+    const updateDryMulti = runNode(UPDATE_SCRIPT, ['--with-recommended-rules', '--yes', '--sync-multi-ai', '--skip-pull', '--dry-run', '--home', fakeHome]);
+    assert.equal(updateDryMulti.status, 0, `${updateDryMulti.stdout}\n${updateDryMulti.stderr}`);
+    assert.equal(JSON.parse(updateDryMulti.stdout).ok, true);
+
+    assert.equal(existsSync(join(fakeHome, '.gemini', 'config', 'plugins', 'mengren-master-studio')), false);
+  } finally {
+    if (existsSync(scriptsJunction)) {
+      try { unlinkSync(scriptsJunction); } catch { rmdirSync(scriptsJunction); }
+    }
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('9. CLI --home 完整安装、Junction 验证与卸载闭环', () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'studio-cli-home-e2e-'));
+  const fakeHome = join(sandbox, 'FakeHomeE2E');
+  const scriptsJunction = join(sandbox, 'scripts-junction-e2e');
+  mkdirSync(fakeHome, { recursive: true });
+  try {
+    const dryByHome = runNode(INSTALL_SCRIPT, ['--home', fakeHome, '--dry-run', '--yes']);
+    assert.equal(dryByHome.status, 0, dryByHome.stderr);
+    assert.equal(JSON.parse(dryByHome.stdout).homeDir, resolve(fakeHome));
+    assert.equal(existsSync(join(fakeHome, '.gemini')), false);
+
+    const instByHome = runNode(INSTALL_SCRIPT, [`--home=${fakeHome}`, '--skip-tests', '--yes']);
+    assert.equal(instByHome.status, 0, `${instByHome.stdout}\n${instByHome.stderr}`);
+    assert.equal(JSON.parse(instByHome.stdout).homeDir, resolve(fakeHome));
+    assert.equal(existsSync(join(fakeHome, '.gemini', 'config', 'plugins', 'mengren-master-studio')), true);
+
+    symlinkSync(join(KIT_ROOT, 'scripts'), scriptsJunction, process.platform === 'win32' ? 'junction' : 'dir');
+    const verifyViaJunction = runNode(join(scriptsJunction, 'verify-install.mjs'), ['--home', fakeHome, '--skip-tests']);
+    assert.equal(verifyViaJunction.status, 0, verifyViaJunction.stderr);
+    assert.equal(JSON.parse(verifyViaJunction.stdout).ok, true);
+
+    const uninstByHome = runNode(UNINSTALL_SCRIPT, ['--home', fakeHome]);
+    assert.equal(uninstByHome.status, 0, uninstByHome.stderr);
+    assert.equal(existsSync(join(fakeHome, '.gemini', 'config', 'plugins', 'mengren-master-studio')), false);
+  } finally {
+    if (existsSync(scriptsJunction)) {
+      try { unlinkSync(scriptsJunction); } catch { rmdirSync(scriptsJunction); }
+    }
+    rmSync(sandbox, { recursive: true, force: true });
+  }
 });

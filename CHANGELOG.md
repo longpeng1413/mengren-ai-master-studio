@@ -2,6 +2,33 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v1.4.0] - 2026-12-22（五岗物理分权硬锁 + 六位一体实名播报 + GateStateV3 红队全量加固 + 引擎 CLI 与联接守卫升级，核心基线 `69e4118b84d0`）
+
+### 核心升级（核心插件 28 文件纯 LF 冻结重签 · 官方回归 36/36 全绿 + 仓库测试 30/30 全绿）
+- **核心插件升级（28 文件，纯 LF）**：
+  - 整树 SHA-256：`69e4118b84d06d8e5b8d240c77c96814916039700ca0cc809a7f191c996b36c9`
+  - 核心引擎 `studio-engine.mjs` SHA-256：`784979c8e62573dbe64f66c0edcb4e09912b76a8f223d23e8cd9bbea6ad89d7f`
+  - 官方核心回归测试由 33 项升级至 **36 项**（新增 `Fix 6` / `Fix 6b` / `Fix 6c` 引擎 CLI 透传防跳验与 Windows Junction / POSIX Symlink 入口防空跑回归，0 fail / 0 skipped / 0 todo），全面移除 `import.meta.filename` 严格兼容 Node `>=20.0.0`。
+- **1. 五岗物理分权硬锁 + 六位一体实名播报（彻底杜绝“总管一人包办自批”）**：
+  - `hooks.fragment.json`（Antigravity）与 `install-universal.mjs`（Claude Code）的 `PreToolUse` + `PostToolUse` 钩子同步监听 `invoke_subagent|manage_task|Agent|Task`，结合只读系统日志 `transcriptPath` 双源校准真实派单与子智能体完工回信时间戳（且兼容 Claude Code `session_id`/`tool_response`/`last_assistant_message` 蛇形字段）；
+  - `studio-delivery-gate-hook.mjs` 按变更等级 `L0`～`L4` 物理裁决：`L0`（纯文档/只读）与 `L1`（单文件 `<=15` 行非核心治理）自动豁免；`L2`（实质单文件或有构建/交付）强制实名派单 `pstack-qa-monkey`；`L3`（`>=2` 实质文件）强制派单 `pstack-comment-sicko`（按审时快照防审后删注释死锁）+ `pstack-qa-monkey`；`L4`（跨模块/跨平台/`>=5` 文件/触及 hooks·schema·studio-engine）强制派单 `pstack-architect` + `pstack-comment-sicko` + `pstack-qa-monkey`；仅在支持子智能体的宿主（Antigravity / Claude Code）物理硬拦，Cursor 等其余宿主记诊断日志防死锁；
+  - 核心 `AGENTS.md`、`pstack-mode`、`pstack-boss-brief`、`studio-lifecycle-and-bootstrap.md` 与推荐模板全面落盘 **六位一体实名播报**（1. 研发总管 / 2. 首席架构师 / 3. 主力研发大师 / 4. 真机混乱猴子 / 5. 代码除草园丁 / 6. 确定性治理引擎 `studio-engine.mjs`）与 **异常即红灯** 铁律。
+- **2. `studio-delivery-gate-hook.mjs` 升级至 `GateStateV3`（根治真实演练与失忆金鱼盲审检出的全部高危漏洞）**：
+  - **子智能体 Stop 四重精准豁免**：整合宿主字段、`knownSubagentConversationIds`、`pendingSubagentCalls` 同步写码保护、`transcriptPath` 系统首行身份判定与非写码会话兜底，子智能体收尾回传绝不死锁或误打爆熔断器，同时父总管照常受全套物理铁门约束；
+  - **构建两阶段状态机不死锁 & 分端机器人防跨端伪签**：明确拆分候选构建 `candidate_build` 与硬正式发版 `formal_release`，硬正式发版永久禁止 `STUDIO_TEST_BUILD=1` 绕过；仅分端机器人项目与无机器人项目正式发版均精准衔接不死锁、不二次作废同源绿灯；`--run-verified` 跨端顶替签发直接拒签 `PLATFORM_SUITE_MISMATCH`；
+  - **后台挂起双态（`BgSuspendTracker`）与统一熔断出口**：合法等待后台任务前 3 次放行并保留全部脏态；超时基准锚定首次挂起 `firstAt` 防误杀新任务，抢跑宣称交货、未验桌面交付、连续挂起 `>=3` 次或超 15 分钟僵尸后台立即硬拦并统一接入 3 次熔断出口；
+  - **`kill` / 超时单调水印失效与通道 2 防空壳**：监听 `manage_task(kill)`、测试强杀命令与 `--run-verified` 超时/中断，写入单调 `invalidatedAt` 物理作废磁盘旧绿灯（并消除同毫秒时钟竞态）；通道 2 拒收 `probe-*.mjs`、`adHoc/partial` 与空壳 `{"ok":true}`；
+  - **子壳递归解包、管道切分、引号剥离与精准防篡改**：新增 `|` 管道分段、3 层 `unwrapSubshellCommands`（含 `-lc` 与尾随 `2>&1`）递归解包与分段首词判定，彻底堵死管道漂白、注释漂白、链式漂白与子壳绕过；严分 `.agents/studio-project.json` 全量覆写与局部编辑零误杀；JS 箭头 `=>`、`2>&1`、`git commit -m` 与 `Copy-Item docs/release-notes.md Desktop` 不再误杀；
+  - **分端全功能机器人与共享前端多端展开**：按 `coveredPlatforms` 精确标绿，彻底杜绝安卓单端盲绿桌面端；`detectProjectRealPlatforms` 与 `loadGateState` 杜绝纯 Node 仓库残留伪平台；
+  - **熔断红灯不漂白 & 跨宿主独立副本**：连续 3 次打回后第 4 次熔断交还人类，保留全部脏态并落盘防篡改 `.audit/gate-circuit-breaker.json`（损坏亦保守告警），`PreToolUse` 持续封锁桌面拷包与正式发版、`SessionStart` 置顶红字告警，直至真正全绿终审自动解除；Claude Code / Cursor 安装自带独立脚本副本，卸载 Antigravity 不再导致跨宿主断链。
+- **3. 确定性治理引擎 `studio-engine.mjs` CLI 易用性与透传安全升级**：
+  - 新增 `--help` / `-h` / `help`（输出 6 条最常用一行命令速查，退出码 0；保持无参数输出 `MISSING_COMMAND` 退出码 2 兼容）；
+  - 统一支持 `--project` / `--project-dir`、非贪婪布尔标志 `STUDIO_CLI_BOOL_FLAGS`、`--arg` / `--verify-arg` 无条件透传（堵死 `--arg --help` 跳过验证假通过）、POSIX `--` 终止符与非布尔 flag 缺值拦截，以及 `--contract <path>` 自动解析 `taskId` 与安全推断项目目录。
+- **4. 单源配置与自动化自检全面加固**：
+  - 将版本、目录名、官方测试基线与 SHA-256 指纹统一收口至 `scripts/lib/kit-utils.mjs`；
+  - **全仓入口守卫 `realpathSync` 免疫目录联接 + CLI 参数防误落**：全仓 12 个工具/脚本主入口统一采用 `realpathSync` + 大小写归一化，彻底根治 Windows Junction（如 `~/.claude` 联接至其他盘）导致的静默空跑；所有安装/卸载/校验脚本统一支持 `--home` / `--target-home` 并对未知 `--flag` 强报错 `exit 2`，杜绝静默回落操作真实用户主目录；
+  - `scripts/verify-install.mjs` 交付门禁自检由 5 项扩至 **10 项**，`tests/delivery-gate-hook.test.mjs` 扩至 **17 组**全覆盖红队攻防测试（全仓 `npm test` **30/30** 全绿）。
+
 ## [v1.3.2] - 2026-12-21（物理级防绕过三联铁门 + 全功能验收机器人强制锁，核心基线 `c58860d78a25` 保持不变）
 
 ### 根治“AI 绕过插件/跳过全功能验收机器人/交付未验半成品”的 14 道物理硬锁

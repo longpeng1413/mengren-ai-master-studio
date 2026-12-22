@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseCliArgs, resolveKitPaths } from './lib/kit-utils.mjs';
+import { isCliArgError, isMainEntry, parseCliArgs, resolveKitPaths } from './lib/kit-utils.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
@@ -104,23 +104,31 @@ export async function runBatchBootstrap({ scanRoots = [], targetHome, dryRun = f
   return { ok: allOk, discoveredCount: results.length, dryRun, results };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(THIS_FILE)) {
-  const { flags, positional } = parseCliArgs(process.argv.slice(2));
-  if (positional.length === 0) {
-    console.error('用法: node scripts/bootstrap-batch.mjs [--dry-run] [--target-home <dir>] <目录1> [目录2 ...]');
-    process.exit(2);
-  }
-  runBatchBootstrap({
-    scanRoots: positional,
-    targetHome: flags['target-home'],
-    dryRun: Boolean(flags['dry-run']),
-  })
-    .then((res) => {
-      console.log(JSON.stringify(res, null, 2));
-      if (!res.ok) process.exit(1);
+const BATCH_ALLOWED_FLAGS = ['target-home', 'home', 'dry-run'];
+
+if (isMainEntry(import.meta.url)) {
+  try {
+    const { flags, positional, targetHome } = parseCliArgs(process.argv.slice(2), BATCH_ALLOWED_FLAGS);
+    if (positional.length === 0) {
+      console.error('用法: node scripts/bootstrap-batch.mjs [--dry-run] [--home <dir> | --target-home <dir>] <目录1> [目录2 ...]');
+      process.exit(2);
+    }
+    runBatchBootstrap({
+      scanRoots: positional,
+      targetHome: targetHome || flags['target-home'],
+      dryRun: Boolean(flags['dry-run']),
     })
-    .catch((err) => {
-      console.error(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }, null, 2));
-      process.exit(1);
-    });
+      .then((res) => {
+        console.log(JSON.stringify(res, null, 2));
+        if (!res.ok) process.exit(1);
+      })
+      .catch((err) => {
+        console.error(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }, null, 2));
+        process.exit(1);
+      });
+  } catch (err) {
+    const code = isCliArgError(err) ? err.code : undefined;
+    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    process.exit(isCliArgError(err) ? 2 : 1);
+  }
 }

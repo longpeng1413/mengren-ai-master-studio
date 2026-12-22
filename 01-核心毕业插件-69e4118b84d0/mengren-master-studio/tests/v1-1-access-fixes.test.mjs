@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -24,9 +24,19 @@ import {
 } from '../skills/pstack-mode/scripts/studio-engine.mjs';
 
 const THIS_DIR = resolve(fileURLToPath(new URL('.', import.meta.url)));
+const PLUGIN_ROOT = resolve(THIS_DIR, '..');
 const CANDIDATE_CONFIG_DIR = resolve(THIS_DIR, '..', '..', '..');
-const HOOK_SCRIPT = join(CANDIDATE_CONFIG_DIR, 'tools', 'studio-session-start-hook.mjs');
-const BOOTSTRAP_SCRIPT = join(CANDIDATE_CONFIG_DIR, 'tools', 'studio-project-bootstrap.mjs');
+const ENGINE_CLI = resolve(PLUGIN_ROOT, 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs');
+const GUARD_CLI = resolve(PLUGIN_ROOT, 'hooks', 'studio-pre-tool-guard.mjs');
+function resolveCompanionTool(fileName) {
+  const installed = join(CANDIDATE_CONFIG_DIR, 'tools', fileName);
+  if (existsSync(installed)) return installed;
+  const repoLayered = join(CANDIDATE_CONFIG_DIR, '02-全局自动化配套层', 'tools', fileName);
+  if (existsSync(repoLayered)) return repoLayered;
+  return installed;
+}
+const HOOK_SCRIPT = resolveCompanionTool('studio-session-start-hook.mjs');
+const BOOTSTRAP_SCRIPT = resolveCompanionTool('studio-project-bootstrap.mjs');
 const PYTEST_PYTHON = existsSync('D:\\mengren-desktop\\.venv\\Scripts\\python.exe')
   ? 'D:\\mengren-desktop\\.venv\\Scripts\\python.exe'
   : 'python';
@@ -831,6 +841,429 @@ test('Fix 3c: Flutter output parser handles real +2 pass, fail, skip, empty, JSO
     assert.equal(flPartialDeliv.ok, false);
     assert.equal(flPartialDeliv.code, 'DELIVERY_REQUIREMENT_UNVERIFIED');
   } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Fix 6 (v1.4.0): studio-engine CLI supports --help, --project, --contract, and non-greedy bool flags', () => {
+  const runEngineCli = (args) => {
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.NODE_TEST_CONTEXT;
+    const res = spawnSync(process.execPath, [ENGINE_CLI, ...args], {
+      env: cleanEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    let json = null;
+    try {
+      json = JSON.parse((res.stdout || '').trim() || (res.stderr || '').trim());
+    } catch {}
+    return { ...res, json };
+  };
+
+  const noArgs = runEngineCli([]);
+  assert.equal(noArgs.status, 2);
+  assert.equal(noArgs.json?.error, 'MISSING_COMMAND');
+
+  for (const helpArgs of [['--help'], ['-h'], ['help'], ['help', 'intake'], ['freeze-and-verify', '--help'], ['freeze-and-verify', '-h']]) {
+    const res = runEngineCli(helpArgs);
+    assert.equal(res.status, 0, `help args ${JSON.stringify(helpArgs)} failed: ${res.stderr}`);
+    assert.ok(res.stdout.includes('6 条最常用一行命令速查'), `missing 6-command quickref for ${JSON.stringify(helpArgs)}`);
+    for (const key of ['intake', 'intake --amend', 'freeze-and-verify', 'verify-delivery', 'checkpoint', 'resume', '--project', '--contract']) {
+      assert.ok(res.stdout.includes(key), `help output missing ${key}`);
+    }
+  }
+
+  const base = makeTempDir('studio-fix6-cli-');
+  const proj = join(base, 'cli-proj');
+  try {
+    writeText(proj, 'src/sum.mjs', 'export function addPair(a, b) { return a + b; }\n');
+    writeText(
+      proj,
+      'sum.test.mjs',
+      [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { addPair } from './src/sum.mjs';",
+        "test('addPair returns 5 for 2 and 3', () => { assert.equal(addPair(2, 3), 5); });",
+        "test('addPair returns 30 for 10 and 20', () => { assert.equal(addPair(10, 20), 30); });",
+        "test('addPair returns 7 for 0 and 7', () => { assert.equal(addPair(0, 7), 7); });",
+      ].join('\n') + '\n',
+    );
+
+    const intakeRes = runEngineCli(['intake', '--project', proj, '实现 addPair 求和。输入 2 和 3 必须返回 5。']);
+    assert.equal(intakeRes.status, 0, intakeRes.stderr);
+    assert.equal(intakeRes.json?.ok, true);
+    const contractPath = intakeRes.json.jsonPath;
+    const taskId = intakeRes.json.contract.taskId;
+    assert.ok(contractPath && existsSync(contractPath));
+
+    const amendRes = runEngineCli([
+      'intake', '--amend', proj, '输入 10 和 20 必须返回 30。', '--contract', contractPath,
+    ]);
+    assert.equal(amendRes.status, 0, amendRes.stderr);
+    assert.equal(amendRes.json?.ok, true);
+    assert.equal(amendRes.json?.contract?.taskId, taskId);
+    assert.equal(amendRes.json?.contract?.revision, 2);
+
+    const amendInferRes = runEngineCli([
+      'intake', '--amend', '--contract', contractPath, '输入 0 和 7 必须返回 7。',
+    ]);
+    assert.equal(amendInferRes.status, 0, amendInferRes.stderr);
+    assert.equal(amendInferRes.json?.contract?.revision, 3);
+
+    const mismatchRes = runEngineCli([
+      'verify-delivery', '--project', proj, '--contract', contractPath, '--task-id', 'mismatch-other-task',
+    ]);
+    assert.notEqual(mismatchRes.status, 0);
+    assert.ok(mismatchRes.stderr.includes('CLI_TASK_ID_CONTRACT_MISMATCH'));
+
+    const missingContractRes = runEngineCli([
+      'verify-delivery', '--project', proj, '--contract', join(proj, '.audit', 'contract-does-not-exist.json'),
+    ]);
+    assert.notEqual(missingContractRes.status, 0);
+    assert.ok(missingContractRes.stderr.includes('CLI_INVALID_CONTRACT_FILE'));
+
+    const corruptPath = writeText(proj, '.audit/broken-contract.json', '{not valid json');
+    const corruptContractRes = runEngineCli([
+      'verify-delivery', '--project', proj, '--contract', corruptPath,
+    ]);
+    assert.notEqual(corruptContractRes.status, 0);
+    assert.ok(corruptContractRes.stderr.includes('CLI_INVALID_CONTRACT_FILE'));
+
+    const emptyTaskIdPath = writeText(proj, '.audit/no-taskid-contract.json', JSON.stringify({ taskId: '' }));
+    const emptyTaskIdRes = runEngineCli([
+      'verify-delivery', '--project', proj, '--contract', emptyTaskIdPath,
+    ]);
+    assert.notEqual(emptyTaskIdRes.status, 0);
+    assert.ok(emptyTaskIdRes.stderr.includes('CLI_INVALID_CONTRACT_FILE'));
+
+    const freezeRes = runEngineCli([
+      'freeze-and-verify', '--project', proj, '--contract', contractPath,
+      '--cmd', process.execPath, '--arg', '--test', '--arg', '--test-reporter=tap', '--arg', 'sum.test.mjs',
+    ]);
+    assert.equal(freezeRes.status, 0, freezeRes.stderr || freezeRes.stdout);
+    assert.equal(freezeRes.json?.ok, true);
+
+    const interactRes = runEngineCli([
+      'record-interaction', '--project', proj, '--contract', contractPath,
+      '--kind', 'tech_question', '--detail', 'verify contract resolution',
+    ]);
+    assert.equal(interactRes.status, 0, interactRes.stderr);
+
+    const delivRes = runEngineCli(['verify-delivery', '--project', proj, '--contract', contractPath]);
+    assert.equal(delivRes.status, 0, delivRes.stderr || delivRes.stdout);
+    assert.equal(delivRes.json?.ok, true);
+    assert.equal(delivRes.json?.code, 'DELIVERY_QUALIFIED');
+
+    const delivInferRes = runEngineCli(['verify-delivery', '--contract', contractPath]);
+    assert.equal(delivInferRes.status, 0, delivInferRes.stderr || delivInferRes.stdout);
+    assert.equal(delivInferRes.json?.ok, true);
+
+    const lexProj = join(base, 'lex-marker-proj');
+    writeText(
+      lexProj,
+      'lex-clean.test.mjs',
+      [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "const quoteRe = /['\"`]/;",
+        "// describe.skip('comment')",
+        "/* test.todo('block comment') */",
+        "test('string template comment and regex markers do not false positive', () => {",
+        '  const s1 = "test.skip(\'fixture\')";',
+        '  const s2 = `it.todo(\'sample\')`;',
+        '  const s3 = `${`test.skip(\'nested\')`}`;',
+        '  assert.equal(quoteRe.test(s1), true);',
+        '  assert.ok(s2.length > 0 && s3.length > 0);',
+        '});',
+      ].join('\n') + '\n',
+    );
+    const lexPass = freezeAndVerifyCandidate({
+      projectDir: lexProj,
+      taskId: 'fix6-lex-clean',
+      verifyCmd: process.execPath,
+      verifyArgs: ['--test', '--test-reporter=tap', 'lex-clean.test.mjs'],
+    });
+    assert.equal(lexPass.ok, true, JSON.stringify(lexPass));
+    assert.equal(lexPass.testSummary.realPassedCount, 1);
+
+    const lexRegSync = syncProjectRegressionGate({
+      projectDir: lexProj,
+      defectId: 'DEF-LEX-CLEAN',
+      symptom: 'fixture string falsely triggered staticSkipOrTodo',
+      regressionTestRelPath: 'lex-clean.test.mjs',
+      verifyCmd: process.execPath,
+      verifyArgs: ['--test', '--test-reporter=tap', 'lex-clean.test.mjs'],
+    });
+    assert.equal(lexRegSync.ok, true);
+
+    writeText(
+      lexProj,
+      'lex-other.test.mjs',
+      "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('other clean test', () => assert.equal(1 + 1, 2));\n",
+    );
+    generateOnePageContract({
+      projectDir: lexProj,
+      taskId: 'fix6-lex-reg',
+      plainRequest: '验证必跑回归包含样例字符串时不误报',
+      platforms: ['windows-desktop'],
+    });
+    const lexRegRun = freezeAndVerifyCandidate({
+      projectDir: lexProj,
+      taskId: 'fix6-lex-reg',
+      verifyCmd: process.execPath,
+      verifyArgs: ['--test', '--test-reporter=tap', 'lex-other.test.mjs'],
+    });
+    assert.equal(lexRegRun.ok, true, JSON.stringify(lexRegRun));
+
+    writeText(
+      lexProj,
+      'lex-real-skip.test.mjs',
+      [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "const quoteRe = /['\"`]/;",
+        'if (false) {',
+        "  test.skip('real', () => {});",
+        '}',
+        "test('active after regex', () => assert.equal(quoteRe.test(\"'\"), true));",
+      ].join('\n') + '\n',
+    );
+    const lexRealSkip = freezeAndVerifyCandidate({
+      projectDir: lexProj,
+      taskId: 'fix6-lex-real-skip',
+      verifyCmd: process.execPath,
+      verifyArgs: ['--test', '--test-reporter=tap', 'lex-real-skip.test.mjs'],
+    });
+    assert.equal(lexRealSkip.ok, false);
+    assert.equal(lexRealSkip.code, 'VERIFY_SKIPPED_OR_TODO_REJECTED');
+
+    writeText(
+      lexProj,
+      'lex-opt-skip.test.mjs',
+      [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "const quoteRe = /['\"`]/;",
+        'if (false) {',
+        "  test('real', { skip: 'why' }, () => {});",
+        '}',
+        "test('active after regex opt', () => assert.equal(quoteRe.test('\"'), true));",
+      ].join('\n') + '\n',
+    );
+    const lexOptSkip = freezeAndVerifyCandidate({
+      projectDir: lexProj,
+      taskId: 'fix6-lex-opt-skip',
+      verifyCmd: process.execPath,
+      verifyArgs: ['--test', '--test-reporter=tap', 'lex-opt-skip.test.mjs'],
+    });
+    assert.equal(lexOptSkip.ok, false);
+    assert.equal(lexOptSkip.code, 'VERIFY_SKIPPED_OR_TODO_REJECTED');
+
+    writeText(
+      lexProj,
+      'lex-tpl-expr-skip.test.mjs',
+      [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "const quoteRe = /['\"`]/;",
+        'if (false) {',
+        "  void `${quoteRe.source}${test.skip('expr', () => {})}`;",
+        '}',
+        "test('active after tpl expr', () => assert.equal(quoteRe.test('`'), true));",
+      ].join('\n') + '\n',
+    );
+    const lexTplExprSkip = freezeAndVerifyCandidate({
+      projectDir: lexProj,
+      taskId: 'fix6-lex-tpl-expr-skip',
+      verifyCmd: process.execPath,
+      verifyArgs: ['--test', '--test-reporter=tap', 'lex-tpl-expr-skip.test.mjs'],
+    });
+    assert.equal(lexTplExprSkip.ok, false);
+    assert.equal(lexTplExprSkip.code, 'VERIFY_SKIPPED_OR_TODO_REJECTED');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Fix 6b (v1.4.0): parseCliFlags passes --help through --arg/--verify-arg, rejects missing value bool coercion, and honors -- terminator', () => {
+  const runEngineCli = (args) => {
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.NODE_TEST_CONTEXT;
+    const res = spawnSync(process.execPath, [ENGINE_CLI, ...args], {
+      env: cleanEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    let json = null;
+    try {
+      json = JSON.parse((res.stdout || '').trim() || (res.stderr || '').trim());
+    } catch {}
+    return { ...res, json };
+  };
+
+  const base = makeTempDir('studio-fix6b-cli-');
+  const proj = join(base, 'cli-edge-proj');
+  try {
+    writeText(
+      proj,
+      'probe-help.mjs',
+      [
+        'const args = process.argv.slice(2);',
+        'if (args.includes("--expect-fail")) {',
+        '  console.error("GOT_ARGS:" + args.join(","));',
+        '  process.exit(1);',
+        '}',
+        'if (args.includes("--help") && args.includes("--project") && args.includes("-h")) {',
+        '  console.log("TAP version 13\\nok 1 - passthrough --help --project -h\\n1..1\\n# tests 1\\n# pass 1\\n# fail 0");',
+        '  process.exit(0);',
+        '}',
+        'console.error("UNEXPECTED_ARGS:" + args.join(","));',
+        'process.exit(1);',
+      ].join('\n') + '\n',
+    );
+
+    const intakeFailTask = runEngineCli(['intake', '--project', proj, '--task-id', 'arg-help-fail', '验证透传 --help 按真实失败码结算']);
+    assert.equal(intakeFailTask.status, 0, intakeFailTask.stderr);
+
+    const argHelpFailRes = runEngineCli([
+      'freeze-and-verify', '--project', proj, '--task-id', 'arg-help-fail',
+      '--cmd', process.execPath, '--arg', 'probe-help.mjs', '--arg', '--help', '--arg', '--expect-fail',
+    ]);
+    assert.equal(argHelpFailRes.status, 1, `expected exit 1, got stdout=${argHelpFailRes.stdout} stderr=${argHelpFailRes.stderr}`);
+    assert.ok(!argHelpFailRes.stdout.includes('6 条最常用一行命令速查'));
+    assert.equal(argHelpFailRes.json?.ok, false);
+    assert.equal(argHelpFailRes.json?.code, 'VERIFY_FAILED');
+    assert.ok(argHelpFailRes.json?.firstFailurePreservedAt && existsSync(argHelpFailRes.json.firstFailurePreservedAt));
+    const ffText = readFileSync(argHelpFailRes.json.firstFailurePreservedAt, 'utf8');
+    assert.ok(ffText.includes('GOT_ARGS:--help,--expect-fail'));
+
+    const intakePassTask = runEngineCli(['intake', '--project', proj, '--task-id', 'arg-help-pass', '验证透传 --help 与 --project 真实执行通过']);
+    assert.equal(intakePassTask.status, 0, intakePassTask.stderr);
+
+    const argHelpPassRes = runEngineCli([
+      'freeze-and-verify', '--project', proj, '--task-id', 'arg-help-pass',
+      '--cmd', process.execPath, '--arg', 'probe-help.mjs', '--arg', '--help', '--arg', '--project', '--arg', '-h',
+    ]);
+    assert.equal(argHelpPassRes.status, 0, argHelpPassRes.stderr || argHelpPassRes.stdout);
+    assert.ok(!argHelpPassRes.stdout.includes('6 条最常用一行命令速查'));
+    assert.equal(argHelpPassRes.json?.ok, true);
+    assert.equal(argHelpPassRes.json?.testSummary?.realPassedCount, 1);
+
+    writeText(
+      proj,
+      'tests/probe-help.test.mjs',
+      [
+        'const args = process.argv.slice(2);',
+        'if (args.includes("--help")) {',
+        '  console.log("TAP version 13\\nok 1 - verify-arg passthrough --help\\n1..1\\n# tests 1\\n# pass 1\\n# fail 0");',
+        '  process.exit(0);',
+        '}',
+        'console.error("MISSING_HELP_ARG");',
+        'process.exit(1);',
+      ].join('\n') + '\n',
+    );
+
+    const verifyArgHelpRes = runEngineCli([
+      'sync-regressions', '--project', proj, '--defect-id', 'DEF-VERIFY-ARG-HELP',
+      '--symptom', 'verify-arg --help must pass through',
+      '--regression-test', 'tests/probe-help.test.mjs',
+      '--verify-cmd', process.execPath, '--verify-arg', 'tests/probe-help.test.mjs', '--verify-arg', '--help',
+    ]);
+    assert.equal(verifyArgHelpRes.status, 0, verifyArgHelpRes.stderr || verifyArgHelpRes.stdout);
+    assert.ok(!verifyArgHelpRes.stdout.includes('6 条最常用一行命令速查'));
+    assert.equal(verifyArgHelpRes.json?.ok, true);
+    assert.deepEqual(verifyArgHelpRes.json?.record?.verifyArgs, ['tests/probe-help.test.mjs', '--help']);
+
+    const missingCmdRes = runEngineCli([
+      'freeze-and-verify', '--project', proj, '--task-id', 'arg-help-fail', '--cmd', '--read-only',
+    ]);
+    assert.notEqual(missingCmdRes.status, 0);
+    assert.ok(missingCmdRes.stderr.includes('CLI_FREEZE_VERIFY_MISSING_ARGS'), `stderr=${missingCmdRes.stderr}`);
+
+    const missingReqRes = runEngineCli([
+      'intake', '--project', proj, '--request', '--amend',
+    ]);
+    assert.notEqual(missingReqRes.status, 0);
+    assert.ok(missingReqRes.stderr.includes('CLI_INTAKE_REQUIRES_PROJECT_AND_REQUEST'), `stderr=${missingReqRes.stderr}`);
+
+    const missingKindRes = runEngineCli([
+      'record-interaction', '--project', proj, '--task-id', 'arg-help-fail', '--kind', '--detail', 'missing-kind-value',
+    ]);
+    assert.notEqual(missingKindRes.status, 0);
+    assert.ok(missingKindRes.stderr.includes('CLI_RECORD_INTERACTION_MISSING_ARGS'), `stderr=${missingKindRes.stderr}`);
+
+    const dashPosRes = runEngineCli([
+      'intake', '--project', proj, '--task-id', 'dash-positional', '--', '--dash-prefixed-requirement',
+    ]);
+    assert.equal(dashPosRes.status, 0, dashPosRes.stderr || dashPosRes.stdout);
+    assert.equal(dashPosRes.json?.ok, true);
+    assert.equal(dashPosRes.json?.contract?.plainRequest, '--dash-prefixed-requirement');
+
+    const helpPosRes = runEngineCli([
+      'intake', '--project', proj, '--task-id', 'literal-help-positional', '--', '--help',
+    ]);
+    assert.equal(helpPosRes.status, 0, helpPosRes.stderr || helpPosRes.stdout);
+    assert.ok(!helpPosRes.stdout.includes('6 条最常用一行命令速查'));
+    assert.equal(helpPosRes.json?.ok, true);
+    assert.equal(helpPosRes.json?.contract?.plainRequest, '--help');
+
+    const plainPosRes = runEngineCli([
+      'intake', '--project', proj, '--task-id', 'plain-after-terminator', '--', 'plain-request-after-terminator',
+    ]);
+    assert.equal(plainPosRes.status, 0, plainPosRes.stderr || plainPosRes.stdout);
+    assert.equal(plainPosRes.json?.ok, true);
+    assert.equal(plainPosRes.json?.contract?.plainRequest, 'plain-request-after-terminator');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Fix 6c (v1.4.0): CLI entry guards fire when invoked through Windows Junction or POSIX symlink', () => {
+  const base = makeTempDir('studio-fix6c-link-');
+  const pluginLink = join(base, 'linked-plugin');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.NODE_TEST_CONTEXT;
+  delete cleanEnv.STUDIO_HOOK_SIMULATE_FAILURE;
+  try {
+    symlinkSync(PLUGIN_ROOT, pluginLink, linkType);
+    assert.equal(lstatSync(pluginLink).isSymbolicLink(), true);
+
+    const linkedEngineCli = join(pluginLink, 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs');
+    const engineRes = spawnSync(process.execPath, [linkedEngineCli, '--help'], {
+      env: cleanEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(engineRes.status, 0, `engine stderr=${engineRes.stderr}`);
+    assert.ok((engineRes.stdout || '').trim().length > 0, 'linked studio-engine.mjs --help produced empty stdout');
+    assert.ok(engineRes.stdout.includes('Available Commands'), `missing Available Commands in stdout=${engineRes.stdout}`);
+
+    const linkedGuardCli = join(pluginLink, 'hooks', 'studio-pre-tool-guard.mjs');
+    const guardRes = spawnSync(process.execPath, [linkedGuardCli], {
+      env: cleanEnv,
+      input: JSON.stringify({ tool_input: { command: 'git push --force origin main' } }),
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(guardRes.status, 0, `guard stderr=${guardRes.stderr}`);
+    const guardOut = (guardRes.stdout || '').trim();
+    assert.ok(guardOut.length > 0, 'linked studio-pre-tool-guard.mjs produced empty stdout');
+    const guardJson = JSON.parse(guardOut);
+    assert.equal(guardJson.decision, 'deny');
+  } finally {
+    if (existsSync(pluginLink) && lstatSync(pluginLink).isSymbolicLink()) {
+      if (process.platform === 'win32') {
+        try { rmdirSync(pluginLink); } catch { unlinkSync(pluginLink); }
+      } else {
+        unlinkSync(pluginLink);
+      }
+    }
+    assert.equal(existsSync(pluginLink), false, 'symlink/junction must be removed before temp cleanup');
+    assert.equal(existsSync(ENGINE_CLI), true, 'real studio-engine.mjs must remain intact');
+    assert.equal(existsSync(GUARD_CLI), true, 'real studio-pre-tool-guard.mjs must remain intact');
     rmSync(base, { recursive: true, force: true });
   }
 });

@@ -6,18 +6,25 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
+export const PLUGIN_VERSION = '1.4.0';
 export const EXPECTED_TREE_SHA =
-  'c58860d78a25e8cb1836163abe573538ffa4718e13cfd7f6809f1e390400d659';
+  '69e4118b84d06d8e5b8d240c77c96814916039700ca0cc809a7f191c996b36c9';
+export const PLUGIN_SHORT_ID = EXPECTED_TREE_SHA.slice(0, 12);
+export const PLUGIN_DIR_NAME = `01-核心毕业插件-${PLUGIN_SHORT_ID}`;
+export const APPROVED_MANIFEST_NAME = `approved-plugin-files-sha256-${PLUGIN_SHORT_ID}.json`;
 export const EXPECTED_ENGINE_SHA =
-  '1f56877764e8952eb4e12363bf07802357456d9d44d27582829ea4bfba92fa4c';
+  '784979c8e62573dbe64f66c0edcb4e09912b76a8f223d23e8cd9bbea6ad89d7f';
 export const EXPECTED_PLUGIN_FILE_COUNT = 28;
+export const EXPECTED_OFFICIAL_TEST_COUNT = 36;
 export const ORIGINAL_ADMIN_PLUGIN_DIR =
   'C:\\Users\\Administrator\\.gemini\\config\\plugins\\mengren-master-studio';
 export const HOOK_KEY_NAME = 'mengren-studio-session-context';
@@ -75,10 +82,10 @@ export function resolveKitPaths({ kitRoot, targetHome } = {}) {
 
   return {
     kitRoot: root,
-    srcPluginDir: join(root, '01-核心毕业插件-c58860d78a25', 'mengren-master-studio'),
+    srcPluginDir: join(root, PLUGIN_DIR_NAME, 'mengren-master-studio'),
     srcGlobalDir: join(root, '02-全局自动化配套层'),
     srcOptionalDir: join(root, '03-可选推荐全局体验规则'),
-    srcManifestPath: join(root, '05-校验清单与安全声明', 'approved-plugin-files-sha256-c58860d78a25.json'),
+    srcManifestPath: join(root, '05-校验清单与安全声明', APPROVED_MANIFEST_NAME),
     homeDir,
     geminiDir,
     geminiConfigDir,
@@ -301,28 +308,109 @@ export function timestampTag() {
   return new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 }
 
-export function parseCliArgs(argv) {
+function normalizeRealPath(p) {
+  let resolved = resolve(p);
+  try {
+    resolved = realpathSync(resolved);
+  } catch {
+    resolved = resolve(p);
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function isMainEntry(importMetaUrl) {
+  if (!process.argv[1]) return false;
+  return normalizeRealPath(process.argv[1]) === normalizeRealPath(fileURLToPath(importMetaUrl));
+}
+
+export function isCliArgError(err) {
+  return err?.code === 'UNKNOWN_CLI_FLAG' || err?.code === 'MISSING_CLI_FLAG_VALUE';
+}
+
+const DEFAULT_VALUE_FLAGS = new Set(['target-home', 'home', 'backup-dir', 'root']);
+const DEFAULT_ALLOWED_FLAGS = new Set([
+  'target-home',
+  'home',
+  'backup-dir',
+  'root',
+  'with-recommended-rules',
+  'core-only',
+  'yes',
+  'sync-multi-ai',
+  'dry-run',
+  'skip-tests',
+  'skip-pull',
+  'restore-backup',
+]);
+
+export function parseCliArgs(argv, allowedFlags = null) {
+  const isConfigObj =
+    allowedFlags &&
+    typeof allowedFlags === 'object' &&
+    !Array.isArray(allowedFlags) &&
+    !(allowedFlags instanceof Set);
+  const rawAllowed = isConfigObj ? allowedFlags.allowedFlags : allowedFlags;
+  const rawValueFlags = isConfigObj ? allowedFlags.valueFlags : null;
+  const allowedSet = rawAllowed ? new Set(rawAllowed) : DEFAULT_ALLOWED_FLAGS;
+  const valueSet = rawValueFlags ? new Set(rawValueFlags) : DEFAULT_VALUE_FLAGS;
+
   const flags = {};
   const positional = [];
+  let targetHome;
+
+  const createFlagError = (code, flag) => {
+    const err = new Error(`${code}:${flag}`);
+    err.code = code;
+    err.flag = flag;
+    return err;
+  };
+
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--') {
+      positional.push(...argv.slice(i + 1));
+      break;
+    }
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
-      if (eq !== -1) {
-        flags[a.slice(2, eq)] = a.slice(eq + 1);
-      } else {
-        const key = a.slice(2);
-        const next = argv[i + 1];
-        if (next && !next.startsWith('--') && ['target-home', 'backup-dir', 'root'].includes(key)) {
-          flags[key] = next;
-          i++;
-        } else {
-          flags[key] = true;
-        }
+      const key = eq !== -1 ? a.slice(2, eq) : a.slice(2);
+      const inlineVal = eq !== -1 ? a.slice(eq + 1) : null;
+      if (!key || !allowedSet.has(key)) {
+        throw createFlagError('UNKNOWN_CLI_FLAG', `--${key}`);
       }
+      if (valueSet.has(key)) {
+        let val;
+        if (inlineVal !== null) {
+          val = inlineVal;
+        } else {
+          const next = argv[i + 1];
+          if (next === undefined || next.startsWith('-')) {
+            throw createFlagError('MISSING_CLI_FLAG_VALUE', `--${key}`);
+          }
+          val = next;
+          i++;
+        }
+        if (!String(val).trim()) {
+          throw createFlagError('MISSING_CLI_FLAG_VALUE', `--${key}`);
+        }
+        flags[key] = val;
+        if (key === 'home' || key === 'target-home') {
+          flags['target-home'] = val;
+          targetHome = val;
+        }
+      } else if (inlineVal !== null) {
+        flags[key] = inlineVal === 'false' ? false : inlineVal === 'true' ? true : inlineVal;
+      } else {
+        flags[key] = true;
+      }
+    } else if (a.startsWith('-') && a.length > 1) {
+      if (!allowedSet.has(a)) {
+        throw createFlagError('UNKNOWN_CLI_FLAG', a);
+      }
+      flags[a] = true;
     } else {
       positional.push(a);
     }
   }
-  return { flags, positional };
+  return { flags, positional, targetHome };
 }

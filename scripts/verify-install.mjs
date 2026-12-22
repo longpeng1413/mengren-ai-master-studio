@@ -7,9 +7,12 @@ import {
   computeTreeSha,
   DELIVERY_GATE_HOOK_KEY_NAME,
   EXPECTED_ENGINE_SHA,
+  EXPECTED_OFFICIAL_TEST_COUNT,
   EXPECTED_PLUGIN_FILE_COUNT,
   EXPECTED_TREE_SHA,
   HOOK_KEY_NAME,
+  isCliArgError,
+  isMainEntry,
   isSameAsOriginalAdminDir,
   loadApprovedManifest,
   parseCliArgs,
@@ -244,7 +247,6 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       cpCorruptOk,
     };
 
-    // 物理防绕过三联铁门攻防自检（裸编译黑屏拦截 + 禁篡改证据 + 未过全功能机器人禁拷桌面 + Stop物理打回）
     const gateEnv = {
       ...process.env,
       STUDIO_HOOK_DISABLE_LOG: '1',
@@ -257,7 +259,13 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
         env: gateEnv,
         timeout: 15000,
       });
-      return { status: r.status, out: JSON.parse((r.stdout || '{}').trim() || '{}') };
+      let parsedOut = {};
+      try {
+        parsedOut = JSON.parse((r.stdout || '{}').trim() || '{}');
+      } catch {
+        parsedOut = { __parseError: true, rawStdout: (r.stdout || '').slice(0, 200) };
+      }
+      return { status: r.status, out: parsedOut };
     };
     const tauriProj = join(sandboxBase, 'tauri-demo');
     mkdirSync(join(tauriProj, 'src-tauri'), { recursive: true });
@@ -272,6 +280,11 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       toolCall: { name: 'run_command', args: { CommandLine: 'cargo build --release' } },
     });
     const bareCargoBlocked = bareCargo.status === 0 && bareCargo.out?.decision === 'deny';
+    const jsArrowNotBlocked =
+      callGate('pre-tool', {
+        workspacePaths: [tauriProj],
+        toolCall: { name: 'run_command', args: { CommandLine: 'node -e "arr.map(x => x + 1); console.log(\'runtime-verify\')"' } },
+      }).out?.decision === 'allow';
     const tamperBlocked =
       callGate('pre-tool', {
         workspacePaths: [tauriProj],
@@ -279,27 +292,99 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       }).out?.decision === 'deny';
     callGate('post-tool', {
       workspacePaths: [tauriProj],
+      conversationId: 'verify-parent-conv',
       toolCall: { name: 'edit_file', args: { Path: join(tauriProj, 'src-tauri', 'lib.rs') } },
     });
+    callGate('post-tool', {
+      workspacePaths: [tauriProj],
+      conversationId: 'verify-parent-conv',
+      toolCall: { name: 'run_command', args: { CommandLine: 'npx tauri build --no-bundle' } },
+    });
+    const bgSuspendAllowed =
+      Object.keys(
+        callGate('stop', {
+          workspacePaths: [tauriProj],
+          conversationId: 'verify-parent-conv',
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: false,
+          lastAssistantMessage: '后台验证仍在运行，完成后通知。',
+        }).out || {},
+      ).length === 0;
     const desktopCopyBlocked =
       callGate('pre-tool', {
         workspacePaths: [tauriProj],
         toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' } },
       }).out?.decision === 'deny';
-    const stopBlocked =
-      callGate('stop', { workspacePaths: [tauriProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }).out?.decision === 'continue';
+    const stopRes = callGate('stop', {
+      workspacePaths: [tauriProj],
+      conversationId: 'verify-parent-conv',
+      terminationReason: 'NO_TOOL_CALL',
+      fullyIdle: true,
+    }).out;
+    const stopBlocked = stopRes?.decision === 'continue';
+    const separationOfPowersBlocked = stopBlocked && String(stopRes?.reason || '').includes('pstack-qa-monkey');
+    callGate('post-tool', {
+      workspacePaths: [tauriProj],
+      conversationId: 'verify-parent-conv',
+      toolCall: { name: 'invoke_subagent', args: { TypeName: 'pstack-qa-monkey' } },
+      toolResponse: { conversationId: 'verify-child-qa-conv' },
+    });
+    const subagentStopExempt =
+      Object.keys(
+        callGate('stop', {
+          workspacePaths: [tauriProj],
+          conversationId: 'verify-child-qa-conv',
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+        }).out || {},
+      ).length === 0;
+    const verifiedRun = spawnSync(
+      process.execPath,
+      [deliveryGateScript, '--run-verified', '--platform', 'desktop', '--project', tauriProj, '--', process.execPath, '-e', 'console.log("OK")'],
+      { encoding: 'utf8', env: gateEnv, timeout: 15000 },
+    );
+    callGate('post-tool', {
+      workspacePaths: [tauriProj],
+      conversationId: 'verify-parent-conv',
+      toolCall: { name: 'manage_task', args: { Action: 'kill', TaskId: 'bg-task-1' } },
+    });
+    const afterKillStop = callGate('stop', {
+      workspacePaths: [tauriProj],
+      conversationId: 'verify-parent-conv',
+      terminationReason: 'NO_TOOL_CALL',
+      fullyIdle: true,
+    }).out;
+    const killInvalidatesReceipt =
+      verifiedRun.status === 0 &&
+      afterKillStop?.decision === 'continue' &&
+      /VERIFY_ABORTED_BY_KILL|RECEIPT_INVALIDATED_BY_ABORT/.test(String(afterKillStop?.reason || ''));
     const pureQaAllowed =
       Object.keys(
         callGate('stop', { workspacePaths: [fakeProject], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }).out || {},
       ).length === 0;
-    const gateOk = bareCargoBlocked && tamperBlocked && desktopCopyBlocked && stopBlocked && pureQaAllowed;
+    const gateOk =
+      bareCargoBlocked &&
+      jsArrowNotBlocked &&
+      tamperBlocked &&
+      bgSuspendAllowed &&
+      desktopCopyBlocked &&
+      stopBlocked &&
+      separationOfPowersBlocked &&
+      subagentStopExempt &&
+      killInvalidatesReceipt &&
+      pureQaAllowed;
     if (!gateOk) errors.push('DELIVERY_GATE_HOOK_SELF_TEST_FAILED');
     checks.deliveryGateHooks = {
       ok: gateOk,
       bareCargoBlocked,
+      jsArrowNotBlocked,
       tamperBlocked,
+      bgSuspendAllowed,
       desktopCopyBlocked,
       stopBlocked,
+      separationOfPowersBlocked,
+      subagentStopExempt,
+      killInvalidatesReceipt,
       pureQaAllowed,
     };
   } finally {
@@ -307,7 +392,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   }
 
   if (!skipOfficialTests) {
-    process.stderr.write('[verify] 正在运行 33 项官方全量回归矩阵（原 28 项毕业回归 + 5 项接入/安全/多语言回归，预计 2~3 分钟）...\n');
+    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT} 项官方全量回归矩阵（原 28 项毕业回归 + 8 项接入/安全/多语言/CLI/联接回归，预计 2~3 分钟）...\n`);
     const cleanEnv = { ...process.env };
     delete cleanEnv.NODE_TEST_CONTEXT;
     const t1 = join(paths.targetPluginDir, 'tests', 'a3-graduation-matrix.test.mjs');
@@ -323,7 +408,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     const summary = parseNodeTestSummary(combined);
     const officialOk =
       testRun.status === 0 &&
-      summary.pass >= 33 &&
+      summary.pass >= EXPECTED_OFFICIAL_TEST_COUNT &&
       summary.fail === 0 &&
       summary.skipped === 0 &&
       summary.todo === 0 &&
@@ -347,13 +432,21 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(THIS_FILE)) {
-  const { flags } = parseCliArgs(process.argv.slice(2));
-  const res = runVerification({
-    kitRoot: KIT_ROOT,
-    targetHome: flags['target-home'],
-    skipOfficialTests: Boolean(flags['skip-tests']),
-  });
-  console.log(JSON.stringify(res, null, 2));
-  if (!res.ok) process.exit(1);
+const VERIFY_ALLOWED_FLAGS = ['target-home', 'home', 'skip-tests'];
+
+if (isMainEntry(import.meta.url)) {
+  try {
+    const { flags, targetHome } = parseCliArgs(process.argv.slice(2), VERIFY_ALLOWED_FLAGS);
+    const res = runVerification({
+      kitRoot: KIT_ROOT,
+      targetHome: targetHome || flags['target-home'],
+      skipOfficialTests: Boolean(flags['skip-tests']),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    if (!res.ok) process.exit(1);
+  } catch (err) {
+    const code = isCliArgError(err) ? err.code : undefined;
+    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    process.exit(isCliArgError(err) ? 2 : 1);
+  }
 }

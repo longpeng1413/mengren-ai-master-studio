@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,7 @@ const FORMAL_ENGINE_PATH = join(
   'studio-engine.mjs',
 );
 
-const FORBIDDEN_PATH_RE = /(?:^|[\\/])(?:private|private-signing|secrets|\.ssh)(?:$|[\\/])/i;
+const FORBIDDEN_PATH_RE = /(?:^|[\\/])(?:private|private-signing|secrets|\.ssh|\.gnupg)(?:$|[\\/])/i;
 const IGNORED_SCAN_DIRS = new Set([
   '.git',
   '.audit',
@@ -117,10 +117,26 @@ export function inspectProject(projectDir, overrides = {}) {
   const entrypoints = [];
   const testCommands = [];
   const buildCommands = [];
+  const candidateBuildCommands = [];
+  const releaseCommands = [];
   const verifyCommands = [];
   const fullAcceptCommands = [];
+  const fullAcceptByPlatform = { desktop: [], android: [], web: [], server: [] };
   const moduleMap = [];
   const sensitiveBoundaries = [];
+
+  const pushFullAcceptByPlat = (entry, hint = '') => {
+    if (!fullAcceptCommands.includes(entry)) fullAcceptCommands.push(entry);
+    const s = `${entry} ${hint}`.toLowerCase();
+    const hits = [];
+    if (/(?:android|mobile|apk)/.test(s)) hits.push('android');
+    if (/(?:desktop|windows|tauri|electron)/.test(s)) hits.push('desktop');
+    if (/(?:\bweb\b|browser)/.test(s)) hits.push('web');
+    if (/(?:\bserver\b|backend)/.test(s)) hits.push('server');
+    if (hits.length === 1 && !fullAcceptByPlatform[hits[0]].includes(entry)) {
+      fullAcceptByPlatform[hits[0]].push(entry);
+    }
+  };
 
   if (topNames.has('package.json')) {
     try {
@@ -141,11 +157,38 @@ export function inspectProject(projectDir, overrides = {}) {
       if (pkg.scripts?.['verify:gate']) verifyCommands.push('npm run verify:gate');
       if (pkg.scripts?.['verify:doctor']) verifyCommands.push('npm run verify:doctor');
       for (const [sName, sVal] of Object.entries(pkg.scripts || {})) {
-        if (/^(?:verify:(?:accept|full|all|e2e|robot)|test:(?:e2e|accept|full|all)|accept|e2e(?::full|:all|:robot)?)$/i.test(sName) || /e2e-robot|accept-robot/i.test(String(sVal || ''))) {
-          fullAcceptCommands.push(`npm run ${sName}`);
+        const valStr = String(sVal || '');
+        if (/^(?:release(?::\S+)?|deploy(?::\S+)?|publish(?::\S+)?|build:release)$/i.test(sName)) {
+          releaseCommands.push(`npm run ${sName}`);
+        }
+        if (
+          /^(?:build:(?:test|debug|dev|candidate|local)|tauri:dev)$/i.test(sName) ||
+          (/^build\b/i.test(sName) && /(?:--no-bundle|--debug|--test)/i.test(valStr))
+        ) {
+          candidateBuildCommands.push(`npm run ${sName}`);
+        }
+        if (
+          /^(?:verify:(?:accept|full|all|e2e|robot|android|desktop|web|server)(?::\S+)?|robot:(?:desktop|android|mobile|web|server|all|full)|test:(?:e2e|accept|full|all)(?::\S+)?|accept(?::\S+)?|e2e(?::full|:all|:robot|:desktop|:android|:web|:server)?)$/i.test(sName) ||
+          /e2e-robot|accept-robot/i.test(valStr)
+        ) {
+          pushFullAcceptByPlat(`npm run ${sName}`, valStr);
         }
       }
       if (pkg.main) entrypoints.push(pkg.main);
+    } catch {}
+  }
+
+  for (const relScript of ['release.sh', 'scripts/release.sh', 'scripts/release.ps1', 'scripts/deploy.sh', 'scripts/deploy-prod.sh']) {
+    if (existsSync(join(root, relScript))) releaseCommands.push(relScript);
+  }
+  const scriptsDir = join(root, 'scripts');
+  if (existsSync(scriptsDir)) {
+    try {
+      for (const f of readdirSync(scriptsDir)) {
+        if (/^(?:e2e-robot|full-e2e|accept-robot)(?:-(?:desktop|android|mobile|web|server))?\.(?:mjs|js|ts|py|sh|ps1)$/i.test(f)) {
+          pushFullAcceptByPlat(`scripts/${f}`);
+        }
+      }
     } catch {}
   }
 
@@ -178,6 +221,7 @@ export function inspectProject(projectDir, overrides = {}) {
   ) {
     techStack.push('Tauri (Rust + WebView)');
     platforms.push('Windows', 'macOS/Linux');
+    candidateBuildCommands.push('npx tauri build --no-bundle');
     if (existsSync(join(root, 'app', 'src', 'main.ts'))) entrypoints.push('app/src/main.ts');
     if (existsSync(join(root, 'app', 'src-tauri', 'src', 'lib.rs'))) entrypoints.push('app/src-tauri/src/lib.rs');
   }
@@ -249,9 +293,12 @@ export function inspectProject(projectDir, overrides = {}) {
     entrypoints: overrides.entrypoints || [...new Set(entrypoints)],
     commands: {
       build: overrides.buildCommands || [...new Set(buildCommands)],
+      candidateBuild: overrides.candidateBuildCommands || [...new Set(candidateBuildCommands)],
+      release: overrides.releaseCommands || [...new Set(releaseCommands)],
       test: overrides.testCommands || [...new Set(testCommands)],
       verify: overrides.verifyCommands || [...new Set(verifyCommands)],
       fullAccept: overrides.fullAcceptCommands || [...new Set(fullAcceptCommands)],
+      fullAcceptByPlatform: overrides.fullAcceptByPlatform || fullAcceptByPlatform,
     },
     sensitiveBoundaries: overrides.sensitiveBoundaries || sensitiveBoundaries,
     releaseBoundaries: overrides.releaseBoundaries || [],
@@ -379,7 +426,7 @@ ${boundaryLines}
   const governanceRulePath = join(root, '.agents', 'rules', 'studio-governance.md');
   const ruleText = `# ${info.projectName} · 大师研发体系项目承接规则
 
-1. **继承全局宪章 + 独立业务边界**：本项目自动继承全局 \`mengren-master-studio\`（v1.3.0 基线 \`c58860d78a25\`）全自动研发治理引擎，但所有业务规则、历史错误与回归测试严格隔离在本项目内，严禁与其他项目串味。
+1. **继承全局宪章 + 独立业务边界**：本项目自动继承全局 \`mengren-master-studio\`（v1.4.0）全自动研发治理引擎，但所有业务规则、历史错误与回归测试严格隔离在本项目内，严禁与其他项目串味。
 2. **跨模型/新窗口接手必读顺序**：开工前依次读取 ${info.existingRuleFiles.length ? info.existingRuleFiles.map((f) => `\`${f}\``).join(' → ') + ' → ' : '`AGENTS.md` → '}\`.agents/studio-project.json\` → \`${primaryVerifySkill.skillMdRel}\` → \`.audit/lessons-regression-index.json\` → \`.audit/checkpoints/latest.json\`（若有未完结任务优先经 \`studio-engine.mjs resume\` 校验代次锁并先核验外部结果后续跑；已完结不误续；损坏须显式核对，不继承旧窗口权限、令牌或敏感内容，绝不让老板重复讲背景）。
 3. **强制闭环、全功能验收机器人与防假通过**：非纯问答任务必须通过全局引擎 \`studio-engine.mjs\` 完成「验收合同 \`intake\` → 首败留证 → 最小根因修复 → 回归固化 → 冻结复验 \`freeze-and-verify\` → 反事实经验沉淀 \`backfill-lesson\` → 交付终审 \`verify-delivery\`」；任何软件项目都必须设计并维护「全功能验收机器人」，发布测试版后必须由 AI 跑通全功能验收机器人至 100% 全绿（查出问题自动修彻底重跑，严禁让老板在中间测试反馈），只有全部通过后才可发布正式版；连续 2 次同类失败立即触发两败拆前提。
 4. **本项目专属数据与发布红线**：
@@ -422,7 +469,7 @@ ${(info.sensitiveBoundaries.length ? info.sensitiveBoundaries : ['不泄露密�
 
   const profileDoc = {
     schema: 1,
-    studioVersion: 'c58860d78a25',
+    studioVersion: '69e4118b84d0',
     initializedAt: new Date().toISOString(),
     projectName: info.projectName,
     slug: info.slug,
@@ -499,7 +546,21 @@ export function verifyProjectSetup(projectDir) {
   return { ok: issues.length === 0, rootDir: root, issues, profile };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+function isMainEntry(metaUrl) {
+  if (!process.argv[1]) return false;
+  const norm = (p) => {
+    let resolved = resolve(p);
+    try {
+      resolved = realpathSync(resolved);
+    } catch {
+      resolved = resolve(p);
+    }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return norm(process.argv[1]) === norm(fileURLToPath(metaUrl));
+}
+
+if (isMainEntry(import.meta.url)) {
   const args = process.argv.slice(2);
   const mode = args[0];
   const target = args[1] || process.cwd();

@@ -5,8 +5,12 @@ import readline from 'node:readline/promises';
 import {
   adaptInstalledPluginPaths,
   HOOK_KEY_NAME,
+  isCliArgError,
+  isMainEntry,
+  MANAGED_HOOK_KEYS,
   mergeHooksJson,
   parseCliArgs,
+  PLUGIN_SHORT_ID,
   resolveKitPaths,
   syncDirectoryExact,
   timestampTag,
@@ -108,7 +112,7 @@ export async function runInstall(options = {}) {
   } = options;
 
   const paths = resolveKitPaths({ kitRoot, targetHome });
-  process.stderr.write('[install 1/5] 校验核心插件 28 文件与整树指纹 c58860d78a25...\n');
+  process.stderr.write(`[install 1/5] 校验核心插件 28 文件与整树指纹 ${PLUGIN_SHORT_ID}...\n`);
   const sourceCheck = verifySourcePlugin(paths);
 
   if (dryRun) {
@@ -196,13 +200,14 @@ export async function runInstall(options = {}) {
     const stateDoc = {
       schema: 1,
       installedAt: new Date().toISOString(),
-      studioVersion: 'c58860d78a25',
+      studioVersion: PLUGIN_SHORT_ID,
       homeDir: paths.homeDir,
       targetPluginDir: paths.targetPluginDir,
       pathAdapted: adaptRes.adapted,
       adaptedFiles: adaptRes.adaptedFiles,
       backupDir: backup.backupDir,
       hookKey: HOOK_KEY_NAME,
+      managedHookKeys: MANAGED_HOOK_KEYS,
       withRecommendedRules,
       installedOptionalRules,
       geminiMdAction,
@@ -265,12 +270,23 @@ export async function runInstall(options = {}) {
   }
 }
 
+const INSTALL_ALLOWED_FLAGS = [
+  'target-home',
+  'home',
+  'with-recommended-rules',
+  'core-only',
+  'yes',
+  'sync-multi-ai',
+  'dry-run',
+  'skip-tests',
+];
+
 async function main() {
-  const { flags } = parseCliArgs(process.argv.slice(2));
+  const { flags, targetHome } = parseCliArgs(process.argv.slice(2), INSTALL_ALLOWED_FLAGS);
   const withRecommendedRules = await promptRecommendedRules(flags);
   const res = await runInstall({
     kitRoot: KIT_ROOT,
-    targetHome: flags['target-home'],
+    targetHome: targetHome || flags['target-home'],
     withRecommendedRules,
     syncMultiAi: Boolean(flags['sync-multi-ai']),
     dryRun: Boolean(flags['dry-run']),
@@ -279,9 +295,10 @@ async function main() {
   console.log(JSON.stringify(res, null, 2));
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(THIS_FILE)) {
+if (isMainEntry(import.meta.url)) {
   main().catch((err) => {
-    console.error(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }, null, 2));
-    process.exit(1);
+    const code = isCliArgError(err) ? err.code : undefined;
+    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    process.exit(isCliArgError(err) ? 2 : 1);
   });
 }

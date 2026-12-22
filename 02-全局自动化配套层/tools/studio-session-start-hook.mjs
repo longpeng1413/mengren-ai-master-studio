@@ -1,12 +1,15 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverFullAcceptSuites, ensureWorkspaceBaseline } from './studio-delivery-gate-hook.mjs';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const BOOTSTRAP_SCRIPT = join(THIS_DIR, 'studio-project-bootstrap.mjs');
-const GEMINI_CONFIG_DIR = resolve(THIS_DIR, '..');
-const GEMINI_DIR = resolve(GEMINI_CONFIG_DIR, '..');
+const NORMALIZED_THIS_DIR = THIS_DIR.replace(/\\/g, '/').toLowerCase();
+const IS_GEMINI_TOOLS_DIR = NORMALIZED_THIS_DIR.endsWith('/.gemini/config/tools');
+const GEMINI_DIR = IS_GEMINI_TOOLS_DIR ? resolve(THIS_DIR, '..', '..') : join(homedir(), '.gemini');
+const GEMINI_CONFIG_DIR = IS_GEMINI_TOOLS_DIR ? resolve(THIS_DIR, '..') : join(GEMINI_DIR, 'config');
 const DIAG_LOG = join(GEMINI_DIR, 'antigravity', 'scratch', 'studio-session-hook.log');
 
 const BUILT_IN_PRIVATE_DIR_NAMES = new Set(['private', 'private-signing', '.ssh', '.gnupg', 'secrets']);
@@ -47,7 +50,7 @@ function resolveStudioLabel() {
       if (doc?.version) return `v${doc.version}`;
     }
   } catch {}
-  return 'v1.3.0 (c58860d78a25)';
+  return 'v1.4.0';
 }
 
 function isCodeProject(dir) {
@@ -220,6 +223,33 @@ export function inspectLatestCheckpoint(root) {
   }
 }
 
+function logSessionDiag(entry) {
+  if (process.env.STUDIO_HOOK_DISABLE_LOG === '1') return;
+  try {
+    mkdirSync(dirname(DIAG_LOG), { recursive: true });
+    appendFileSync(DIAG_LOG, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', 'utf8');
+  } catch {}
+}
+
+function hasPendingCircuitBreaker(root, baseInfo) {
+  if (baseInfo?.state?.circuitBreaker?.tripped === true) return true;
+  const cbCheck = validateSafeSubpath(root, '.audit/gate-circuit-breaker.json');
+  if (cbCheck.allowed && cbCheck.exists && cbCheck.lst?.isFile()) {
+    try {
+      const doc = JSON.parse(readFileSync(cbCheck.abs, 'utf8'));
+      if (doc && doc.tripped === true) return true;
+    } catch (err) {
+      logSessionDiag({
+        event: 'circuit-breaker-corrupt-json',
+        workspaceDir: root,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return true;
+    }
+  }
+  return false;
+}
+
 export function summarizeWorkspace(ws) {
   const root = resolve(ws);
   if (FORBIDDEN_PATH_RE.test(root) || !existsSync(root)) return null;
@@ -239,8 +269,12 @@ export function summarizeWorkspace(ws) {
       const cpTag = cp.state === 'corrupt' || cp.state === 'legacy_mismatch' ? ' ⚠' : '';
       const studioLabel = resolveStudioLabel();
       let gateNote = '';
+      let cbPrefix = '';
       try {
         const baseInfo = ensureWorkspaceBaseline(root);
+        if (hasPendingCircuitBreaker(root, baseInfo)) {
+          cbPrefix = '⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（严禁跳过交付，请先逐项补齐验收！）\n';
+        }
         const fullSuites = discoverFullAcceptSuites(root, p);
         const suiteText = fullSuites.length > 0 ? `；全功能测试机器人(必跑): ${fullSuites.join(' / ')}` : '';
         const pendingAlert =
@@ -248,14 +282,33 @@ export function summarizeWorkspace(ws) {
             ? `；⚠ 上轮真机探针失败(${scrubSummary(baseInfo.state.lastRuntimeVerifyFailure || '', 60)})，未修通前禁止交付`
             : '';
         gateNote = `${suiteText}${pendingAlert}`;
-      } catch {}
-      return `[Studio Context Loaded] 项目「${scrubSummary(p.projectName || 'unknown', 60)}」(${root}) 已接入研发体系 ${studioLabel}。技术栈: ${(p.techStack || []).join('/') || '通用'}；验证技能: ${p.verifySkill?.skillMdRel || '见 .agents/'}；历史经验数: ${lessonsCount}；检查点${cpTag}: ${cp.summary}${gateNote}。开工请直接读项目 AGENTS.md/CLAUDE.md 与 .agents/studio-project.json，无需让老板复述背景。`;
+      } catch (err) {
+        logSessionDiag({
+          event: 'gate-summary-error',
+          workspaceDir: root,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return `${cbPrefix}[Studio Context Loaded] 项目「${scrubSummary(p.projectName || 'unknown', 60)}」(${root}) 已接入研发体系 ${studioLabel}。技术栈: ${(p.techStack || []).join('/') || '通用'}；验证技能: ${p.verifySkill?.skillMdRel || '见 .agents/'}；历史经验数: ${lessonsCount}；检查点${cpTag}: ${cp.summary}${gateNote}。开工请直接读项目 AGENTS.md/CLAUDE.md 与 .agents/studio-project.json，无需让老板复述背景。`;
     } catch {
       return `[Studio Context Warning] 项目 (${root}) 的 .agents/studio-project.json 无法解析，开工请先检查配置文件。`;
     }
   }
   if (isCodeProject(root)) {
-    return `[Studio Auto-Init Required] 检测到未初始化的代码项目（${root}）。若本次为研发/修复任务，开工第 1 步请立即执行：node "${BOOTSTRAP_SCRIPT}" --init "${root}" 完成无侵入基础环境初始化（绝不改业务代码、跳过私密敏感目录），随后走 studio-engine.mjs 完整闭环。`;
+    let cbPrefix = '';
+    try {
+      const baseInfo = ensureWorkspaceBaseline(root);
+      if (hasPendingCircuitBreaker(root, baseInfo)) {
+        cbPrefix = '⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（严禁跳过交付，请先逐项补齐验收！）\n';
+      }
+    } catch (err) {
+      logSessionDiag({
+        event: 'uninit-gate-summary-error',
+        workspaceDir: root,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return `${cbPrefix}[Studio Auto-Init Required] 检测到未初始化的代码项目（${root}）。若本次为研发/修复任务，开工第 1 步请立即执行：node "${BOOTSTRAP_SCRIPT}" --init "${root}" 完成无侵入基础环境初始化（绝不改业务代码、跳过私密敏感目录），随后走 studio-engine.mjs 完整闭环。`;
   }
   return null;
 }
@@ -282,21 +335,11 @@ function main() {
     if (note) notes.push(note);
   }
 
-  if (process.env.STUDIO_HOOK_DISABLE_LOG !== '1') {
-    try {
-      mkdirSync(dirname(DIAG_LOG), { recursive: true });
-      appendFileSync(
-        DIAG_LOG,
-        JSON.stringify({
-          at: new Date().toISOString(),
-          conversationId: payload.conversationId || null,
-          workspacePaths: candidates,
-          injectedCount: notes.length,
-        }) + '\n',
-        'utf8',
-      );
-    } catch {}
-  }
+  logSessionDiag({
+    conversationId: payload.conversationId || null,
+    workspacePaths: candidates,
+    injectedCount: notes.length,
+  });
 
   if (notes.length > 0) {
     process.stdout.write(
@@ -315,6 +358,20 @@ function main() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+function isMainEntry(metaUrl) {
+  if (!process.argv[1]) return false;
+  const norm = (p) => {
+    let resolved = resolve(p);
+    try {
+      resolved = realpathSync(resolved);
+    } catch {
+      resolved = resolve(p);
+    }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return norm(process.argv[1]) === norm(fileURLToPath(metaUrl));
+}
+
+if (isMainEntry(import.meta.url)) {
   main();
 }

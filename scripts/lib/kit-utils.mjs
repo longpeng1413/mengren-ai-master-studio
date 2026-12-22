@@ -21,6 +21,8 @@ export const EXPECTED_PLUGIN_FILE_COUNT = 28;
 export const ORIGINAL_ADMIN_PLUGIN_DIR =
   'C:\\Users\\Administrator\\.gemini\\config\\plugins\\mengren-master-studio';
 export const HOOK_KEY_NAME = 'mengren-studio-session-context';
+export const DELIVERY_GATE_HOOK_KEY_NAME = 'mengren-studio-delivery-gate';
+export const MANAGED_HOOK_KEYS = [HOOK_KEY_NAME, DELIVERY_GATE_HOOK_KEY_NAME];
 export const PATH_ADAPTABLE_FILES = new Set([
   'hooks/hooks.json',
   'skills/pstack-audit-log/SKILL.md',
@@ -244,14 +246,22 @@ export function mergeHooksJson(hooksPath, fragmentObj) {
 }
 
 export function stripHooksJsonKey(hooksPath, keyName = HOOK_KEY_NAME) {
+  const keys = Array.isArray(keyName) ? keyName : [keyName];
   if (!existsSync(hooksPath)) return { changed: false, removedFile: false };
   const raw = readFileSync(hooksPath, 'utf8').trim();
   if (!raw) return { changed: false, removedFile: false };
   const parsed = JSON.parse(raw);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !(keyName in parsed)) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { changed: false, removedFile: false };
   }
-  delete parsed[keyName];
+  let changed = false;
+  for (const k of keys) {
+    if (k in parsed) {
+      delete parsed[k];
+      changed = true;
+    }
+  }
+  if (!changed) return { changed: false, removedFile: false };
   if (Object.keys(parsed).length === 0) {
     rmSync(hooksPath, { force: true });
     return { changed: true, removedFile: true };

@@ -1,9 +1,9 @@
 {
   "name": "mengren-ai-master-studio",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "private": false,
   "type": "module",
-  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.3.1：一份源码 10 平台多 AI 软件一键同步 + 确定性防假通过引擎 + 五岗大师（朱砂红猛字官标/金鱼盲审/反拍马屁先挑刺/TRIZ破局/漂移巡检/安全回滚）+ 15 大口令离线手册",
+  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.3.2：物理级三联防绕过铁门（PreToolUse+PostToolUse+Stop+全功能测试机器人强制锁+防篡改防后台假绿）+ 10 平台一键同步 + 确定性防假通过引擎 + 五岗大师",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
@@ -21,7 +21,7 @@
     "uninstall:studio": "node scripts/uninstall.mjs",
     "rollback": "node scripts/uninstall.mjs --restore-backup",
     "bootstrap": "node scripts/bootstrap-batch.mjs",
-    "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs"
+    "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs tests/delivery-gate-hook.test.mjs"
   },
   "repository": {
     "type": "git",

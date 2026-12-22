@@ -7,5 +7,38 @@
         "timeout": 5
       }
     ]
+  },
+  "mengren-studio-delivery-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|mcp_agy-fast_fast_run_checks|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"./tools/studio-delivery-gate-hook.mjs\" --event pre-tool",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command|mcp_agy-fast_fast_run_checks|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"./tools/studio-delivery-gate-hook.mjs\" --event post-tool",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node \"./tools/studio-delivery-gate-hook.mjs\" --event stop",
+        "timeout": 10
+      }
+    ]
   }
 }

@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { discoverFullAcceptSuites, ensureWorkspaceBaseline } from './studio-delivery-gate-hook.mjs';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const BOOTSTRAP_SCRIPT = join(THIS_DIR, 'studio-project-bootstrap.mjs');
@@ -237,7 +238,18 @@ export function summarizeWorkspace(ws) {
       const cp = inspectLatestCheckpoint(root);
       const cpTag = cp.state === 'corrupt' || cp.state === 'legacy_mismatch' ? ' ⚠' : '';
       const studioLabel = resolveStudioLabel();
-      return `[Studio Context Loaded] 项目「${scrubSummary(p.projectName || 'unknown', 60)}」(${root}) 已接入研发体系 ${studioLabel}。技术栈: ${(p.techStack || []).join('/') || '通用'}；验证技能: ${p.verifySkill?.skillMdRel || '见 .agents/'}；历史经验数: ${lessonsCount}；检查点${cpTag}: ${cp.summary}。开工请直接读项目 AGENTS.md/CLAUDE.md 与 .agents/studio-project.json，无需让老板复述背景。`;
+      let gateNote = '';
+      try {
+        const baseInfo = ensureWorkspaceBaseline(root);
+        const fullSuites = discoverFullAcceptSuites(root, p);
+        const suiteText = fullSuites.length > 0 ? `；全功能测试机器人(必跑): ${fullSuites.join(' / ')}` : '';
+        const pendingAlert =
+          baseInfo?.state?.lastRuntimeVerifyFailed
+            ? `；⚠ 上轮真机探针失败(${scrubSummary(baseInfo.state.lastRuntimeVerifyFailure || '', 60)})，未修通前禁止交付`
+            : '';
+        gateNote = `${suiteText}${pendingAlert}`;
+      } catch {}
+      return `[Studio Context Loaded] 项目「${scrubSummary(p.projectName || 'unknown', 60)}」(${root}) 已接入研发体系 ${studioLabel}。技术栈: ${(p.techStack || []).join('/') || '通用'}；验证技能: ${p.verifySkill?.skillMdRel || '见 .agents/'}；历史经验数: ${lessonsCount}；检查点${cpTag}: ${cp.summary}${gateNote}。开工请直接读项目 AGENTS.md/CLAUDE.md 与 .agents/studio-project.json，无需让老板复述背景。`;
     } catch {
       return `[Studio Context Warning] 项目 (${root}) 的 .agents/studio-project.json 无法解析，开工请先检查配置文件。`;
     }

@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   computeTreeSha,
+  DELIVERY_GATE_HOOK_KEY_NAME,
   EXPECTED_ENGINE_SHA,
   EXPECTED_PLUGIN_FILE_COUNT,
   EXPECTED_TREE_SHA,
@@ -120,20 +121,26 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   checks.preToolGuard = guardRes;
 
   const hookScript = join(paths.toolsDir, 'studio-session-start-hook.mjs');
+  const deliveryGateScript = join(paths.toolsDir, 'studio-delivery-gate-hook.mjs');
   const bootstrapScript = join(paths.toolsDir, 'studio-project-bootstrap.mjs');
   const lifecycleRule = join(paths.rulesDir, 'studio-lifecycle-and-bootstrap.md');
   const hooksJsonExists = existsSync(paths.hooksPath);
   let hasHookEntry = false;
+  let hasDeliveryGateEntry = false;
   if (hooksJsonExists) {
     try {
       const h = JSON.parse(readFileSync(paths.hooksPath, 'utf8'));
       hasHookEntry = Boolean(h?.[HOOK_KEY_NAME]?.SessionStart?.length);
+      const dg = h?.[DELIVERY_GATE_HOOK_KEY_NAME];
+      hasDeliveryGateEntry = Boolean(dg?.PreToolUse?.length && dg?.PostToolUse?.length && dg?.Stop?.length);
     } catch {}
   }
   if (!existsSync(hookScript)) errors.push('MISSING_SESSION_START_HOOK_SCRIPT');
+  if (!existsSync(deliveryGateScript)) errors.push('MISSING_DELIVERY_GATE_HOOK_SCRIPT');
   if (!existsSync(bootstrapScript)) errors.push('MISSING_PROJECT_BOOTSTRAP_SCRIPT');
   if (!existsSync(lifecycleRule)) errors.push('MISSING_LIFECYCLE_RULE');
   if (!hasHookEntry) errors.push('MISSING_GLOBAL_HOOKS_JSON_ENTRY');
+  if (!hasDeliveryGateEntry) errors.push('MISSING_DELIVERY_GATE_HOOKS_JSON_ENTRY');
 
   const sandboxBase = mkdtempSync(join(tmpdir(), 'studio-kit-verify-'));
   const fakeProject = join(sandboxBase, 'demo-app');
@@ -235,6 +242,65 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       cpInProgressOk,
       cpDoneOk,
       cpCorruptOk,
+    };
+
+    // 物理防绕过三联铁门攻防自检（裸编译黑屏拦截 + 禁篡改证据 + 未过全功能机器人禁拷桌面 + Stop物理打回）
+    const gateEnv = {
+      ...process.env,
+      STUDIO_HOOK_DISABLE_LOG: '1',
+      STUDIO_GATE_STATE_DIR: join(sandboxBase, 'gate-states'),
+    };
+    const callGate = (event, payload) => {
+      const r = spawnSync(process.execPath, [deliveryGateScript, '--event', event], {
+        input: JSON.stringify(payload),
+        encoding: 'utf8',
+        env: gateEnv,
+        timeout: 15000,
+      });
+      return { status: r.status, out: JSON.parse((r.stdout || '{}').trim() || '{}') };
+    };
+    const tauriProj = join(sandboxBase, 'tauri-demo');
+    mkdirSync(join(tauriProj, 'src-tauri'), { recursive: true });
+    writeFileSync(join(tauriProj, 'src-tauri', 'tauri.conf.json'), '{"productName":"demo"}\n', 'utf8');
+    writeFileSync(
+      join(tauriProj, 'package.json'),
+      JSON.stringify({ name: 'tauri-demo', scripts: { test: 'node -e "process.exit(0)"', 'verify:accept': 'node -e "console.log(1)"' } }, null, 2),
+      'utf8',
+    );
+    const bareCargo = callGate('pre-tool', {
+      workspacePaths: [tauriProj],
+      toolCall: { name: 'run_command', args: { CommandLine: 'cargo build --release' } },
+    });
+    const bareCargoBlocked = bareCargo.status === 0 && bareCargo.out?.decision === 'deny';
+    const tamperBlocked =
+      callGate('pre-tool', {
+        workspacePaths: [tauriProj],
+        toolCall: { name: 'write_file', args: { Path: join(tauriProj, '.audit', 'delivery-qualified-t1.json') } },
+      }).out?.decision === 'deny';
+    callGate('post-tool', {
+      workspacePaths: [tauriProj],
+      toolCall: { name: 'edit_file', args: { Path: join(tauriProj, 'src-tauri', 'lib.rs') } },
+    });
+    const desktopCopyBlocked =
+      callGate('pre-tool', {
+        workspacePaths: [tauriProj],
+        toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' } },
+      }).out?.decision === 'deny';
+    const stopBlocked =
+      callGate('stop', { workspacePaths: [tauriProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }).out?.decision === 'continue';
+    const pureQaAllowed =
+      Object.keys(
+        callGate('stop', { workspacePaths: [fakeProject], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }).out || {},
+      ).length === 0;
+    const gateOk = bareCargoBlocked && tamperBlocked && desktopCopyBlocked && stopBlocked && pureQaAllowed;
+    if (!gateOk) errors.push('DELIVERY_GATE_HOOK_SELF_TEST_FAILED');
+    checks.deliveryGateHooks = {
+      ok: gateOk,
+      bareCargoBlocked,
+      tamperBlocked,
+      desktopCopyBlocked,
+      stopBlocked,
+      pureQaAllowed,
     };
   } finally {
     rmSync(sandboxBase, { recursive: true, force: true });

@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   HOOK_KEY_NAME,
+  MANAGED_HOOK_KEYS,
   parseCliArgs,
   resolveKitPaths,
   stripHooksJsonKey,
@@ -16,6 +17,8 @@ const MANAGED_FILES = [
   ['rules', 'studio-lifecycle-and-bootstrap.md'],
   ['tools', 'studio-project-bootstrap.mjs'],
   ['tools', 'studio-session-start-hook.mjs'],
+  ['tools', 'studio-delivery-gate-hook.mjs'],
+  ['tools', 'studio-universal-guard.mjs'],
 ];
 
 function findLatestBackupDir(paths) {
@@ -120,7 +123,7 @@ export function runUninstall({ kitRoot = KIT_ROOT, targetHome, restoreBackup = f
     removed.push('GEMINI.md (created by kit)');
   }
 
-  const hookStrip = stripHooksJsonKey(paths.hooksPath, HOOK_KEY_NAME);
+  const hookStrip = stripHooksJsonKey(paths.hooksPath, MANAGED_HOOK_KEYS);
   if (existsSync(paths.installStatePath)) {
     rmSync(paths.installStatePath, { force: true });
   }

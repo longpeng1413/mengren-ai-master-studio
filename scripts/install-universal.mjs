@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 export const BLOCK_START = '<!-- MENGREN-MASTER-STUDIO:START -->';
 export const BLOCK_END = '<!-- MENGREN-MASTER-STUDIO:END -->';
-export const GUARD_MARKERS = ['studio-universal-guard.mjs', 'studio-pre-tool-guard.mjs'];
+export const GUARD_MARKERS = ['studio-universal-guard.mjs', 'studio-pre-tool-guard.mjs', 'studio-delivery-gate-hook.mjs'];
 export const SUPPORTED_TARGETS = [
   'antigravity',
   'claude',
@@ -37,6 +37,7 @@ const THIS_DIR = dirname(fileURLToPath(new URL(import.meta.url)));
 export const KIT_ROOT = resolve(THIS_DIR, '..');
 export const BUNDLED_PLUGIN_SOURCE = join(KIT_ROOT, '01-核心毕业插件-c58860d78a25', 'mengren-master-studio');
 export const BUNDLED_UNIVERSAL_GUARD = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-universal-guard.mjs');
+export const BUNDLED_DELIVERY_GATE = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs');
 
 function ensureDir(dirPath) {
   mkdirSync(dirPath, { recursive: true });
@@ -74,6 +75,12 @@ export function resolveUniversalGuardScript(sourceRoot, homeDir = homedir()) {
   if (existsSync(globalGuard)) return globalGuard;
   if (existsSync(BUNDLED_UNIVERSAL_GUARD)) return BUNDLED_UNIVERSAL_GUARD;
   return join(sourceRoot, 'hooks', 'studio-pre-tool-guard.mjs');
+}
+
+export function resolveDeliveryGateScript(homeDir = homedir()) {
+  const globalGate = join(resolve(homeDir), '.gemini', 'config', 'tools', 'studio-delivery-gate-hook.mjs');
+  if (existsSync(globalGate)) return globalGate;
+  return BUNDLED_DELIVERY_GATE;
 }
 
 export function removeEntrySafely(targetPath) {
@@ -314,7 +321,7 @@ function statusAntigravity({ sourceRoot, homeDir }) {
   };
 }
 
-function installClaude({ sourceRoot, homeDir, mode, guardScript }) {
+function installClaude({ sourceRoot, homeDir, mode, guardScript, deliveryGateScript }) {
   const claudeDir = join(homeDir, '.claude');
   ensureDir(claudeDir);
   const mounted = mountSkills(sourceRoot, join(claudeDir, 'skills'), mode);
@@ -328,13 +335,30 @@ function installClaude({ sourceRoot, homeDir, mode, guardScript }) {
   const settingsPath = join(claudeDir, 'settings.json');
   const settings = readJsonOrEmpty(settingsPath);
   if (!settings.hooks || typeof settings.hooks !== 'object') settings.hooks = {};
+  const gateScript = deliveryGateScript || resolveDeliveryGateScript(homeDir);
   const existingPre = Array.isArray(settings.hooks.PreToolUse) ? settings.hooks.PreToolUse : [];
   const filteredPre = existingPre.filter((entry) => !isStudioHookEntry(entry));
   filteredPre.push({
     matcher: 'Bash',
-    hooks: [{ type: 'command', command: buildGuardCommand(guardScript, 'claude'), timeout: 5 }],
+    hooks: [{ type: 'command', command: `node "${gateScript}" --event pre-tool --host claude`, timeout: 8 }],
   });
   settings.hooks.PreToolUse = filteredPre;
+
+  const existingPost = Array.isArray(settings.hooks.PostToolUse) ? settings.hooks.PostToolUse : [];
+  const filteredPost = existingPost.filter((entry) => !isStudioHookEntry(entry));
+  filteredPost.push({
+    matcher: 'Bash|Edit|Write|MultiEdit',
+    hooks: [{ type: 'command', command: `node "${gateScript}" --event post-tool --host claude`, timeout: 8 }],
+  });
+  settings.hooks.PostToolUse = filteredPost;
+
+  const existingStop = Array.isArray(settings.hooks.Stop) ? settings.hooks.Stop : [];
+  const filteredStop = existingStop.filter((entry) => !isStudioHookEntry(entry));
+  filteredStop.push({
+    hooks: [{ type: 'command', command: `node "${gateScript}" --event stop --host claude`, timeout: 10 }],
+  });
+  settings.hooks.Stop = filteredStop;
+
   writeJsonPretty(settingsPath, settings);
 
   return {
@@ -363,15 +387,17 @@ function uninstallClaude({ sourceRoot, homeDir }) {
   let hookCleaned = false;
   if (existsSync(settingsPath)) {
     const settings = readJsonOrEmpty(settingsPath);
-    if (Array.isArray(settings?.hooks?.PreToolUse)) {
-      const nextPre = settings.hooks.PreToolUse.filter((entry) => !isStudioHookEntry(entry));
-      if (nextPre.length !== settings.hooks.PreToolUse.length) {
-        hookCleaned = true;
-        if (nextPre.length > 0) settings.hooks.PreToolUse = nextPre;
-        else delete settings.hooks.PreToolUse;
-        writeJsonPretty(settingsPath, settings);
+    for (const ev of ['PreToolUse', 'PostToolUse', 'Stop']) {
+      if (Array.isArray(settings?.hooks?.[ev])) {
+        const nextList = settings.hooks[ev].filter((entry) => !isStudioHookEntry(entry));
+        if (nextList.length !== settings.hooks[ev].length) {
+          hookCleaned = true;
+          if (nextList.length > 0) settings.hooks[ev] = nextList;
+          else delete settings.hooks[ev];
+        }
       }
     }
+    if (hookCleaned) writeJsonPretty(settingsPath, settings);
   }
   return { target: 'claude', ok: true, action: 'uninstalled', removedSkills, removedAgents, rulesCleaned, hookCleaned };
 }
@@ -1045,6 +1071,7 @@ export function runUniversalInstaller({
   const resolvedSource = resolve(sourceRoot || resolveDefaultSourceRoot(resolvedHome));
   const resolvedProject = projectDir ? resolve(projectDir) : '';
   const guardScript = resolveUniversalGuardScript(resolvedSource, resolvedHome);
+  const deliveryGateScript = resolveDeliveryGateScript(resolvedHome);
 
   if (action === 'export-web') {
     return exportWebPromptBundle({
@@ -1069,6 +1096,7 @@ export function runUniversalInstaller({
       projectDir: resolvedProject,
       mode,
       guardScript,
+      deliveryGateScript,
     });
   });
 

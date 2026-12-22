@@ -196,7 +196,7 @@
 
     <header class="hero">
       <div class="pill-row">
-        <span class="badge green">全平台多软件同步版 · v1.3.0（核心基线 c58860d78a25 · 33/33 回归全绿）</span>
+        <span class="badge green">全平台多软件同步 + 物理防绕过版 · v1.3.2（基于 v1.3.0 核心基线 c58860d78a25 · 33/33 回归 + 14 道红队物理硬锁全绿）</span>
         <span class="badge blue">脱敏跨机开源版 · Windows / macOS / Linux</span>
         <span class="badge gold">可自用 · 可直接传授他人</span>
       </div>
@@ -602,6 +602,10 @@
         <div class="card searchable" data-kw="跨窗 跨模型 断点 latest.json 权限不继承">
           <h3>6. 跨窗统一断点 &amp; 权限绝不继承</h3>
           <p>全链路统一校验 <code>.audit/checkpoints/latest.json</code> 与外部回执路径，已完结不误续、损坏明示告警，且绝不自动继承旧窗口资金/发布权限或令牌。</p>
+        </div>
+        <div class="card searchable" data-kw="v1.3.2 物理防绕过 三联铁门 PreToolUse PostToolUse Stop 全功能验收机器人 黑屏">
+          <h3>7. 物理三联铁门 + 全功能验收机器人硬锁（v1.3.2）</h3>
+          <p>在宿主生命周期强制挂载 <code>PreToolUse</code> / <code>PostToolUse</code> / <code>Stop</code> 钩子：拦截 Tauri 裸编译黑屏、防篡改证据与全局钩子、禁止用局部小探针顶替项目全功能验收机器人；测试版未跑通全功能验收机器人 100% 全绿前，物理阻断交付桌面与发布正式版，跳过终审直接打回返工！</p>
         </div>
       </div>
     </section>

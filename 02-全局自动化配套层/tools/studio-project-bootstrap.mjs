@@ -118,6 +118,7 @@ export function inspectProject(projectDir, overrides = {}) {
   const testCommands = [];
   const buildCommands = [];
   const verifyCommands = [];
+  const fullAcceptCommands = [];
   const moduleMap = [];
   const sensitiveBoundaries = [];
 
@@ -139,6 +140,11 @@ export function inspectProject(projectDir, overrides = {}) {
       if (pkg.scripts?.build) buildCommands.push('npm run build');
       if (pkg.scripts?.['verify:gate']) verifyCommands.push('npm run verify:gate');
       if (pkg.scripts?.['verify:doctor']) verifyCommands.push('npm run verify:doctor');
+      for (const [sName, sVal] of Object.entries(pkg.scripts || {})) {
+        if (/^(?:verify:(?:accept|full|all|e2e|robot)|test:(?:e2e|accept|full|all)|accept|e2e(?::full|:all|:robot)?)$/i.test(sName) || /e2e-robot|accept-robot/i.test(String(sVal || ''))) {
+          fullAcceptCommands.push(`npm run ${sName}`);
+        }
+      }
       if (pkg.main) entrypoints.push(pkg.main);
     } catch {}
   }
@@ -245,6 +251,7 @@ export function inspectProject(projectDir, overrides = {}) {
       build: overrides.buildCommands || [...new Set(buildCommands)],
       test: overrides.testCommands || [...new Set(testCommands)],
       verify: overrides.verifyCommands || [...new Set(verifyCommands)],
+      fullAccept: overrides.fullAcceptCommands || [...new Set(fullAcceptCommands)],
     },
     sensitiveBoundaries: overrides.sensitiveBoundaries || sensitiveBoundaries,
     releaseBoundaries: overrides.releaseBoundaries || [],
@@ -304,6 +311,9 @@ export function bootstrapProject(projectDir, overrides = {}) {
     const verifyLines = info.commands.verify.length
       ? info.commands.verify.map((c) => `- \`${c}\``).join('\n')
       : '- 驱动真实用户入口并读回可观察结果';
+    const fullAcceptLines = info.commands.fullAccept.length
+      ? info.commands.fullAccept.map((c) => `- \`${c}\``).join('\n')
+      : '- ⚠ 尚未配置全功能验收机器人：任何软件项目都必须设计并维护全功能验收机器人（如 `npm run verify:accept` / `scripts/e2e-robot.mjs`），在发布测试版后由 AI 自动全量跑通、自查自修至 100% 全绿后方可发正式版';
     const buildLines = info.commands.build.length
       ? info.commands.build.map((c) => `- \`${c}\``).join('\n')
       : '- 本项目为脚本/轻量工程，无需单独二进制构建';
@@ -328,6 +338,9 @@ ${testLines}
 
 ### 静态/门禁核查
 ${verifyLines}
+
+### 全功能验收机器人（测试版产出后、发正式版前必跑）
+${fullAcceptLines}
 
 ### 构建/打包入口
 ${buildLines}
@@ -368,7 +381,7 @@ ${boundaryLines}
 
 1. **继承全局宪章 + 独立业务边界**：本项目自动继承全局 \`mengren-master-studio\`（v1.3.0 基线 \`c58860d78a25\`）全自动研发治理引擎，但所有业务规则、历史错误与回归测试严格隔离在本项目内，严禁与其他项目串味。
 2. **跨模型/新窗口接手必读顺序**：开工前依次读取 ${info.existingRuleFiles.length ? info.existingRuleFiles.map((f) => `\`${f}\``).join(' → ') + ' → ' : '`AGENTS.md` → '}\`.agents/studio-project.json\` → \`${primaryVerifySkill.skillMdRel}\` → \`.audit/lessons-regression-index.json\` → \`.audit/checkpoints/latest.json\`（若有未完结任务优先经 \`studio-engine.mjs resume\` 校验代次锁并先核验外部结果后续跑；已完结不误续；损坏须显式核对，不继承旧窗口权限、令牌或敏感内容，绝不让老板重复讲背景）。
-3. **强制闭环与防假通过**：非纯问答任务必须通过全局引擎 \`studio-engine.mjs\` 完成「验收合同 \`intake\` → 首败留证 → 最小根因修复 → 回归固化 → 冻结复验 \`freeze-and-verify\` → 反事实经验沉淀 \`backfill-lesson\` → 交付终审 \`verify-delivery\`」；连续 2 次同类失败立即触发两败拆前提。
+3. **强制闭环、全功能验收机器人与防假通过**：非纯问答任务必须通过全局引擎 \`studio-engine.mjs\` 完成「验收合同 \`intake\` → 首败留证 → 最小根因修复 → 回归固化 → 冻结复验 \`freeze-and-verify\` → 反事实经验沉淀 \`backfill-lesson\` → 交付终审 \`verify-delivery\`」；任何软件项目都必须设计并维护「全功能验收机器人」，发布测试版后必须由 AI 跑通全功能验收机器人至 100% 全绿（查出问题自动修彻底重跑，严禁让老板在中间测试反馈），只有全部通过后才可发布正式版；连续 2 次同类失败立即触发两败拆前提。
 4. **本项目专属数据与发布红线**：
 ${(info.sensitiveBoundaries.length ? info.sensitiveBoundaries : ['遵守本项目既有 AGENTS.md / CLAUDE.md 的数据、密钥与发布边界，未经授权严禁改动生产环境或覆盖正式版本']).map((b) => `   - ${b}`).join('\n')}
 `;

@@ -2,6 +2,27 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v1.3.2] - 2026-12-21（物理级防绕过三联铁门 + 全功能验收机器人强制锁，核心基线 `c58860d78a25` 保持不变）
+
+### 根治“AI 绕过插件/跳过全功能验收机器人/交付未验半成品”的 14 道物理硬锁
+- **新增物理级三联生命周期钩子引擎（`02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs` + `hooks.fragment.json`）**：
+  - **`PreToolUse` 工具前硬拦截**（覆盖 `run_command`、`mcp_agy-fast_fast_run_checks` 及全部文件编辑/写入工具）：
+    1. 拦截 Tauri 项目裸跑 `cargo build --release` / `-r` / `--profile release`（防止漏掉 `custom-protocol` 编出连本地开发端口的黑屏空壳）；
+    2. 拦截未拿到本轮最终构建后真机回执、官方全功能验收机器人全绿凭证与 `freeze-and-verify` 绿灯前，向桌面/交付目录拷贝可执行产物（`.exe` / `.apk` 等）；
+    3. 拦截未跑通项目全功能验收机器人前直接执行正式发版/正式打包/上线部署命令；
+    4. 物理防篡改与自保护：禁止 AI 直接手写/修改 `.audit/verify-pass-*`、`delivery-qualified-*`、`runtime-verify-*`、`studio-gate-states`、删除 `.agents/studio-project.json`，或直接修改全局 `~/.gemini/config/hooks.json` 关闭监管。
+  - **`PostToolUse` 工作区级黑匣子账本 + Git 真实变更指纹**：
+    - 跨子智能体、跨 Shell 改码与跨 `/compact` 压缩共享工作区账本，改码或重编立刻废止旧验证通关印章；
+    - 免疫后台任务秒返“假通过”：不凭工具无报错就信以为真，只认磁盘真实防伪回执与有效 `exitCode === 0` 证据。
+  - **`Stop` 停机物理防盗门（`decision: "continue"` / Claude `decision: "block"`）**：
+    - AI 改码/构建/投放产物后试图停机交差时，强制核验建单、冻结单测、整单终审（`verify-delivery`）、受影响全端真机实测与官方全功能验收机器人全部绿灯；缺任一项直接物理打回返工（纯问答/只读零误伤，设 3 次防死循环熔断）。
+  - **不可伪造真机执行签发器（`--run-verified`）与全功能验收机器人强制锁**：
+    - 自动发现任意项目 `package.json` / `scripts/` / `.agents/studio-project.json` 中的官方全功能验收机器人（如 `npm run verify:accept`、`test:e2e`、`e2e-robot`），拒签 `doctor` / `--help` 与临时局部小探针（`probe-*.mjs`）顶替全功能机器人，并绑定源码指纹、产物 SHA-256 与 HMAC 防伪签名。
+- **全局铁律与跨宿主同步升级**：
+  - 全局规则（`studio-lifecycle-and-bootstrap.md`、`GEMINI.recommended.md`）与项目初始化模板（`studio-project-bootstrap.mjs`）强制写入「任何软件项目都必须设计并维护全功能验收机器人，发布测试版后必须全绿通过方可发布正式版，严禁让老板在中间测试反馈」；
+  - `scripts/install-universal.mjs` 同步为 Claude Code 接入 `PreToolUse` + `PostToolUse` + `Stop` 完整防绕过物理门禁；
+  - 新增 `tests/delivery-gate-hook.test.mjs`（14 项红队攻防场景全覆盖）及安装自检 `deliveryGateHooks`，`npm test` 13/13 全绿。
+
 ## [v1.3.1] - 2026-12-21（15 大口令离线手册、多 AI 部署命令与 Release 零滞后全仓对齐，核心基线 `c58860d78a25` 保持不变）
 
 ### 文档与发布同步补齐（核心插件 28 文件纯 LF 基线 `c58860d78a25` 与 33/33 官方回归 100% 保持一致）

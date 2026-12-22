@@ -8,9 +8,10 @@
   1. 重新生成最新全仓校验清单 `05-校验清单与安全声明/PACKAGE-SHA256SUMS.txt`；
   2. 运行 `npm test` 必须 **100% 全绿通过**（验证核心插件纯 LF 与精确 SHA-256、开源隐私脱敏 0 违规、跨机安装与无损回滚、批量接入）；
   3. 严禁使用 `git push --force`，仅正常 fast-forward 推送至 `origin main`。
-- **版本发布同步**：当 `package.json` 版本号或核心插件基线指纹升级时，必须同步：
-  1. 更新 `CHANGELOG.md`、权威哈希清单及 `README.md` / 离线 HTML 手册中的版本号与指纹；
-  2. 创建并推送对应 Git Tag（如 `v1.1.0`），同步发布 GitHub Latest Release 与更新仓库 About 简介，保证用户从 GitHub 网页右侧下载区和首页看到的全部是最新版。
+- **版本发布与 Release 零滞后同步（硬铁律）**：
+  1. 当 `package.json` 版本号、核心插件基线指纹升级，**或发版后又向 `main` 补充了用户可见的手册/口令/脚本/教程改动**时，严禁让 GitHub 右侧 Latest Release 的 `Source code (zip)` 滞留在旧提交上！
+  2. 必须同步更新 `CHANGELOG.md`、权威哈希清单及 `README.md` / 离线 HTML 手册，在**最新 `HEAD`** 上创建并推送对应 Git Tag（如 `v1.3.1`），同步发布 GitHub Latest Release 与更新仓库 About 简介；
+  3. 推送完成后必须执行实测校验 `git rev-parse origin/main === git rev-parse <latest-tag>^{}`，保证用户无论从首页、`git clone`、`Code → Download ZIP` 还是右侧 Releases 压缩包下载，拿到的 100% 是完全一致的最新版。
 
 ## 2. 核心冻结原件与开源隐私红线
 - `01-核心毕业插件-<shortId>/mengren-master-studio/` 必须 **100% 逐字节原封不动**保留经独立复审通过的纯 LF 冻结原件，不得在未完成正式升级与指纹重签的情况下零散修改其中单文件。

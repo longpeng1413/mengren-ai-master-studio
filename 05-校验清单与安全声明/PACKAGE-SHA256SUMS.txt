@@ -1,5 +1,5 @@
-# mengren-ai-master-studio · 开源仓库全文件 SHA-256 校验清单 (v1.3.0 / 基线 c58860d78a25)
-# GeneratedAt: 2026-12-22T00:11:51.927Z
+# mengren-ai-master-studio · 开源仓库全文件 SHA-256 校验清单 (v1.3.1 / 核心基线 c58860d78a25)
+# GeneratedAt: 2026-12-22T00:37:01.218Z
 # Core Plugin Tree SHA-256: c58860d78a25e8cb1836163abe573538ffa4718e13cfd7f6809f1e390400d659
 # Core Engine SHA-256: 1f56877764e8952eb4e12363bf07802357456d9d44d27582829ea4bfba92fa4c
 # Total Tracked Files (excluding self): 66
@@ -56,10 +56,10 @@ bfd7da395467fe249b14c4e07d2edce75838c9abbb84588d8ceee96fe75caeb1  一键更新�
 a8609df4985ccd922de0ed2154eea6c20146b765eca06551af6c25c433ddcb3f  一键检查环境.bat
 864cb5843ee712331acf033c35303829b53375a8391f79bdbd3254d8a76607b0  一键同步全部AI软件.bat
 e5aab30c90dfa282e0bcd4350df600aaa98cf041bce05e097bae09b4f63a1517  一键卸载与回滚.bat
-6763b469635182b35d29bbce61153ead31a33543089dd4f853675ba656874434  AGENTS.md
-2a622cb00427c192975bd51bf775c4e4a9ee7cd42e46bcaf1d827fb27990bf03  CHANGELOG.md
+c2c677861eb334d4a7835de57beade236ab1fb6c402e9e270ecd8bfed5f0abd3  AGENTS.md
+f91b968ccf90b698b0821c3fbb251c407f8953fd26c00998c2279ebb39e1e2eb  CHANGELOG.md
 dd81185b63f1196babb4d671f7b40dddbbbe90ba8de48d54e6a2a9911a41a284  LICENSE
-7a479d1984c0d0784dacfa9c5e036e589855fdc997827acb671671a7b0b27040  package.json
+e0ca9ebd3749cf86dd48b6e2fc3486d8c937e7b8f444e6a2286f7a11309a2cbf  package.json
 028c8c2746064ab66590200a998ab6b393840704e04998b5ba4b6b8a185ccd3c  README.md
 013c9101b4dd38d43ba10b6f1a63188f748578d63b4da07f418a3ba9b9c2aab3  scripts/bootstrap-batch.mjs
 7acf5a8e7f2375d442b13fad7a6e49aa0db65642dcbbb92c366c1237f41dae29  scripts/install-universal.mjs

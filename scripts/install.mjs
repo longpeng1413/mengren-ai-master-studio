@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
 import {
   adaptInstalledPluginPaths,
+  EXPECTED_PLUGIN_FILE_COUNT,
   HOOK_KEY_NAME,
   isCliArgError,
   isMainEntry,
@@ -112,7 +113,7 @@ export async function runInstall(options = {}) {
   } = options;
 
   const paths = resolveKitPaths({ kitRoot, targetHome });
-  process.stderr.write(`[install 1/5] 校验核心插件 28 文件与整树指纹 ${PLUGIN_SHORT_ID}...\n`);
+  process.stderr.write(`[install 1/5] 校验核心插件 ${EXPECTED_PLUGIN_FILE_COUNT} 文件与整树指纹 ${PLUGIN_SHORT_ID}...\n`);
   const sourceCheck = verifySourcePlugin(paths);
 
   if (dryRun) {

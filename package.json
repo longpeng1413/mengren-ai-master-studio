@@ -1,9 +1,9 @@
 {
   "name": "mengren-ai-master-studio",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "private": false,
   "type": "module",
-  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.4.1：实战照妖镜（正常态 vs 异常漏洞态一眼自检）+ GitHub Pages 免下载直看手册 + 五岗物理分权硬锁 + 六位一体实名播报 + GateStateV3 防绕过三联铁门（核心基线 v1.4.0 / 36/36 官方回归）+ 10 平台一键同步",
+  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.5.0：反假绿确定性审计器（audit-qa-report / audit-verify-skill）+ 42/42 官方回归 + 29 文件核心基线 1edc261ed073 + 实战照妖镜 + GitHub Pages 免下载直看手册 + 五岗物理分权硬锁 + 六位一体实名播报 + GateStateV3 防绕过三联铁门 + 10 平台一键同步",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"

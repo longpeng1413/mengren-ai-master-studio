@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   EXPECTED_ENGINE_SHA,
   EXPECTED_OFFICIAL_TEST_COUNT,
+  EXPECTED_PLUGIN_FILE_COUNT,
   EXPECTED_TREE_SHA,
   parseCliArgs,
   PLUGIN_DIR_NAME,
@@ -47,11 +48,11 @@ function runNode(scriptPath, args = []) {
   });
 }
 
-test(`1. 核心插件源件 28 文件纯 LF 与整树指纹 ${PLUGIN_SHORT_ID} 逐字节一致`, () => {
+test(`1. 核心插件源件 ${EXPECTED_PLUGIN_FILE_COUNT} 文件纯 LF 与整树指纹 ${PLUGIN_SHORT_ID} 逐字节一致`, () => {
   const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
   const res = verifySourcePlugin(paths);
   assert.equal(res.ok, true);
-  assert.equal(res.fileCount, 28);
+  assert.equal(res.fileCount, EXPECTED_PLUGIN_FILE_COUNT);
   assert.equal(res.pluginTreeSha256, EXPECTED_TREE_SHA);
   assert.equal(res.engineSha256, EXPECTED_ENGINE_SHA);
 });
@@ -65,12 +66,21 @@ test('2. 开源公开仓隐私脱敏、.gitattributes 纯LF锁与离线手册检
     { name: 'PRIVATE_DRIVES', re: /[DE]:\\(?:猛人|mengren-|交易指标)/i },
     { name: 'SECRET_TOKEN', re: /\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z\-_]{30,})\b/ },
     { name: 'PERSONAL_EMAIL', re: /[a-zA-Z0-9._%+-]+@(?:qq|163|126|gmail|outlook|hotmail)\.com/i },
+    { name: 'PRIVATE_DOMAIN_TERMS', re: /\b(?:23m|5h|secbars?)\b/i },
   ];
 
   const violations = [];
   for (const rel of files) {
-    if (rel.startsWith(`${PLUGIN_DIR_NAME}/`)) continue;
     if (rel === 'scripts/lib/kit-utils.mjs' || rel === 'tests/portable-kit.test.mjs') continue;
+    if (rel.startsWith(`${PLUGIN_DIR_NAME}/`)) {
+      if (rel.endsWith('/assets/logo.svg')) continue;
+      const text = readFileSync(join(KIT_ROOT, rel), 'utf8');
+      for (const pat of sensitivePatterns) {
+        if (pat.name === 'WINDOWS_ADMIN_PATH' || pat.name === 'PRIVATE_DIR') continue;
+        if (pat.re.test(text)) violations.push(`${rel}:${pat.name}`);
+      }
+      continue;
+    }
     const text = readFileSync(join(KIT_ROOT, rel), 'utf8');
     for (const pat of sensitivePatterns) {
       if (pat.re.test(text)) violations.push(`${rel}:${pat.name}`);
@@ -216,7 +226,7 @@ test('7. v1.4.0 物理分权/六位一体播报/引擎CLI 与 HTML 手册完整�
   assert.equal(JSON.parse(readPlugin('plugin.json')).version, PLUGIN_VERSION);
   assert.match(readPlugin('rules/AGENTS.md'), /六位一体实名播报/);
   assert.match(readPlugin('rules/AGENTS.md'), /五岗物理分权/);
-  assert.match(readPlugin('skills/pstack-mode/SKILL.md'), /6 条最常用一行命令速查/);
+  assert.match(readPlugin('skills/pstack-mode/SKILL.md'), /7 条最常用一行命令速查/);
   assert.match(readPlugin('skills/pstack-boss-brief/SKILL.md'), /六岗出场实名明细/);
   assert.match(readPlugin('agents/pstack-qa-monkey.md'), /probe-\*\.mjs/);
   assert.match(readPlugin('skills/pstack-clarify/SKILL.md'), /反拍马屁与先挑刺压力测试/);
@@ -259,8 +269,8 @@ test('7. v1.4.0 物理分权/六位一体播报/引擎CLI 与 HTML 手册完整�
   assert.match(readme, /v1\.4\.1/);
   assert.ok(readme.includes(PLUGIN_SHORT_ID));
   assert.match(readme, /六位一体实名播报/);
-  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '1.4.1');
-  assert.equal(PLUGIN_VERSION, '1.4.0');
+  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '1.5.0');
+  assert.equal(PLUGIN_VERSION, '1.5.0');
 });
 
 test('8. CLI --home 等价别名、未知参数/缺值强报错 exit 2 与 Junction 入口独立执行', () => {
@@ -469,4 +479,34 @@ test('10. v1.4.1 实战照妖镜 4 大子模块、第 16 条纠偏口令与 GitH
   assert.ok(html.includes(pagesUrl), '权威 HTML 必须包含 GitHub Pages 在线直看 URL');
   assert.match(readme, /实战照妖镜/);
   assert.match(readme, /16 大/);
+});
+
+test('11. v1.5.0 反假绿确定性审计与双单连坐永久保真门禁', () => {
+  const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
+  const readPlugin = (rel) => readFileSync(join(paths.srcPluginDir, rel), 'utf8');
+
+  const afgTestPath = join(paths.srcPluginDir, 'tests', 'anti-fake-green.test.mjs');
+  assert.equal(existsSync(afgTestPath), true, '冻结核心插件缺少 tests/anti-fake-green.test.mjs');
+  assert.match(readPlugin('tests/anti-fake-green.test.mjs'), /audit-qa-report/);
+  assert.match(readPlugin('skills/pstack-mode/scripts/studio-engine.mjs'), /audit-qa-report/);
+  assert.match(readPlugin('agents/pstack-qa-monkey.md'), /QA_SCRIPT_DEFECT/);
+  assert.match(readPlugin('agents/pstack-qa-monkey.md'), /audit-qa-report/);
+  assert.match(readPlugin('rules/AGENTS.md'), /总管二次独立核验红线/);
+  assert.match(readPlugin('rules/AGENTS.md'), /放水事故连坐双修闭环/);
+  assert.match(readPlugin('skills/pstack-verify-builder/SKILL.md'), /反假绿验证机器人四大铁律骨架/);
+  assert.match(readPlugin('skills/pstack-correct/SKILL.md'), /QA 放水假绿双修硬化闭环/);
+
+  const readme = readFileSync(join(KIT_ROOT, 'README.md'), 'utf8');
+  const html = readFileSync(
+    join(KIT_ROOT, '04-安装指南与方法论传授手册', '一图看懂-AI大师独立接管体系实战手册.html'),
+    'utf8',
+  );
+  for (const [label, content] of [
+    ['README.md', readme],
+    ['权威 HTML 手册', html],
+  ]) {
+    for (const token of ['v1.5.0', 'audit-qa-report', '42/42', '29', PLUGIN_SHORT_ID]) {
+      assert.ok(content.includes(token), `${label} 缺少 v1.5.0 必含标识: ${token}`);
+    }
+  }
 });

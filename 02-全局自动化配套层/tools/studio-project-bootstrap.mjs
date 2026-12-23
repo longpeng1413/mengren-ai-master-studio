@@ -394,7 +394,7 @@ ${buildLines}
 
 ## 3. Evidence & Regression（证据与防复发闭环）
 - 使用本机已安装的全局毕业引擎执行全闭环：
-  \`node "${FORMAL_ENGINE_PATH}" intake|freeze-and-verify|sync-regressions|backfill-lesson|verify-delivery\`
+  \`node "${FORMAL_ENGINE_PATH}" intake|audit-verify-skill|freeze-and-verify|audit-qa-report|sync-regressions|backfill-lesson|verify-delivery\`
 - 所有首败红灯、冻结校验、验证通过与历史错误回归统一沉淀在项目独立目录 \`.audit/\`，严禁与其他项目混用。
 
 ## 4. 数据安全与敏感边界
@@ -426,9 +426,9 @@ ${boundaryLines}
   const governanceRulePath = join(root, '.agents', 'rules', 'studio-governance.md');
   const ruleText = `# ${info.projectName} · 大师研发体系项目承接规则
 
-1. **继承全局宪章 + 独立业务边界**：本项目自动继承全局 \`mengren-master-studio\`（v1.4.0）全自动研发治理引擎，但所有业务规则、历史错误与回归测试严格隔离在本项目内，严禁与其他项目串味。
+1. **继承全局宪章 + 独立业务边界**：本项目自动继承全局 \`mengren-master-studio\`（v1.5.0）全自动研发治理引擎，但所有业务规则、历史错误与回归测试严格隔离在本项目内，严禁与其他项目串味。
 2. **跨模型/新窗口接手必读顺序**：开工前依次读取 ${info.existingRuleFiles.length ? info.existingRuleFiles.map((f) => `\`${f}\``).join(' → ') + ' → ' : '`AGENTS.md` → '}\`.agents/studio-project.json\` → \`${primaryVerifySkill.skillMdRel}\` → \`.audit/lessons-regression-index.json\` → \`.audit/checkpoints/latest.json\`（若有未完结任务优先经 \`studio-engine.mjs resume\` 校验代次锁并先核验外部结果后续跑；已完结不误续；损坏须显式核对，不继承旧窗口权限、令牌或敏感内容，绝不让老板重复讲背景）。
-3. **强制闭环、全功能验收机器人与防假通过**：非纯问答任务必须通过全局引擎 \`studio-engine.mjs\` 完成「验收合同 \`intake\` → 首败留证 → 最小根因修复 → 回归固化 → 冻结复验 \`freeze-and-verify\` → 反事实经验沉淀 \`backfill-lesson\` → 交付终审 \`verify-delivery\`」；任何软件项目都必须设计并维护「全功能验收机器人」，发布测试版后必须由 AI 跑通全功能验收机器人至 100% 全绿（查出问题自动修彻底重跑，严禁让老板在中间测试反馈），只有全部通过后才可发布正式版；连续 2 次同类失败立即触发两败拆前提。
+3. **强制闭环、全功能验收机器人与反假绿硬锁**：非纯问答任务必须通过全局引擎 \`studio-engine.mjs\` 完成「验收合同 \`intake\` → 验证技能静态审计 \`audit-verify-skill\` → 首败留证 → 最小根因修复 → 回归固化 → 冻结复验 \`freeze-and-verify\` → 反假绿报告审计 \`audit-qa-report\` → 反事实经验沉淀 \`backfill-lesson\` → 交付终审 \`verify-delivery\`」；任何软件项目都必须设计并维护「全功能验收机器人」，发布测试版后必须由 AI 跑通全功能验收机器人至 100% 全绿并经总管亲自核验最差 Top 3 极值与逐过程轨迹（查出问题自动修彻底重跑，放水事故双单连坐，严禁让老板在中间测试反馈），只有全部通过后才可发布正式版；连续 2 次同类失败立即触发两败拆前提。
 4. **本项目专属数据与发布红线**：
 ${(info.sensitiveBoundaries.length ? info.sensitiveBoundaries : ['遵守本项目既有 AGENTS.md / CLAUDE.md 的数据、密钥与发布边界，未经授权严禁改动生产环境或覆盖正式版本']).map((b) => `   - ${b}`).join('\n')}
 `;
@@ -469,7 +469,7 @@ ${(info.sensitiveBoundaries.length ? info.sensitiveBoundaries : ['不泄露密�
 
   const profileDoc = {
     schema: 1,
-    studioVersion: '69e4118b84d0',
+    studioVersion: '1edc261ed073',
     initializedAt: new Date().toISOString(),
     projectName: info.projectName,
     slug: info.slug,

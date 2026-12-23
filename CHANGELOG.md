@@ -2,6 +2,32 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v1.5.0] - 2026-12-23（反假绿确定性审计器 + QA 自证三栏与最差 Top 3 极值曝光 + 总管二次独立核验红线 + 放水事故双单连坐闭环，核心基线 `1edc261ed073`）
+
+### 核心升级（核心插件 29 文件纯 LF 冻结重签 · 官方回归 42/42 全绿 + 全套文档与 GitHub Pages 单源同步）
+- **核心插件升级（29 文件，纯 LF，其中 27 个核心文件逐字节一致，2 个路径自适应文件）**：
+  - 整树 SHA-256：`1edc261ed0734d2c9ec333d82a66e4328b09f05543c04655dbff14e81c70adbb`（短指纹 `1edc261ed073`）
+  - 核心引擎 `studio-engine.mjs` SHA-256：`e97513af6edd0ceb7234647985e3fa95e2a7311d36abba398b24838f02fdeab9`（短指纹 `e97513af6edd`，`16000+ 行`）
+  - 官方核心回归矩阵由 36 项升级至 **42 项（42/42 全绿）**：新增 `tests/anti-fake-green.test.mjs`（6 项反假绿确定性审计与静态脚本扫描回归，覆盖 4 类典型假绿事故的反事实拦截矩阵，0 fail / 0 skipped / 0 todo）。
+- **1. 确定性治理引擎新增反假绿审计器（`audit-qa-report` 5 类机械红灯拦截 + `verify-delivery` 自动挂载）**：
+  - `TELEMETRY_BLIND`：抓包/埋点探针未解析到有效请求（`observed === 0`）或未解析占比超标（`> 10%`）却做 `<= N` / `=== 0` 负向断言，直接判红；
+  - `PRECONDITION_SKIP_FAKE_GREEN`：交互断言目标控件未渲染/计数为 0 或步骤被跳过却标 `PASS`，直接判红；
+  - `BLACKBOX_AGGREGATE_ONLY`：连续拖拽、翻页、滚动等交互仅存起止值或区间汇总、缺少 `perStep` / `perPan` / `samples` 逐过程轨迹或轨迹步数不足，直接判红；
+  - `STALLED_OR_TAIL_DEAD`：连续交互后半段停滞死锁或非起手欠充，直接判红；
+  - `SAMPLING_WINDOW_TOO_SHORT`：稳定性观测窗口短于真实 UI 防抖/加载遮罩延迟、带早退 `earlyBreak` 标记或采样数不足，直接判红；
+  - `verify-delivery` 自动发现并经 `audit-qa-report` 机械复核项目 QA JSON 报告，严禁放水报告绕关交货。
+- **2. `audit-verify-skill` 新增 3 类测试脚本静态防放水扫描**：
+  - 自动剥离注释与字符串字面量后扫描验证机器人源码，精准拦截 `CONDITIONAL_SKIP_FAKE_GREEN`（`if (target && !ok) fail` 条件静默跳过）、`EARLY_BREAK_SAMPLING`（写死小步数 `break` / 短定长轮询绕过 UI 延迟）与 `BLIND_NEGATIVE_NETWORK_ASSERTION`（无正向基线的盲测负向断言），返回 `VERIFY_SCRIPT_FAKE_GREEN_RISK`。
+- **3. QA 混乱猴子升级「机器人自检优先（`QA_SCRIPT_DEFECT`）+ 反假绿自证三栏 + 最差 Top 3 极值曝光」**：
+  - 上机前或遇异常极值时先审查测试脚本自身是否存在放水漏洞，发现即定性 `ISSUES (QA_SCRIPT_DEFECT)` 硬阻断；
+  - 每次真机/E2E 验收汇报强制出示「探针活性铁证（`observed > 0` 且未解析占比 `<= 10%`）+ 最差 Top 3 极值原貌与逐过程轨迹 + 前置条件命中率（`found / total`，`< 100%` 即 FAIL）」，禁止只报汇总或聚合区间掩盖劣质样本。
+- **4. 总管二次独立核验红线 + 放水事故双单连坐闭环**：
+  - 转报 QA `PASS` 给老板前，研发总管必须亲自核实 `studio-engine.mjs audit-qa-report` 绿灯并目检最差 Top 3 极值与逐过程轨迹，杜绝“传声筒式盲信”；
+  - 凡发生“真实异常但脚本报 PASS”的放水事故，按 `pstack-correct` 同步立单 A（修产品真根因）+ 单 B（修脚本放水漏洞并补破坏性反事实单测经 `backfill-lesson` 落盘），双单全绿方准放行；`pstack-verify-builder` 同步落盘「反假绿验证机器人四大铁律骨架」。
+- **5. 全套文档、交互实战手册（GitHub Pages 单源同步）与仓库契约门禁同步升级**：
+  - 同步升级 `README.md`、《快速开始导览》、《隐私脱敏与已知边界声明》、《核心方法论讲义》、《跨电脑部署教程》与离线/在线交互手册（新增第 8 项反假绿代码硬锁、照妖镜第 9 项体检与强化 `#p16` 质问口令）；
+  - `tests/portable-kit.test.mjs` 新增第 11 项 v1.5.0 反假绿确定性审计与双单连坐永久保真门禁，并同步重签全仓 `PACKAGE-SHA256SUMS.txt`。
+
 ## [v1.4.1] - 2026-12-22（实战照妖镜 + 第 16 条纠偏口令 + GitHub Pages 免下载直看单源门禁，核心基线 `69e4118b84d0` 保持不变）
 
 ### 新增能力（核心毕业插件 28 文件 `69e4118b84d0` 与 36/36 官方回归 100% 逐字节保持不变 · 仓库测试 31/31 全绿）

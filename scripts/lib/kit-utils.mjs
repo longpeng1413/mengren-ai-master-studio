@@ -15,16 +15,16 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const PLUGIN_VERSION = '1.4.0';
+export const PLUGIN_VERSION = '1.5.0';
 export const EXPECTED_TREE_SHA =
-  '69e4118b84d06d8e5b8d240c77c96814916039700ca0cc809a7f191c996b36c9';
+  '1edc261ed0734d2c9ec333d82a66e4328b09f05543c04655dbff14e81c70adbb';
 export const PLUGIN_SHORT_ID = EXPECTED_TREE_SHA.slice(0, 12);
 export const PLUGIN_DIR_NAME = `01-核心毕业插件-${PLUGIN_SHORT_ID}`;
 export const APPROVED_MANIFEST_NAME = `approved-plugin-files-sha256-${PLUGIN_SHORT_ID}.json`;
 export const EXPECTED_ENGINE_SHA =
-  '784979c8e62573dbe64f66c0edcb4e09912b76a8f223d23e8cd9bbea6ad89d7f';
-export const EXPECTED_PLUGIN_FILE_COUNT = 28;
-export const EXPECTED_OFFICIAL_TEST_COUNT = 36;
+  'e97513af6edd0ceb7234647985e3fa95e2a7311d36abba398b24838f02fdeab9';
+export const EXPECTED_PLUGIN_FILE_COUNT = 29;
+export const EXPECTED_OFFICIAL_TEST_COUNT = 42;
 export const ORIGINAL_ADMIN_PLUGIN_DIR =
   'C:\\Users\\Administrator\\.gemini\\config\\plugins\\mengren-master-studio';
 export const HOOK_KEY_NAME = 'mengren-studio-session-context';

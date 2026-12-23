@@ -23,13 +23,14 @@ description: 猛人大师研发总管主控技能（土豆姐 poteto-mode 汉化
 - **定位引擎脚本**：直接根据当前会话 `<skills>` 列表中 `pstack-mode` 的 `SKILL.md` 所在目录，定位同级 `scripts/studio-engine.mjs` 执行命令，无需用户提示路径。
 - **一句大白话转逐条可验合同与动态修订**：开工即调用 `generateOnePageContract`（`intake <projectDir> "<需求>"`），逐条拆解满足条件、禁止行为、影响平台与核验方式（只读约束独立优先于任务分类）；中途补充限制调用 `amendOnePageContract`（`intake --amend`）沿用原任务递增修订号并自动废止旧验证结论。
 - **多窗口隔离、断线核对与自动检查点**：通过 `acquireStudioLease` / `saveStudioCheckpoint` / `resumeStudioCheckpoint` 获取原子租约与递增 `generation`，恢复时核对本次任务与文件内容或有效回执（严禁仅凭旧同名文件存在盲判已完成），仅重跑漂移与新增限制项。
-- **防假绿冻结验证、显式入口核验、反事实校核与交付包自检**：调用 `freezeAndVerifyCandidate` 拦截 `SKIP`/`TODO`、零真实通过、仅查语法、漏跑首败目标及缺失/损坏的仓库必跑回归（任一后续失败立即废止同任务旧合格）；`syncProjectRegressionGate` 将回归固化进项目仓库门禁；`backfillStudioLesson` 自动完成首败+修后+沙箱重引入旧错必败三联校核；最终必须经 `evaluateTaskDelivery`（`verify-delivery`）或 `runAutonomousTaskCycle`（`auto-cycle`）逐项核对需求条款、每个显式指定交付入口的真实可观察结果（含多入口、写错文件/旧制品哨兵核查、授权范围内安全沙箱补测及缺权/不安全 Fail-Closed）、影响端、冻结业务制品与本轮真实测试一致后输出三行老板简报；交付打包产物须经 `verify-bundle` 校验文件集合与逐文件 SHA-256（交互次数通过 `record-interaction` 如实记账不写死 0）。
+- **防假绿冻结验证、显式入口核验、反事实校核、机械反假绿审计与交付包自检**：调用 `freezeAndVerifyCandidate` 拦截 `SKIP`/`TODO`、零真实通过、仅查语法、漏跑首败目标及缺失/损坏的仓库必跑回归（任一后续失败立即废止同任务旧合格）；`audit-verify-skill` 除核查或自动补齐项目验证技能与功能地图外，同步静态扫描验证脚本放水风险；`syncProjectRegressionGate` 将回归固化进项目仓库门禁；`backfillStudioLesson` 自动完成首败+修后+沙箱重引入旧错必败三联校核；`audit-qa-report` 作为机械反假绿审计器硬拦截 `TELEMETRY_BLIND` / `PRECONDITION_SKIP_FAKE_GREEN` / `BLACKBOX_AGGREGATE_ONLY` / `STALLED_OR_TAIL_DEAD` / `SAMPLING_WINDOW_TOO_SHORT` 五类假绿报告；最终必须经 `evaluateTaskDelivery`（`verify-delivery`）或 `runAutonomousTaskCycle`（`auto-cycle`）在放行前强制对项目真机/QA JSON 报告执行 `audit-qa-report`，并逐项核对需求条款、每个显式指定交付入口的真实可观察结果（含多入口、写错文件/旧制品哨兵核查、授权范围内安全沙箱补测及缺权/不安全 Fail-Closed）、影响端、冻结业务制品与本轮真实测试一致后输出三行老板简报；交付打包产物须经 `verify-bundle` 校验文件集合与逐文件 SHA-256（交互次数通过 `record-interaction` 如实记账不写死 0）。
 - **通用插件边界**：全局插件仅承载跨项目通用研发治理机制，具体行业业务约束一律保留在对应项目仓库规则中。
 
-### 6 条最常用一行命令速查（`--help` / `-h` 可随时查全量用法）
+### 7 条最常用一行命令速查（`--help` / `-h` 可随时查全量用法）
 - **开工立合同（支持 `--project` 别名）**：`node studio-engine.mjs intake --project <dir> "需求描述"`
 - **中途追加限制（`--amend` 不吞位置参数，`--contract` 自动解析 `taskId`）**：`node studio-engine.mjs intake --amend <dir> "补充要求" --contract <dir>/.audit/contract-<taskId>.json`
 - **冻结源码并跑真实验证**：`node studio-engine.mjs freeze-and-verify --project <dir> --contract <dir>/.audit/contract-<taskId>.json --cmd node --arg --test`
+- **真机/QA 报告机械反假绿审计**：`node studio-engine.mjs audit-qa-report --project <dir> --report <report.json>`
 - **交付总验收与三行简报**：`node studio-engine.mjs verify-delivery --project <dir> --contract <dir>/.audit/contract-<taskId>.json`
 - **保存带租约检查点**：`node studio-engine.mjs checkpoint --project <dir> --contract <dir>/.audit/contract-<taskId>.json --coord-dir <coord> --resource <res> --token <tok> --generation <n> --phase in_progress --next "下一步"`
 - **断线/换窗安全续跑**：`node studio-engine.mjs resume --project <dir> --coord-dir <coord> --resource <res> --owner <win> --can-write --can-exec`
@@ -38,6 +39,8 @@ description: 猛人大师研发总管主控技能（土豆姐 poteto-mode 汉化
 - **五岗物理分权红线**：实质改码任务严禁总管绕过 `pstack-builder` / `pstack-qa-monkey` / `pstack-comment-sicko` 自写自验，全程受全局 `PostToolUse` + `Stop` 物理分权钩子实名记账核验；跨模块/架构改动先派 `pstack-architect` 定边界。
 - **六位一体实名点将播报**：向老板播报进展、派单、卡点与完工简报时，必须实名交代 **1. 研发总管(`pstack-mode`)、2. 首席架构师(`pstack-architect`)、3. 主力研发大师(`pstack-builder`)、4. 真机混乱猴子(`pstack-qa-monkey`)、5. 代码除草园丁(`pstack-comment-sicko`)、6. 确定性治理引擎(`studio-engine.mjs`)** 各自做了什么、发现了什么、通过了哪道门禁，严禁笼统自称“我完成了”。
 - **异常即红灯**：任何测试、门禁或真机探针超时、报错或被 `kill` 强杀立即废止旧绿灯，必须修通重跑全绿后方可放行。
+- **总管二次独立核验红线（终结传声筒盲信）**：研发总管在把 `pstack-qa-monkey` 的 `PASS` 转报老板前，必须亲自执行只读交叉核验——核对 `studio-engine.mjs audit-qa-report` 返回绿灯并人工目检「反假绿自证三栏」中的最差 Top 3 极值与逐过程样本；未经二次核验直接转述 QA 假绿视为总管失职红线。
+- **放水事故连坐与双修闭环**：一旦复核或用户发现「肉眼异常但自动化报 PASS」，强制同时立两张 P0 单并双轨闭环——**单 A** 修产品代码真根因；**单 B** 修测试机器人放水漏洞并为该假绿形态补齐破坏性反事实单测（喂入假绿报告/坏场景证明新门禁 100% 拦死），经 `studio-engine.mjs backfill-lesson` 落盘后方准放行。
 - **隔离大输出**：长日志扫描、全仓盘点、多张高清截图视觉核验一律通过 `invoke_subagent` 委托给子智能体，主会话只收精炼结论与证据路径。
 - **新鲜工人原则**：重试或下一独立子任务优先派全新的 `pstack-builder` / `pstack-qa-monkey`，附上明确目标、文件范围、数据结构与通过标准，避免旧上下文思维定势污染。
 - **你对交付负总责**：总管必须亲自核对子智能体的 `git diff` 与真机证据文件确实存在且全绿，严禁盲信子智能体口头“已完成”。

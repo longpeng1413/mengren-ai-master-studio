@@ -4679,6 +4679,1368 @@ export function backfillStudioLesson({
   return { ok: true, indexPath, totalLessons: list.length, item };
 }
 
+const ENGINE_INTERNAL_AUDIT_FILE_RE =
+  /^(?:contract|verify-latest|verify-pass|verify-unexecuted|debug-verify|first-failure|first-requirement-failure|first-entrypoint-failure|entrypoint-evidence|requirement-evidence|delivery-qualified|gap-report|rework-feedback|premise-check|frozen-manifest|lessons-index|lessons-regression-index|regression-gate|qa-audit)(?:-.+)?\.json$/i;
+const QA_REPORT_FILENAME_RE =
+  /^(?:verify-.+-evidence|.*(?:qa|e2e|robot|monkey|chaos|acceptance).*report.*|runtime-verify-.*|qa-evidence-.*)\.json$/i;
+const QA_POSITIVE_TELEMETRY_KEY_RE =
+  /^(?:totalObserved|totalBackendReqs|totalBackendRequests|totalRequests|totalReqs|observedRequests|observedReqs|observedEvents|capturedRequests|capturedEvents|matchedEvents|networkEvents|totalNetworkRequests|requestsObserved|backendRequestsTotal|httpRequestsObserved|wsMessagesObserved|telemetryCount)$/i;
+const QA_NEGATIVE_NET_KEY_RE =
+  /^(?:maxRequests|forbiddenRequests|forbiddenReqs|forbiddenEndpointReqs|prohibitedRequests|prohibitedReqs|blockedRequests|blockedReqs|restPollCount|restPolls|leakedRequests|leakedReqs|stormRequests|unexpectedRequests|unauthorizedRequests|redundantRequests|duplicateRequests|pollCount|rateLimit429Count)$/i;
+const QA_UNRESOLVED_RATIO_KEY_RE = /^(?:unresolvedRatio|unparsedRatio|parseErrorRatio|droppedRatio)$/i;
+const QA_UNRESOLVED_COUNT_KEY_RE = /^(?:unresolvedCount|unparsedCount|parseErrorCount|droppedCount)$/i;
+const QA_RESOLVED_COUNT_KEY_RE = /^(?:resolvedCount|parsedCount|matchedCount|validCount)$/i;
+const QA_NET_SEMANTIC_TEXT_RE =
+  /(?:network|http|api|rest|fetch|xhr|backend|request|req\b|reqs\b|poll|storm|forbidden|leak|rate.?limit|网络|接口|请求|轮询|风暴|禁连|偷连)/i;
+const QA_NEGATIVE_EVENT_HAD_HAS_RE =
+  /^(?:had|has)(?:Error|Errors|Fail|Failure|Failures|Crash|Crashes|Exception|Exceptions|Leak|Leaks|Timeout|Timeouts|Warn|Warning|Warnings|Conflict|Conflicts|Drift|Drifts|Alert|Alerts|Defect|Defects|Bug|Bugs|Stall|Stalls|Retry|Retries|Fallback|Fallbacks|Overflow|Dropped|Reject|Rejected|Violation|Violations|Blank|Empty|NaN|Null|Undefined|Duplicate|Duplicates|Loop|Storm|Block|Blocked)/i;
+const QA_PRECONDITION_ZERO_COUNT_KEY_RE =
+  /^(?:targetFoundCount|foundCount|matchedTargets|matchedTargetCount|testedCount|executedCount|executedSteps|verifiedCount|assertedCount|candidatesFound)$/i;
+const QA_NEGATIVE_COUNT_LABEL_RE =
+  /(?:error|fail|warn|leak|skip|poll|forbidden|violation|crash|timeout|retry|conflict|drift|alert|defect|bug|duplicate|storm|blocked|unresolved|dropped)/i;
+const QA_CONTINUOUS_ACTION_TEXT_RE =
+  /(?:pan|drag|scroll|swipe|continuous|stress|soak|poll|loop|burst|rapid|flick|拖拽|连拖|翻页|滚动|轮询|长按|压测|狂切)/i;
+const QA_TRACE_ARRAY_KEY_RE =
+  /^(?:perStep|perPan|samples|frames|trace|iterationsLog|stepLogs|panLogs|history|timeline|series|records)$/i;
+const QA_RANGE_STRING_RE = /^\s*\d+(?:\.\d+)?\s*[~～\-–—]\s*\d+(?:\.\d+)?(?:\s*[a-zA-Z%]+)?\s*$/;
+const QA_RANGE_META_KEY_RE =
+  /^(?:id|taskId|version|date|time|timestamp|createdAt|updatedAt|recordedAt|startedAt|finishedAt|commit|sha|hash|iso|month|year|build|platform|os|arch|nodeVersion)$/i;
+const QA_RANGE_METRIC_KEY_RE =
+  /(?:range|bars|span|count|ms|latency|fps|size|offset|earliest|window|value|metric|duration|delta|pan|step|scroll|drag|load)/i;
+const QA_SNAP_DIFF_KEYS = [
+  'earliest', 'earliestTime', 'firstTime', 'startTime', 'oldestTime', 'minTime',
+  'barCount', 'bars', 'loadedCount', 'totalBars', 'scrollLeft', 'scrollTop',
+  'offset', 'cursor', 'page', 'viewportStart', 'visibleRange',
+];
+const QA_DELTA_KEYS = ['delta', 'deltaX', 'deltaY', 'deltaBars', 'newBars', 'addedBars', 'shift', 'offsetDelta'];
+const QA_PROGRESS_BOOL_KEYS = ['advanced', 'moved', 'changed', 'progressed', 'loadedMore'];
+const QA_STALL_BOOL_KEYS = ['stalled', 'noChange', 'frozen'];
+const QA_WINDOW_ACTUAL_KEYS = ['sampleWindowMs', 'observeWindowMs', 'waitWindowMs', 'pollWindowMs', 'captureWindowMs', 'totalWaitMs'];
+const QA_WINDOW_REQUIRED_KEYS = ['expectedDelayMs', 'debounceMs', 'maskDelayMs', 'loadingDelayMs', 'minWindowMs', 'requiredWindowMs', 'uiDelayMs'];
+const QA_PASS_STATUS_RE = /^(?:pass|passed|ok|success|succeeded|green)$/i;
+const QA_FAIL_OR_SKIP_STATUS_RE = /^(?:fail|failed|error|errored|skip|skipped|blocked|unverified|warn|warning|pending|aborted|red)$/i;
+const SCRIPT_PRECONDITION_VAR_RE =
+  /^(?:(?:had|has)[A-Z_][A-Za-z0-9_]*|found[A-Z0-9_]?[A-Za-z0-9_]*|targetFound|elementFound|isPresent|isVisible|targetPresent|targetExists|btn|button|targetBtn|el|element|locator|selector|panel|dialog|modal|trigger|control)$/i;
+const SCRIPT_NET_NEG_VAR_RE =
+  /(?:forbiddenReq\w*|prohibitedReq\w*|blockedReq\w*|leakedReq\w*|restPoll\w*|pollCount\w*|stormReq\w*|unexpectedReq\w*|unauthorizedReq\w*|redundantReq\w*|duplicateReq\w*|rateLimit429\w*|extraReq\w*|spuriousReq\w*|backendPoll\w*|apiPoll\w*|httpPoll\w*|netReq\w*|restReq\w*|reqCount\w*|requestCount\w*|requests\.length)/i;
+const SCRIPT_NET_POS_VAR_RE =
+  /(?:totalObserved|totalBackendReq\w*|totalReq\w*|observedReq\w*|observedEvent\w*|capturedReq\w*|capturedEvent\w*|matchedEvent\w*|networkEvent\w*|totalNetworkReq\w*|requestsObserved|backendRequestsTotal|httpRequestsObserved|wsMessagesObserved|telemetryCount|allRequests\.length|captured\.length|observed\.length|networkLogs\.length)/i;
+const SCRIPT_ASYNC_SAMPLING_CTX_RE =
+  /\b(?:sleep|wait|delay|setTimeout|poll|sample|sampling|mask|loading|debounce|overlay|spinner|toast|observe|frame|tick|raf|requestAnimationFrame|waitForTimeout|waitForSelector)\b/i;
+const SCRIPT_VERIFY_FILE_RE = /^(?:verify-.*|.*(?:robot|e2e|qa-gate|acceptance).*)\.(?:mjs|js|cjs|ts)$/i;
+const JS_PREV_REGEX_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'else', 'do', 'yield', 'await',
+]);
+
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function pickFirstFiniteNumber(obj, keys) {
+  if (!isPlainObject(obj)) return null;
+  for (const k of keys) {
+    if (typeof obj[k] === 'number' && Number.isFinite(obj[k])) return obj[k];
+  }
+  return null;
+}
+
+function summarizeViolationsByCode(violations) {
+  const summary = {};
+  for (const v of violations) {
+    summary[v.code] = (summary[v.code] || 0) + 1;
+  }
+  return summary;
+}
+
+function normalizePathKey(p) {
+  const abs = resolve(p);
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
+export function discoverProjectQaReports(projectDir, extraAuditDir = '') {
+  const dirs = [];
+  const seenDirs = new Set();
+  const pushDir = (d) => {
+    if (!d) return;
+    const abs = resolve(d);
+    const key = normalizePathKey(abs);
+    if (seenDirs.has(key) || !existsSync(abs)) return;
+    seenDirs.add(key);
+    dirs.push(abs);
+  };
+  if (projectDir) pushDir(join(resolve(projectDir), '.audit'));
+  if (extraAuditDir) pushDir(extraAuditDir);
+
+  const found = [];
+  const seenFiles = new Set();
+  const walk = (dir, depth) => {
+    if (depth > 2) return;
+    let entries = [];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const name = ent.name;
+      const full = join(dir, name);
+      let lst;
+      try {
+        lst = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
+      if (lst.isDirectory()) {
+        if (name === 'checkpoints' || name === 'node_modules' || /^isolated-/i.test(name)) continue;
+        if (depth < 2) walk(full, depth + 1);
+        continue;
+      }
+      if (!lst.isFile()) continue;
+      if (ENGINE_INTERNAL_AUDIT_FILE_RE.test(name)) continue;
+      if (!QA_REPORT_FILENAME_RE.test(name)) continue;
+      const key = normalizePathKey(full);
+      if (!seenFiles.has(key)) {
+        seenFiles.add(key);
+        found.push(full);
+      }
+    }
+  };
+  for (const d of dirs) walk(d, 0);
+  found.sort();
+  return found;
+}
+
+function extractNodeTelemetry(node, maxDepth = 0) {
+  const out = { hasPositiveField: false, maxPositiveCount: -1, positiveFields: [] };
+  if (!isPlainObject(node)) return out;
+  const visit = (obj, depth) => {
+    if (!isPlainObject(obj)) return;
+    for (const [k, v] of Object.entries(obj)) {
+      if (QA_POSITIVE_TELEMETRY_KEY_RE.test(k) && typeof v === 'number' && Number.isFinite(v)) {
+        out.hasPositiveField = true;
+        if (v > out.maxPositiveCount) out.maxPositiveCount = v;
+        out.positiveFields.push({ key: k, value: v });
+      } else if (depth < maxDepth && isPlainObject(v) && /^(?:telemetry|network|metrics|summary|networkTelemetry|probe|stats)$/i.test(k)) {
+        visit(v, depth + 1);
+      }
+    }
+  };
+  visit(node, 0);
+  return out;
+}
+
+function resolveNodeClaimedPass(node, inheritedPass) {
+  if (!isPlainObject(node)) return false;
+  if (node.ok === false || node.passed === false) return false;
+  for (const k of ['status', 'result', 'verdict', 'state']) {
+    if (typeof node[k] === 'string' && QA_FAIL_OR_SKIP_STATUS_RE.test(node[k].trim())) return false;
+  }
+  if (node.ok === true || node.passed === true) return true;
+  for (const k of ['status', 'result', 'verdict', 'state']) {
+    if (typeof node[k] === 'string' && QA_PASS_STATUS_RE.test(node[k].trim())) return true;
+  }
+  return Boolean(inheritedPass);
+}
+
+function getNodeDescriptorText(node) {
+  if (!isPlainObject(node)) return '';
+  const parts = [];
+  for (const k of ['name', 'title', 'action', 'step', 'check', 'assertion', 'label', 'desc', 'description', 'scenario', 'mode', 'kind', 'type', 'id', 'metric']) {
+    if (typeof node[k] === 'string' && node[k].trim()) parts.push(node[k].trim());
+  }
+  return parts.join(' ');
+}
+
+function isRangeLiteralValue(key, val) {
+  if (typeof val !== 'string' || QA_RANGE_META_KEY_RE.test(key)) return false;
+  if (!QA_RANGE_STRING_RE.test(val)) return false;
+  if (/[~～–—]/.test(val)) return true;
+  if (QA_RANGE_METRIC_KEY_RE.test(key)) return true;
+  const m = /^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(val);
+  if (m && Number(m[1]) >= 1900 && Number(m[1]) <= 2100 && Number(m[2]) >= 1 && Number(m[2]) <= 12) return false;
+  return /[a-zA-Z%]\s*$/.test(val);
+}
+
+function hasMinMaxAggregatePair(node) {
+  const mins = new Set();
+  const maxs = new Set();
+  for (const [k, v] of Object.entries(node)) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    const minM = /^min([A-Z_][A-Za-z0-9_]*)$/.exec(k);
+    if (minM) mins.add(minM[1].toLowerCase());
+    const maxM = /^max([A-Z_][A-Za-z0-9_]*)$/.exec(k);
+    if (maxM) maxs.add(maxM[1].toLowerCase());
+  }
+  for (const m of mins) {
+    if (maxs.has(m)) return true;
+  }
+  return false;
+}
+
+function detectNegativeNetworkAssertion(node) {
+  const negativeKeys = [];
+  for (const [k, v] of Object.entries(node)) {
+    if (!QA_NEGATIVE_NET_KEY_RE.test(k)) continue;
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      negativeKeys.push(`${k}=${v}`);
+    } else if (
+      isPlainObject(v) &&
+      (typeof v.max === 'number' || typeof v.limit === 'number' || typeof v.expected === 'number' || typeof v.actual === 'number' || typeof v.observed === 'number')
+    ) {
+      negativeKeys.push(k);
+    }
+  }
+  if (negativeKeys.length > 0) return negativeKeys;
+
+  const desc = getNodeDescriptorText(node);
+  if (!desc || !QA_NET_SEMANTIC_TEXT_RE.test(desc)) return [];
+  const op = typeof node.operator === 'string' ? node.operator.trim().toLowerCase() : '';
+  if (/^(?:>|>=|gt|gte|!=|!==)$/.test(op)) return [];
+  const hasBoundField =
+    node.expected === 0 ||
+    typeof node.limit === 'number' ||
+    typeof node.max === 'number' ||
+    typeof node.lte === 'number' ||
+    (/^(?:<=|<|lte|lt|===|==|eq)$/.test(op) && typeof node.expected === 'number' && node.expected >= 0);
+  const hasBoundText = /(?:<=|<|===?\s*0|不超过|为\s*0|零请求|无偷连|无轮询|禁止请求)/i.test(desc);
+  if (hasBoundField || hasBoundText) return [`semantic:${desc.slice(0, 60)}`];
+  return [];
+}
+
+function findTraceArrayOnNode(node) {
+  for (const [k, v] of Object.entries(node)) {
+    if (QA_TRACE_ARRAY_KEY_RE.test(k) && Array.isArray(v)) {
+      return { key: k, arr: v };
+    }
+  }
+  for (const subKey of ['result', 'data', 'details']) {
+    if (isPlainObject(node[subKey])) {
+      for (const [k, v] of Object.entries(node[subKey])) {
+        if (QA_TRACE_ARRAY_KEY_RE.test(k) && Array.isArray(v)) {
+          return { key: `${subKey}.${k}`, arr: v };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function auditTraceSequence({ arr, parentNode, source, location, cfg, pushViolation }) {
+  if (!Array.isArray(arr) || arr.length === 0) return;
+  if (!arr.every((it) => isPlainObject(it))) return;
+
+  const minBaseline =
+    typeof parentNode?.minBarsBaseline === 'number' && Number.isFinite(parentNode.minBarsBaseline)
+      ? parentNode.minBarsBaseline
+      : cfg.minBarsBaseline;
+  const planned = pickFirstFiniteNumber(parentNode, ['plannedPans', 'expectedSteps', 'totalPans', 'dragCount', 'scrollCount']);
+  const allowShortHistory = parentNode?.expectedShortHistory === true;
+
+  let earlyUnderfillHit = false;
+  for (let i = 0; i < arr.length; i++) {
+    const it = arr[i];
+    if (it.underfilled === true || it.partialPage === true || it.truncatedEarly === true) {
+      earlyUnderfillHit = true;
+      pushViolation({
+        code: 'STALLED_OR_TAIL_DEAD',
+        subcode: 'EARLY_UNDERFILL_BOUNDARY',
+        source,
+        location: `${location}[${i}]`,
+        message: `轨迹第 ${i + 1} 步出现欠充或过早截断标记`,
+        fixHint: '核查分页/拉取逻辑与首屏初始化条数，严禁将欠充截断记为通过',
+        evidence: { index: i, underfilled: it.underfilled, partialPage: it.partialPage, truncatedEarly: it.truncatedEarly },
+      });
+      break;
+    }
+    const atBoundary = it.reachedStart === true || it.reachedEnd === true || it.atBoundary === true;
+    if (atBoundary && !allowShortHistory && it.expectedShortHistory !== true) {
+      const loaded = pickFirstFiniteNumber(it, ['bars', 'barCount', 'loadedCount', 'loadedBars', 'totalBars', 'count', 'itemsCount', 'fetchedCount']);
+      if ((loaded !== null && loaded < minBaseline) || (i <= 1 && planned !== null && planned >= 4)) {
+        earlyUnderfillHit = true;
+        pushViolation({
+          code: 'STALLED_OR_TAIL_DEAD',
+          subcode: 'EARLY_UNDERFILL_BOUNDARY',
+          source,
+          location: `${location}[${i}]`,
+          message:
+            i <= 1
+              ? `轨迹前 2 步即过早触发到顶边界 (${loaded !== null ? `loaded=${loaded} < ${minBaseline}` : `planned=${planned}`})`
+              : `轨迹第 ${i + 1} 步触发到顶边界但数据量欠充 (loaded=${loaded} < ${minBaseline})`,
+          fixHint: '检查历史数据是否首屏欠充或错误判定到顶；若确属极短样本须显式标 expectedShortHistory: true',
+          evidence: { index: i, loaded, minBaseline, planned },
+        });
+        break;
+      }
+    }
+  }
+
+  if (arr.length < 2) return;
+
+  let effectiveLen = arr.length;
+  if (!earlyUnderfillHit) {
+    for (let i = 2; i < arr.length; i++) {
+      const it = arr[i];
+      if (it.reachedStart === true || it.reachedEnd === true || it.atBoundary === true) {
+        effectiveLen = i + 1;
+        break;
+      }
+    }
+  }
+
+  const statuses = [];
+  const hasStartSnap =
+    isPlainObject(parentNode) &&
+    (parentNode.startEarliest !== undefined || parentNode.initialEarliest !== undefined || parentNode.startBars !== undefined || parentNode.startOffset !== undefined);
+
+  const readSnap = (obj) => {
+    const snap = {};
+    let count = 0;
+    for (const k of QA_SNAP_DIFF_KEYS) {
+      if (obj[k] !== undefined && obj[k] !== null) {
+        snap[k] = obj[k];
+        count++;
+      }
+    }
+    return count > 0 ? snap : null;
+  };
+
+  const snapChanged = (prev, curr) => {
+    if (!prev || !curr) return null;
+    let compared = 0;
+    for (const k of QA_SNAP_DIFF_KEYS) {
+      if (prev[k] !== undefined && curr[k] !== undefined) {
+        compared++;
+        const a = typeof prev[k] === 'object' ? JSON.stringify(prev[k]) : prev[k];
+        const b = typeof curr[k] === 'object' ? JSON.stringify(curr[k]) : curr[k];
+        if (a !== b) return true;
+      }
+    }
+    return compared > 0 ? false : null;
+  };
+
+  const parentStartSnap = hasStartSnap
+    ? {
+        earliest: parentNode.startEarliest ?? parentNode.initialEarliest,
+        bars: parentNode.startBars,
+        offset: parentNode.startOffset,
+      }
+    : null;
+
+  for (let i = 0; i < effectiveLen; i++) {
+    const it = arr[i];
+    let explicitState = null;
+    for (const k of QA_STALL_BOOL_KEYS) {
+      if (it[k] === true) explicitState = 'stalled';
+      else if (it[k] === false && explicitState === null) explicitState = 'advanced';
+    }
+    for (const k of QA_PROGRESS_BOOL_KEYS) {
+      if (it[k] === true && explicitState !== 'stalled') explicitState = 'advanced';
+      else if (it[k] === false) explicitState = 'stalled';
+    }
+    if (explicitState === null) {
+      let hasDelta = false;
+      let nonZeroDelta = false;
+      for (const k of QA_DELTA_KEYS) {
+        if (typeof it[k] === 'number' && Number.isFinite(it[k])) {
+          hasDelta = true;
+          if (it[k] !== 0) nonZeroDelta = true;
+        }
+      }
+      if (hasDelta) explicitState = nonZeroDelta ? 'advanced' : 'stalled';
+    }
+    if (explicitState !== null) {
+      statuses.push(explicitState);
+      continue;
+    }
+    const currSnap = readSnap(it);
+    if (currSnap) {
+      if (i === 0 && parentStartSnap) {
+        const diff = snapChanged(parentStartSnap, currSnap);
+        if (diff !== null) statuses.push(diff ? 'advanced' : 'stalled');
+      } else if (i > 0) {
+        const prevSnap = readSnap(arr[i - 1]);
+        const diff = snapChanged(prevSnap, currSnap);
+        if (diff !== null) statuses.push(diff ? 'advanced' : 'stalled');
+      }
+    }
+  }
+
+  if (statuses.length === 0) return;
+
+  let maxStreak = 0;
+  let curStreak = 0;
+  let advancedCount = 0;
+  for (const st of statuses) {
+    if (st === 'advanced') {
+      advancedCount++;
+      curStreak = 0;
+    } else {
+      curStreak++;
+      if (curStreak > maxStreak) maxStreak = curStreak;
+    }
+  }
+
+  if (maxStreak >= cfg.maxConsecutiveStalls) {
+    pushViolation({
+      code: 'STALLED_OR_TAIL_DEAD',
+      subcode: 'CONSECUTIVE_STALL',
+      source,
+      location,
+      message: `连续停滞 ${maxStreak} 步（阈值 >= ${cfg.maxConsecutiveStalls}），存在拉不动/卡死假通过`,
+      fixHint: '排查连续交互中段或后段无状态推进的根因，并逐屏断言推进量',
+      evidence: { maxStreak, threshold: cfg.maxConsecutiveStalls, effectiveSteps: statuses.length, advancedCount },
+    });
+  }
+
+  if (statuses.length >= 4) {
+    const tailSlice = statuses.slice(-cfg.tailDeadWindow);
+    const tailAllStalled = tailSlice.length >= cfg.tailDeadWindow && tailSlice.every((s) => s === 'stalled');
+    const secondHalf = statuses.slice(Math.floor(statuses.length / 2));
+    const secondHalfAdvanced = secondHalf.filter((s) => s === 'advanced').length;
+    if (tailAllStalled || secondHalfAdvanced === 0) {
+      pushViolation({
+        code: 'STALLED_OR_TAIL_DEAD',
+        subcode: 'TAIL_DEAD',
+        source,
+        location,
+        message: `轨迹尾部彻底死亡（末 ${cfg.tailDeadWindow} 步全停滞或后半段 0 推进）`,
+        fixHint: '检查首尾可动但后续失效的边界锁/状态机卡死缺陷，补齐逐屏持续推进验证',
+        evidence: { effectiveSteps: statuses.length, tailDeadWindow: cfg.tailDeadWindow, secondHalfAdvanced },
+      });
+    }
+  }
+
+  if (statuses.length >= 2) {
+    const ratio = advancedCount / statuses.length;
+    if (ratio < cfg.minProgressRatio) {
+      pushViolation({
+        code: 'STALLED_OR_TAIL_DEAD',
+        subcode: 'LOW_PROGRESS_RATIO',
+        source,
+        location,
+        message: `有效推进比例过低 (${(ratio * 100).toFixed(1)}% < ${(cfg.minProgressRatio * 100).toFixed(1)}%)`,
+        fixHint: '提升有效推进覆盖并在连续交互每一步验证真实状态前进',
+        evidence: { advancedCount, effectiveSteps: statuses.length, progressRatio: Number(ratio.toFixed(4)), minProgressRatio: cfg.minProgressRatio },
+      });
+    }
+  }
+}
+
+export function auditQaReport({ reports = [], reportPaths = [], projectDir = '', auditDir = '', options = {} } = {}) {
+  const cfg = {
+    maxUnresolvedRatio: Number.isFinite(options?.maxUnresolvedRatio) ? options.maxUnresolvedRatio : 0.10,
+    minProgressRatio: Number.isFinite(options?.minProgressRatio) ? options.minProgressRatio : 0.50,
+    maxConsecutiveStalls: Number.isFinite(options?.maxConsecutiveStalls) ? options.maxConsecutiveStalls : 3,
+    tailDeadWindow: Number.isFinite(options?.tailDeadWindow) ? options.tailDeadWindow : 3,
+    minBarsBaseline: Number.isFinite(options?.minBarsBaseline) ? options.minBarsBaseline : 50,
+  };
+
+  const sources = [];
+  const rawReports = Array.isArray(reports) ? reports : [];
+  for (let i = 0; i < rawReports.length; i++) {
+    const item = rawReports[i];
+    if (isPlainObject(item) && typeof item.source === 'string' && isPlainObject(item.data)) {
+      sources.push({ kind: 'inline', source: item.source, data: item.data });
+    } else if (item && typeof item === 'object') {
+      sources.push({ kind: 'inline', source: typeof item.reportName === 'string' ? item.reportName : `inline-report-${i}`, data: item });
+    }
+  }
+
+  let resolvedPaths = (Array.isArray(reportPaths) ? reportPaths : [])
+    .filter((p) => typeof p === 'string' && p.trim())
+    .map((p) => {
+      const trimmed = p.trim();
+      if (isAbsolute(trimmed)) return resolve(trimmed);
+      if (projectDir) {
+        const fromProj = resolve(projectDir, trimmed);
+        if (existsSync(fromProj)) return fromProj;
+      }
+      return resolve(trimmed);
+    });
+
+  if (sources.length === 0 && resolvedPaths.length === 0 && projectDir) {
+    resolvedPaths = discoverProjectQaReports(projectDir, auditDir);
+  }
+
+  const seenPathKeys = new Set();
+  for (const p of resolvedPaths) {
+    const key = normalizePathKey(p);
+    if (seenPathKeys.has(key)) continue;
+    seenPathKeys.add(key);
+    sources.push({ kind: 'file', source: p });
+  }
+
+  if (sources.length === 0) {
+    return {
+      ok: false,
+      code: 'QA_REPORT_NOT_FOUND',
+      reportCount: 0,
+      auditedSources: [],
+      violationCount: 0,
+      violations: [],
+      summaryByCode: {},
+    };
+  }
+
+  const violations = [];
+  const auditedSources = [];
+  const pushViolation = (v) => violations.push(v);
+
+  for (const entry of sources) {
+    auditedSources.push(entry.source);
+    let doc = null;
+    if (entry.kind === 'inline') {
+      doc = entry.data;
+    } else {
+      if (!existsSync(entry.source)) {
+        pushViolation({
+          code: 'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
+          subcode: 'FILE_NOT_FOUND',
+          source: entry.source,
+          location: 'root',
+          message: `QA 报告文件不存在或不可读: ${entry.source}`,
+          fixHint: '确认真实 QA 证据文件路径并重新生成合法 JSON 报告',
+          evidence: { path: entry.source },
+        });
+        continue;
+      }
+      try {
+        doc = JSON.parse(readFileSync(entry.source, 'utf8'));
+      } catch (err) {
+        pushViolation({
+          code: 'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
+          subcode: 'INVALID_JSON',
+          source: entry.source,
+          location: 'root',
+          message: `QA 报告 JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
+          fixHint: '修复报告序列化输出，确保产出完整合法 JSON',
+          evidence: { path: entry.source },
+        });
+        continue;
+      }
+    }
+
+    if (!doc || typeof doc !== 'object') {
+      pushViolation({
+        code: 'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
+        subcode: 'NON_OBJECT_ROOT',
+        source: entry.source,
+        location: 'root',
+        message: 'QA 报告根节点不是对象或数组',
+        fixHint: '输出结构化 JSON 对象报告',
+        evidence: { type: typeof doc },
+      });
+      continue;
+    }
+
+    const rootTelemetry = extractNodeTelemetry(doc, 2);
+    const visited = new WeakSet();
+    const auditedTraceArrays = new WeakSet();
+
+    const walk = (node, location, inheritedPass, ancestorTelemetry, parentObj, keyName) => {
+      if (!node || typeof node !== 'object') return;
+      if (visited.has(node)) return;
+      visited.add(node);
+
+      if (Array.isArray(node)) {
+        if (QA_TRACE_ARRAY_KEY_RE.test(keyName || '') && !auditedTraceArrays.has(node)) {
+          auditedTraceArrays.add(node);
+          auditTraceSequence({ arr: node, parentNode: parentObj, source: entry.source, location, cfg, pushViolation });
+        }
+        for (let i = 0; i < node.length; i++) {
+          walk(node[i], `${location}[${i}]`, inheritedPass, ancestorTelemetry, node, '');
+        }
+        return;
+      }
+
+      const claimedPass = resolveNodeClaimedPass(node, inheritedPass);
+      const localTelemetry = extractNodeTelemetry(node, 1);
+      const effectiveTelemetry = localTelemetry.hasPositiveField
+        ? localTelemetry
+        : ancestorTelemetry.hasPositiveField
+          ? ancestorTelemetry
+          : rootTelemetry;
+
+      let ratioViolationHit = false;
+      for (const [k, v] of Object.entries(node)) {
+        if (QA_UNRESOLVED_RATIO_KEY_RE.test(k) && typeof v === 'number' && Number.isFinite(v) && v > cfg.maxUnresolvedRatio) {
+          ratioViolationHit = true;
+          pushViolation({
+            code: 'TELEMETRY_BLIND',
+            subcode: 'HIGH_UNRESOLVED_RATIO',
+            source: entry.source,
+            location: `${location}.${k}`,
+            message: `遥测未解析占比过高 (${(v * 100).toFixed(1)}% > ${(cfg.maxUnresolvedRatio * 100).toFixed(1)}%)`,
+            fixHint: '修复探针抓包/日志解析规则，将未解析事件占比压低至阈值以下',
+            evidence: { field: k, ratio: v, maxUnresolvedRatio: cfg.maxUnresolvedRatio },
+          });
+        }
+      }
+
+      if (!ratioViolationHit) {
+        let unresolvedCnt = null;
+        let resolvedCnt = 0;
+        for (const [k, v] of Object.entries(node)) {
+          if (QA_UNRESOLVED_COUNT_KEY_RE.test(k) && typeof v === 'number' && Number.isFinite(v)) {
+            unresolvedCnt = (unresolvedCnt ?? 0) + v;
+          }
+          if (QA_RESOLVED_COUNT_KEY_RE.test(k) && typeof v === 'number' && Number.isFinite(v)) {
+            resolvedCnt += v;
+          }
+        }
+        if (unresolvedCnt !== null && unresolvedCnt > 0) {
+          const obsBase = localTelemetry.hasPositiveField && localTelemetry.maxPositiveCount > 0 ? localTelemetry.maxPositiveCount : 0;
+          const denom = Math.max(obsBase, unresolvedCnt + resolvedCnt);
+          if (denom > 0 && unresolvedCnt / denom > cfg.maxUnresolvedRatio) {
+            pushViolation({
+              code: 'TELEMETRY_BLIND',
+              subcode: 'HIGH_UNRESOLVED_RATIO',
+              source: entry.source,
+              location,
+              message: `未解析事件占比 ${((unresolvedCnt / denom) * 100).toFixed(1)}% 超过阈值 ${(cfg.maxUnresolvedRatio * 100).toFixed(1)}%`,
+              fixHint: '核查探针解析格式与过滤规则，避免大量事件丢失导致负向断言失真',
+              evidence: { unresolvedCount: unresolvedCnt, denom, ratio: Number((unresolvedCnt / denom).toFixed(4)), maxUnresolvedRatio: cfg.maxUnresolvedRatio },
+            });
+          }
+        }
+      }
+
+      const negNetKeys = detectNegativeNetworkAssertion(node);
+      if (negNetKeys.length > 0) {
+        if (!effectiveTelemetry.hasPositiveField || effectiveTelemetry.maxPositiveCount <= 0) {
+          pushViolation({
+            code: 'TELEMETRY_BLIND',
+            subcode: 'NO_POSITIVE_BASELINE',
+            source: entry.source,
+            location,
+            message: `存在负向网络/轮询断言 (${negNetKeys.join(', ')})，但缺少有效正向观测基线 (>0)`,
+            fixHint: '记录并硬断言 totalBackendReqs / totalObserved > 0，确认探针能真实观测到正常流量后再做零偷连/上限断言',
+            evidence: { negativeKeys: negNetKeys, observedBaseline: effectiveTelemetry.hasPositiveField ? effectiveTelemetry.maxPositiveCount : null },
+          });
+        }
+      }
+
+      if (claimedPass) {
+        const skipReasons = [];
+        for (const k of ['skipped', 'isSkipped', 'bypassed']) {
+          if (node[k] === true) skipReasons.push(`${k}=true`);
+        }
+        for (const k of ['tested', 'executed', 'ran', 'asserted', 'verified', 'preconditionMet', 'preconditionsMet']) {
+          if (node[k] === false) skipReasons.push(`${k}=false`);
+        }
+        for (const k of ['found', 'present', 'exists', 'targetPresent', 'targetFound', 'elementFound', 'hadTarget', 'hasTarget']) {
+          if (node[k] === false) skipReasons.push(`${k}=false`);
+        }
+        for (const [k, v] of Object.entries(node)) {
+          if (v === false && /^(?:had|has)[A-Z_][A-Za-z0-9_]*$/.test(k) && !QA_NEGATIVE_EVENT_HAD_HAS_RE.test(k) && k !== 'hadTarget' && k !== 'hasTarget') {
+            skipReasons.push(`${k}=false`);
+          }
+        }
+        const allowZeroTargets = node.allowZeroTargets === true || node.expectedTargets === 0;
+        if (!allowZeroTargets) {
+          for (const [k, v] of Object.entries(node)) {
+            if (QA_PRECONDITION_ZERO_COUNT_KEY_RE.test(k) && v === 0) {
+              skipReasons.push(`${k}=0`);
+            }
+          }
+        }
+        if (node.count === 0 && node.allowZero !== true && !allowZeroTargets && node.expectedCount !== 0 && node.expected !== 0) {
+          const desc = getNodeDescriptorText(node);
+          const hasTargetSemantic =
+            Boolean(node.target || node.selector || node.action || node.element || node.locator || node.button || node.control) ||
+            (Boolean(desc) && !QA_NEGATIVE_COUNT_LABEL_RE.test(desc));
+          if (hasTargetSemantic) skipReasons.push('count=0');
+        }
+        if (node.allowSkipped !== true) {
+          if (typeof node.skippedCount === 'number' && node.skippedCount > 0) skipReasons.push(`skippedCount=${node.skippedCount}`);
+          if (typeof node.skippedSteps === 'number' && node.skippedSteps > 0) skipReasons.push(`skippedSteps=${node.skippedSteps}`);
+        }
+        if (skipReasons.length > 0) {
+          pushViolation({
+            code: 'PRECONDITION_SKIP_FAKE_GREEN',
+            subcode: 'PRECONDITION_MISSING_OR_SKIPPED',
+            source: entry.source,
+            location,
+            message: `节点宣称通过，但存在前置缺失或静默跳过信号 (${skipReasons.join(', ')})`,
+            fixHint: '前置元素/条件不满足时必须直接置为 FAIL 并中止该用例，严禁静默跳过记 PASS',
+            evidence: { skipReasons },
+          });
+        }
+      }
+
+      const descText = getNodeDescriptorText(node);
+      const isExplicitSingleStep =
+        node.singleStep === true || node.plannedPans === 1 || node.expectedSteps === 1 || node.totalPans === 1;
+      const hasContinuousName = Boolean(descText) && QA_CONTINUOUS_ACTION_TEXT_RE.test(descText) && !isExplicitSingleStep;
+      const explicitMultiStepCount = pickFirstFiniteNumber(node, ['plannedPans', 'expectedSteps', 'totalPans', 'dragCount', 'scrollCount']);
+      const genericMultiStepCount = pickFirstFiniteNumber(node, ['pans', 'steps', 'iterations', 'rounds']);
+      const hasTopLevelCaseArray =
+        Array.isArray(node.steps) || Array.isArray(node.checks) || Array.isArray(node.cases) || Array.isArray(node.scenarios) || Array.isArray(node.tests);
+      const hasMultiStepDecl =
+        (explicitMultiStepCount !== null && explicitMultiStepCount > 1) ||
+        (genericMultiStepCount !== null && genericMultiStepCount > 1 && !hasTopLevelCaseArray);
+      const hasStartEndPair =
+        (node.startEarliest !== undefined && node.endEarliest !== undefined) ||
+        (node.startBars !== undefined && node.endBars !== undefined) ||
+        (node.startOffset !== undefined && node.endOffset !== undefined);
+      const rangeKeys = Object.entries(node)
+        .filter(([k, v]) => isRangeLiteralValue(k, v))
+        .map(([k, v]) => `${k}=${v}`);
+      const hasMinMax = hasMinMaxAggregatePair(node);
+      const isContinuousNode = hasContinuousName || hasMultiStepDecl || hasStartEndPair || rangeKeys.length > 0 || hasMinMax;
+
+      if (isContinuousNode) {
+        const traceRef = findTraceArrayOnNode(node);
+        if (!traceRef) {
+          pushViolation({
+            code: 'BLACKBOX_AGGREGATE_ONLY',
+            subcode: 'MISSING_TRACE_ARRAY',
+            source: entry.source,
+            location,
+            message: '连续交互/多步场景仅报汇总区间或起止值，缺少逐屏/逐步过程轨迹数组',
+            fixHint: '补充 perPan / perStep / samples 逐帧轨迹数组并记录每步状态推进与耗时',
+            evidence: { hasContinuousName, hasMultiStepDecl, hasStartEndPair, rangeKeys, hasMinMax },
+          });
+        } else if (traceRef.arr.length === 0) {
+          pushViolation({
+            code: 'BLACKBOX_AGGREGATE_ONLY',
+            subcode: 'EMPTY_TRACE_ARRAY',
+            source: entry.source,
+            location: `${location}.${traceRef.key}`,
+            message: `连续交互轨迹数组 (${traceRef.key}) 为空`,
+            fixHint: '记录实际执行的每一步轨迹样本，禁止输出空数组',
+            evidence: { traceKey: traceRef.key },
+          });
+        } else {
+          const expectedLen = explicitMultiStepCount ?? (genericMultiStepCount !== null && genericMultiStepCount > 1 ? genericMultiStepCount : null);
+          if (expectedLen !== null && traceRef.arr.length < expectedLen) {
+            const lastItem = traceRef.arr[traceRef.arr.length - 1];
+            const minBaseline =
+              typeof node.minBarsBaseline === 'number' && Number.isFinite(node.minBarsBaseline)
+                ? node.minBarsBaseline
+                : cfg.minBarsBaseline;
+            const lastLoaded = isPlainObject(lastItem)
+              ? pickFirstFiniteNumber(lastItem, ['bars', 'barCount', 'loadedCount', 'loadedBars', 'totalBars', 'count', 'itemsCount', 'fetchedCount'])
+              : null;
+            const lastUnderfilledBoundary =
+              lastLoaded !== null &&
+              lastLoaded < minBaseline &&
+              node.expectedShortHistory !== true &&
+              lastItem?.expectedShortHistory !== true;
+            const legalBoundaryStop =
+              traceRef.arr.length >= 3 &&
+              isPlainObject(lastItem) &&
+              (lastItem.reachedStart === true || lastItem.reachedEnd === true || lastItem.atBoundary === true) &&
+              lastItem.underfilled !== true &&
+              lastItem.partialPage !== true &&
+              lastItem.truncatedEarly !== true &&
+              !lastUnderfilledBoundary;
+            if (!legalBoundaryStop) {
+              pushViolation({
+                code: 'BLACKBOX_AGGREGATE_ONLY',
+                subcode: 'TRACE_LENGTH_MISMATCH',
+                source: entry.source,
+                location: `${location}.${traceRef.key}`,
+                message: `过程轨迹步数 (${traceRef.arr.length}) 少于声明步数 (${expectedLen}) 且未合法到顶`,
+                fixHint: '补全全部计划步数的逐屏轨迹记录，若中途提前结束须明确失败原因',
+                evidence: { traceKey: traceRef.key, actualLength: traceRef.arr.length, expectedLength: expectedLen },
+              });
+            }
+          }
+          if (!auditedTraceArrays.has(traceRef.arr)) {
+            auditedTraceArrays.add(traceRef.arr);
+            auditTraceSequence({
+              arr: traceRef.arr,
+              parentNode: node,
+              source: entry.source,
+              location: `${location}.${traceRef.key}`,
+              cfg,
+              pushViolation,
+            });
+          }
+        }
+      }
+
+      let actualWindowMs = pickFirstFiniteNumber(node, QA_WINDOW_ACTUAL_KEYS);
+      if (actualWindowMs === null && typeof node.sampleIntervalMs === 'number' && Number.isFinite(node.sampleIntervalMs) && node.sampleIntervalMs > 0) {
+        const cnt =
+          typeof node.sampleCount === 'number' && Number.isFinite(node.sampleCount)
+            ? node.sampleCount
+            : Array.isArray(node.samples)
+              ? node.samples.length
+              : Array.isArray(node.frames)
+                ? node.frames.length
+                : Array.isArray(node.trace)
+                  ? node.trace.length
+                  : null;
+        if (cnt !== null) actualWindowMs = node.sampleIntervalMs * cnt;
+      }
+      let requiredDelayMs = null;
+      for (const k of QA_WINDOW_REQUIRED_KEYS) {
+        if (typeof node[k] === 'number' && Number.isFinite(node[k]) && node[k] > 0) {
+          requiredDelayMs = requiredDelayMs === null ? node[k] : Math.max(requiredDelayMs, node[k]);
+        }
+      }
+      if (claimedPass && actualWindowMs !== null && requiredDelayMs !== null && actualWindowMs < requiredDelayMs) {
+        pushViolation({
+          code: 'SAMPLING_WINDOW_TOO_SHORT',
+          subcode: 'WINDOW_SHORTER_THAN_DELAY',
+          source: entry.source,
+          location,
+          message: `观测采样窗口 (${actualWindowMs}ms) 短于目标 UI/防抖延迟 (${requiredDelayMs}ms)`,
+          fixHint: '延长持续观测窗口至大于 UI 延迟/防抖阈值（建议 >= 2x 延迟）后再判定结果',
+          evidence: { actualWindowMs, requiredDelayMs },
+        });
+      }
+      if (claimedPass && (node.earlyBreak === true || node.stoppedEarly === true || node.abortedSampling === true || node.windowTruncated === true)) {
+        pushViolation({
+          code: 'SAMPLING_WINDOW_TOO_SHORT',
+          subcode: 'EARLY_BREAK_FLAG',
+          source: entry.source,
+          location,
+          message: '采样过程存在提前早退/窗口截断标记却仍宣称通过',
+          fixHint: '移除固定次早退 break，确保跑满完整观测窗口后再产出结论',
+          evidence: {
+            earlyBreak: node.earlyBreak,
+            stoppedEarly: node.stoppedEarly,
+            abortedSampling: node.abortedSampling,
+            windowTruncated: node.windowTruncated,
+          },
+        });
+      }
+      const reqSamples = pickFirstFiniteNumber(node, ['minSamples', 'expectedSamples']);
+      if (claimedPass && reqSamples !== null && reqSamples > 0) {
+        const actualSamples =
+          typeof node.sampleCount === 'number' && Number.isFinite(node.sampleCount)
+            ? node.sampleCount
+            : Array.isArray(node.samples)
+              ? node.samples.length
+              : Array.isArray(node.frames)
+                ? node.frames.length
+                : Array.isArray(node.trace)
+                  ? node.trace.length
+                  : null;
+        if (actualSamples !== null && actualSamples < reqSamples) {
+          pushViolation({
+            code: 'SAMPLING_WINDOW_TOO_SHORT',
+            subcode: 'INSUFFICIENT_SAMPLES',
+            source: entry.source,
+            location,
+            message: `有效采样帧数 (${actualSamples}) 低于最低要求 (${reqSamples})`,
+            fixHint: '采集足够帧数后再做稳定性或抖动判定',
+            evidence: { actualSamples, requiredSamples: reqSamples },
+          });
+        }
+      }
+
+      for (const [k, v] of Object.entries(node)) {
+        if (v && typeof v === 'object') {
+          walk(v, `${location}.${k}`, claimedPass, effectiveTelemetry, node, k);
+        }
+      }
+    };
+
+    walk(doc, 'root', resolveNodeClaimedPass(doc, false), rootTelemetry, null, '');
+  }
+
+  const summaryByCode = summarizeViolationsByCode(violations);
+  return {
+    ok: violations.length === 0,
+    code: violations.length === 0 ? 'OK' : 'QA_REPORT_FAKE_GREEN_DETECTED',
+    reportCount: sources.length,
+    auditedSources,
+    violationCount: violations.length,
+    violations,
+    summaryByCode,
+  };
+}
+
+export function stripJsCommentsPreserveLines(code, stripStrings = false) {
+  const src = String(code ?? '');
+  const len = src.length;
+  let out = '';
+  let i = 0;
+  let prevSig = '';
+  let prevWord = '';
+
+  const canStartRegex = () => {
+    if (!prevSig) return true;
+    if ('([{,;:!&|?+-*%^~<>=\n'.includes(prevSig)) return true;
+    if (JS_PREV_REGEX_KEYWORDS.has(prevWord)) return true;
+    return false;
+  };
+
+  while (i < len) {
+    const ch = src[i];
+    const next = i + 1 < len ? src[i + 1] : '';
+
+    if (ch === '/' && next === '/') {
+      out += '  ';
+      i += 2;
+      while (i < len && src[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < len && !(src[i] === '*' && src[i + 1] === '/')) {
+        out += src[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      if (i < len) {
+        out += '  ';
+        i += 2;
+      }
+      continue;
+    }
+
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      const quote = ch;
+      out += quote;
+      i++;
+      while (i < len) {
+        const c = src[i];
+        if (c === '\\' && i + 1 < len) {
+          out += stripStrings ? (src[i + 1] === '\n' ? ' \n' : '  ') : c + src[i + 1];
+          i += 2;
+          continue;
+        }
+        if (c === quote) {
+          out += quote;
+          i++;
+          break;
+        }
+        out += stripStrings ? (c === '\n' ? '\n' : ' ') : c;
+        i++;
+      }
+      prevSig = quote;
+      prevWord = '';
+      continue;
+    }
+
+    if (ch === '/' && canStartRegex()) {
+      out += ch;
+      i++;
+      let inClass = false;
+      while (i < len) {
+        const c = src[i];
+        if (c === '\\' && i + 1 < len) {
+          out += stripStrings ? '  ' : c + src[i + 1];
+          i += 2;
+          continue;
+        }
+        if (c === '[') inClass = true;
+        else if (c === ']') inClass = false;
+        else if (c === '/' && !inClass) {
+          out += c;
+          i++;
+          while (i < len && /[a-z]/i.test(src[i])) {
+            out += src[i];
+            i++;
+          }
+          break;
+        }
+        if (c === '\n') {
+          out += '\n';
+          i++;
+          break;
+        }
+        out += stripStrings ? ' ' : c;
+        i++;
+      }
+      prevSig = '/';
+      prevWord = '';
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /[A-Za-z0-9_$]/.test(src[j])) j++;
+      const word = src.slice(i, j);
+      out += word;
+      prevWord = word;
+      prevSig = word[word.length - 1];
+      i = j;
+      continue;
+    }
+
+    out += ch;
+    if (!/\s/.test(ch)) {
+      prevSig = ch;
+      prevWord = '';
+    } else if (ch === '\n') {
+      prevSig = '\n';
+      prevWord = '';
+    }
+    i++;
+  }
+  return out;
+}
+
+function offsetToLineNumber(text, offset) {
+  let line = 1;
+  for (let i = 0; i < offset && i < text.length; i++) {
+    if (text[i] === '\n') line++;
+  }
+  return line;
+}
+
+function extractBraceBlock(text, openBraceIdx) {
+  if (text[openBraceIdx] !== '{') return null;
+  let depth = 0;
+  for (let i = openBraceIdx; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}') {
+      depth--;
+      if (depth === 0) return { start: openBraceIdx, end: i, body: text.slice(openBraceIdx + 1, i) };
+    }
+  }
+  return null;
+}
+
+function isPreconditionIdent(expr) {
+  const leaf = String(expr || '').trim().split('.').pop() || '';
+  if (!leaf || leaf === 'entry') return false;
+  if (QA_NEGATIVE_EVENT_HAD_HAS_RE.test(leaf)) return false;
+  return SCRIPT_PRECONDITION_VAR_RE.test(leaf);
+}
+
+function hasPriorHardPreconditionAssert(prefixCode, varExpr) {
+  const esc = escapeRegExp(varExpr.trim());
+  const reList = [
+    new RegExp(`\\bassert(?:\\.ok|\\.equal|\\.strictEqual)?\\s*\\(\\s*${esc}\\b`),
+    new RegExp(`\\bexpect\\s*\\(\\s*${esc}\\s*\\)\\.(?:toBeTruthy|toBe\\s*\\(\\s*true\\s*\\)|toBeDefined)`),
+    new RegExp(`\\bif\\s*\\(\\s*!\\s*${esc}\\s*\\)\\s*(?:\\{[^}]{0,220}(?:throw|process\\.exit|fail|errors\\.push|failures\\.push|ok\\s*:\\s*false)|(?:throw|process\\.exit|fail))`),
+  ];
+  return reList.some((re) => re.test(prefixCode));
+}
+
+function discoverVerifyScriptsForProject(projectDir) {
+  const root = resolve(projectDir);
+  const found = [];
+  const seen = new Set();
+  const addFile = (abs) => {
+    if (!existsSync(abs)) return;
+    let lst;
+    try {
+      lst = lstatSync(abs);
+    } catch {
+      return;
+    }
+    if (lst.isSymbolicLink() || !lst.isFile()) return;
+    const key = normalizePathKey(abs);
+    if (!seen.has(key)) {
+      seen.add(key);
+      found.push(abs);
+    }
+  };
+
+  const walkScripts = (dir, depth, maxDepth, filterFn) => {
+    if (depth > maxDepth || !existsSync(dir)) return;
+    let entries = [];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const name = ent.name;
+      if (name === 'node_modules' || name === '.audit' || name === '.git') continue;
+      const full = join(dir, name);
+      let lst;
+      try {
+        lst = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
+      if (lst.isDirectory()) {
+        walkScripts(full, depth + 1, maxDepth, filterFn);
+      } else if (lst.isFile() && filterFn(name)) {
+        addFile(full);
+      }
+    }
+  };
+
+  const skillsBase = join(root, '.agents', 'skills');
+  if (existsSync(skillsBase)) {
+    let dirs = [];
+    try {
+      dirs = readdirSync(skillsBase, { withFileTypes: true });
+    } catch {}
+    for (const d of dirs) {
+      if (!d.isDirectory() || !d.name.startsWith('verify-')) continue;
+      const sDir = join(skillsBase, d.name);
+      walkScripts(sDir, 0, 3, (n) => /\.(?:mjs|js|cjs|ts)$/i.test(n));
+      const mdPath = join(sDir, 'SKILL.md');
+      if (existsSync(mdPath)) {
+        const mdText = readFileSync(mdPath, 'utf8');
+        const btRe = /`([^`]+)`/g;
+        let m;
+        while ((m = btRe.exec(mdText)) !== null) {
+          const refMatches = m[1].matchAll(/(?:^|[\s"'=])((?:\.\.?\/)?[A-Za-z0-9_./-]+\.(?:mjs|js|cjs|ts))\b/g);
+          for (const rm of refMatches) {
+            const relCandidate = rm[1].replace(/^\.\//, '');
+            const fromRoot = resolve(root, relCandidate);
+            if (existsSync(fromRoot)) addFile(fromRoot);
+            else {
+              const fromSkill = resolve(sDir, relCandidate);
+              if (existsSync(fromSkill)) addFile(fromSkill);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  for (const sub of ['scripts', 'tests']) {
+    walkScripts(join(root, sub), 0, 3, (n) => SCRIPT_VERIFY_FILE_RE.test(n));
+  }
+
+  found.sort();
+  return found;
+}
+
+export function scanVerifyScriptsForFakeGreen({
+  projectDir = '',
+  scriptPaths = [],
+  inlineSources = [],
+  maxEarlyBreakIter = 5,
+} = {}) {
+  const targets = [];
+  const seenPathKeys = new Set();
+  const pushFileTarget = (p) => {
+    const trimmed = String(p || '').trim();
+    if (!trimmed) return;
+    let abs = isAbsolute(trimmed) ? resolve(trimmed) : projectDir ? resolve(projectDir, trimmed) : resolve(trimmed);
+    if (!existsSync(abs) && projectDir && !isAbsolute(trimmed)) abs = resolve(trimmed);
+    const key = normalizePathKey(abs);
+    if (seenPathKeys.has(key) || !existsSync(abs)) return;
+    seenPathKeys.add(key);
+    targets.push({ source: projectDir ? relative(resolve(projectDir), abs).replace(/\\/g, '/') : abs, code: readFileSync(abs, 'utf8') });
+  };
+
+  if (projectDir) {
+    for (const p of discoverVerifyScriptsForProject(projectDir)) pushFileTarget(p);
+  }
+  for (const p of Array.isArray(scriptPaths) ? scriptPaths : []) pushFileTarget(p);
+  for (let i = 0; i < (Array.isArray(inlineSources) ? inlineSources.length : 0); i++) {
+    const it = inlineSources[i];
+    if (typeof it === 'string') targets.push({ source: `inline-script-${i}`, code: it });
+    else if (isPlainObject(it) && typeof it.code === 'string') {
+      targets.push({ source: it.source || `inline-script-${i}`, code: it.code });
+    }
+  }
+
+  const violations = [];
+  const scannedScripts = [];
+
+  for (const target of targets) {
+    scannedScripts.push(target.source);
+    const codeNoStr = stripJsCommentsPreserveLines(target.code, true);
+    const linesNoStr = codeNoStr.split('\n');
+
+    const conjRe = /\bif\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*&&\s*!\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)/g;
+    let cm;
+    while ((cm = conjRe.exec(codeNoStr)) !== null) {
+      const lhs = cm[1];
+      if (!isPreconditionIdent(lhs)) continue;
+      const prefix = codeNoStr.slice(0, cm.index);
+      if (hasPriorHardPreconditionAssert(prefix, lhs)) continue;
+      const lineNo = offsetToLineNumber(codeNoStr, cm.index);
+      violations.push({
+        code: 'CONDITIONAL_SKIP_FAKE_GREEN',
+        subcode: 'CONJUNCTIVE_PRECONDITION_GUARD',
+        source: target.source,
+        location: `line:${lineNo}`,
+        message: `检测到合取前置漏判 if (${lhs} && !${cm[2]})，前置缺失时将静默跳过失败分支`,
+        fixHint: `先对 ${lhs} 执行硬断言（如 assert.ok(${lhs}) 或 if (!${lhs}) throw），再校验后续状态`,
+        evidence: { preconditionVar: lhs, checkedVar: cm[2], line: lineNo },
+      });
+    }
+
+    const ifGuardRe = /\bif\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)\s*\{/g;
+    let im;
+    while ((im = ifGuardRe.exec(codeNoStr)) !== null) {
+      const condVar = im[1];
+      if (!isPreconditionIdent(condVar)) continue;
+      const openIdx = im.index + im[0].length - 1;
+      const block = extractBraceBlock(codeNoStr, openIdx);
+      if (!block) continue;
+      const after = codeNoStr.slice(block.end + 1).trimStart();
+      if (/^else\b/.test(after)) continue;
+      if (!/\b(?:assert(?:\.\w+)?|expect|fail|errors\.push|failures\.push|violations\.push|passed\s*=|ok\s*=|status\s*=|verify|check)\b/.test(block.body)) {
+        continue;
+      }
+      const prefix = codeNoStr.slice(0, im.index);
+      if (hasPriorHardPreconditionAssert(prefix, condVar)) continue;
+      const lineNo = offsetToLineNumber(codeNoStr, im.index);
+      violations.push({
+        code: 'CONDITIONAL_SKIP_FAKE_GREEN',
+        subcode: 'UNGUARDED_IF_WITHOUT_ELSE_ASSERT',
+        source: target.source,
+        location: `line:${lineNo}`,
+        message: `检测到无 else 前置保护块 if (${condVar}) { ... } 包裹断言，前置缺失时会静默绿灯`,
+        fixHint: `为 ${condVar} 补齐前置硬断言或 else 失败分支，禁止跳过断言直接通过`,
+        evidence: { preconditionVar: condVar, line: lineNo },
+      });
+    }
+
+    const breakRe = /\bif\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(>=|>|===|==)\s*(\d+)\s*\)\s*(?:(\{)|(break\b))/g;
+    let bm;
+    while ((bm = breakRe.exec(codeNoStr)) !== null) {
+      const op = bm[2];
+      const rawN = Number.parseInt(bm[3], 10);
+      const effIter = op === '>' ? rawN + 1 : rawN;
+      if (effIter > maxEarlyBreakIter) continue;
+      if (bm[4] === '{') {
+        const openIdx = bm.index + bm[0].length - 1;
+        const block = extractBraceBlock(codeNoStr, openIdx);
+        if (!block || !/\bbreak\b/.test(block.body)) continue;
+      }
+      const lineNo = offsetToLineNumber(codeNoStr, bm.index);
+      const ctxSlice = linesNoStr.slice(Math.max(0, lineNo - 26), Math.min(linesNoStr.length, lineNo + 25)).join('\n');
+      if (!/\b(?:for|while)\s*\(/.test(ctxSlice) || !SCRIPT_ASYNC_SAMPLING_CTX_RE.test(ctxSlice)) continue;
+      violations.push({
+        code: 'EARLY_BREAK_SAMPLING',
+        subcode: 'TINY_ITERATION_HARD_BREAK',
+        source: target.source,
+        location: `line:${lineNo}`,
+        message: `在异步采样/观测循环内检测到极小迭代早退 if (${bm[1]} ${op} ${rawN}) break`,
+        fixHint: '删除硬编码早退 break，按完整观测截止时间窗口持续采样后再判定',
+        evidence: { iterVar: bm[1], operator: op, threshold: rawN, maxEarlyBreakIter, line: lineNo },
+      });
+    }
+
+    const shortForRe = /\bfor\s*\(\s*(?:let|var)\s+([A-Za-z_$]\w*)\s*=\s*0\s*;\s*\1\s*(<|<=)\s*(\d+)\s*;\s*(?:\1\+\+|\+\+\1|\1\s*\+=\s*1)\s*\)\s*\{/g;
+    let fm;
+    while ((fm = shortForRe.exec(codeNoStr)) !== null) {
+      const rawN = Number.parseInt(fm[3], 10);
+      const iters = fm[2] === '<=' ? rawN + 1 : rawN;
+      if (iters < 1 || iters > maxEarlyBreakIter) continue;
+      const openIdx = fm.index + fm[0].length - 1;
+      const block = extractBraceBlock(codeNoStr, openIdx);
+      if (!block) continue;
+      const sleepMatch =
+        /\b(?:sleep|wait|delay|waitForTimeout)\s*\(\s*(\d+)\s*\)/.exec(block.body) ||
+        /\bsetTimeout\s*\([^,]+,\s*(\d+)\s*\)/.exec(block.body);
+      if (!sleepMatch) continue;
+      const sleepMs = Number.parseInt(sleepMatch[1], 10);
+      if (!(sleepMs > 0 && sleepMs <= 250)) continue;
+      const lineNo = offsetToLineNumber(codeNoStr, fm.index);
+      const ctxSlice = linesNoStr.slice(Math.max(0, lineNo - 12), Math.min(linesNoStr.length, lineNo + 20)).join('\n');
+      if (/\b(?:Date\.now|performance\.now|deadline)\b/.test(ctxSlice)) continue;
+      if (!SCRIPT_ASYNC_SAMPLING_CTX_RE.test(ctxSlice) && iters * sleepMs > 250) continue;
+      violations.push({
+        code: 'EARLY_BREAK_SAMPLING',
+        subcode: 'SHORT_FIXED_POLL_LOOP',
+        source: target.source,
+        location: `line:${lineNo}`,
+        message: `检测到极短固定次轮询循环 (${iters} 次 x ${sleepMs}ms = ${iters * sleepMs}ms) 且无截止时间窗口`,
+        fixHint: '使用基于 Date.now() 截止时间且覆盖完整 UI 延迟阈值的持续观测窗口',
+        evidence: { iterations: iters, sleepMs, totalWindowMs: iters * sleepMs, line: lineNo },
+      });
+    }
+
+    const negNetMatches = [];
+    const negPatterns = [
+      /\bassert\.(?:equal|strictEqual)\s*\(\s*([^,\n)]+?)\s*,\s*0\s*[,)]/g,
+      /\bassert(?:\.ok)?\s*\(\s*([^,\n)]+?)\s*(?:<=|<|===|==)\s*\d+\s*[,)]/g,
+      /\bexpect\s*\(\s*([^)\n]+?)\s*\)\.(?:toBe|toEqual)\s*\(\s*0\s*\)/g,
+      /\bexpect\s*\(\s*([^)\n]+?)\s*\)\.(?:toBeLessThanOrEqual|toBeLessThan)\s*\(\s*\d+\s*\)/g,
+      /\bif\s*\(\s*([A-Za-z0-9_$.]+)\s*(?:>|>=|!==|!=)\s*\d+\s*\)\s*(?:\{[^}]{0,220}(?:throw|fail|push|process\.exit)|(?:throw|fail|process\.exit))/g,
+    ];
+    for (const re of negPatterns) {
+      let nm;
+      while ((nm = re.exec(codeNoStr)) !== null) {
+        const expr = nm[1].trim();
+        if (SCRIPT_NET_NEG_VAR_RE.test(expr)) {
+          negNetMatches.push({ expr, line: offsetToLineNumber(codeNoStr, nm.index) });
+        }
+      }
+    }
+    if (negNetMatches.length > 0) {
+      const hasPositiveAssert =
+        new RegExp(`\\bassert(?:\\.ok)?\\s*\\([^;\\n]*${SCRIPT_NET_POS_VAR_RE.source}[^;\\n]*(?:>\\s*0|>=\\s*1|!==\\s*0|!=\\s*0)`).test(codeNoStr) ||
+        new RegExp(`\\bassert(?:\\.ok)?\\s*\\([^;\\n]*(?:0\\s*<|1\\s*<=)[^;\\n]*${SCRIPT_NET_POS_VAR_RE.source}`).test(codeNoStr) ||
+        new RegExp(`\\bexpect\\s*\\([^)\\n]*${SCRIPT_NET_POS_VAR_RE.source}[^)\\n]*\\)\\.(?:toBeGreaterThan\\s*\\(\\s*0\\s*\\)|toBeGreaterThanOrEqual\\s*\\(\\s*1\\s*\\)|not\\.toBe\\s*\\(\\s*0\\s*\\))`).test(codeNoStr) ||
+        new RegExp(`\\bif\\s*\\([^)\\n]*${SCRIPT_NET_POS_VAR_RE.source}[^)\\n]*(?:<=\\s*0|===\\s*0|==\\s*0|<\\s*1)\\s*\\)[^;\\n]*(?:\\{[^}]{0,220}(?:throw|fail|push|process\\.exit|ok\\s*:\\s*false)|(?:throw|fail|process\\.exit))`).test(codeNoStr);
+      if (!hasPositiveAssert) {
+        const first = negNetMatches[0];
+        violations.push({
+          code: 'BLIND_NEGATIVE_NETWORK_ASSERTION',
+          subcode: 'MISSING_POSITIVE_OBSERVED_ASSERT',
+          source: target.source,
+          location: `line:${first.line}`,
+          message: `存在负向网络/轮询断言 (${first.expr})，但同脚本未断言正向总观测数 > 0`,
+          fixHint: '在同一脚本中补充 assert.ok(totalObserved > 0) / assert.ok(totalBackendReqs > 0) 正向探针校验',
+          evidence: { negativeAssertions: negNetMatches.slice(0, 5), line: first.line },
+        });
+      }
+    }
+  }
+
+  const summaryByCode = summarizeViolationsByCode(violations);
+  return {
+    ok: violations.length === 0,
+    code: violations.length === 0 ? 'OK' : 'VERIFY_SCRIPT_FAKE_GREEN_RISK',
+    scannedCount: targets.length,
+    scannedScripts,
+    violationCount: violations.length,
+    violations,
+    summaryByCode,
+  };
+}
+
+function runDeliveryQaReportGate({ root, auditDir, taskId, qaReports = [], auditQaReports = true, qaAuditOptions = {} }) {
+  if (!auditQaReports) return { checked: false, blocked: false, summary: null };
+  const list = Array.isArray(qaReports) ? qaReports : [];
+  const inlineReports = list.filter((x) => x && typeof x === 'object');
+  const explicitPaths = list.filter((x) => typeof x === 'string' && x.trim()).map((s) => s.trim());
+  const reportPaths = explicitPaths.length > 0 || inlineReports.length > 0 ? explicitPaths : discoverProjectQaReports(root, auditDir);
+  if (inlineReports.length === 0 && reportPaths.length === 0) {
+    return { checked: false, blocked: false, summary: null };
+  }
+  const qaAudit = auditQaReport({
+    reports: inlineReports,
+    reportPaths,
+    projectDir: root,
+    auditDir,
+    options: qaAuditOptions,
+  });
+  if (!qaAudit.ok) {
+    const codes = Object.keys(qaAudit.summaryByCode);
+    return {
+      checked: true,
+      blocked: true,
+      failure: {
+        ok: false,
+        code: 'DELIVERY_QA_REPORT_FAKE_GREEN_DETECTED',
+        taskId,
+        qaAudit,
+        violations: qaAudit.violations,
+        reason: `真机/QA 验证报告未通过防假绿门禁 (${codes.join(', ') || qaAudit.code})，共发现 ${qaAudit.violations.length} 项违规，禁止签发交付合格`,
+      },
+    };
+  }
+  return {
+    checked: true,
+    blocked: false,
+    summary: {
+      ok: true,
+      reportCount: qaAudit.reportCount,
+      auditedSources: qaAudit.auditedSources,
+      violationCount: 0,
+      summaryByCode: {},
+    },
+  };
+}
+
 export function auditOrBootstrapVerifySkill({
   projectDir,
   appName = '',
@@ -4686,6 +6048,8 @@ export function auditOrBootstrapVerifySkill({
   expectedSubcommand = '',
   bootstrapIfMissing = false,
   updateOnDrift = false,
+  scanFakeGreenScripts = true,
+  scriptPaths = [],
 }) {
   if (!projectDir) throw new Error('VERIFY_SKILL_PROJECT_REQUIRED');
   const root = resolve(projectDir);
@@ -4839,6 +6203,20 @@ export function auditOrBootstrapVerifySkill({
         .replace(/const sub = .*?;/, `const sub = ${JSON.stringify(nextSub)};`);
       writeFileSync(helperScriptAbs, helperText, 'utf8');
     }
+    const scriptAudit = scanFakeGreenScripts ? scanVerifyScriptsForFakeGreen({ projectDir: root, scriptPaths }) : null;
+    if (scriptAudit && !scriptAudit.ok) {
+      return {
+        ok: false,
+        exists: true,
+        updated: true,
+        code: 'VERIFY_SCRIPT_FAKE_GREEN_RISK',
+        previousDrifts: drifts,
+        skillMdPath,
+        featureMapPath,
+        helperScriptRel,
+        scriptAudit,
+      };
+    }
     return {
       ok: true,
       exists: true,
@@ -4847,17 +6225,46 @@ export function auditOrBootstrapVerifySkill({
       skillMdPath,
       featureMapPath,
       helperScriptRel,
+      ...(scriptAudit ? { scriptAudit } : {}),
+    };
+  }
+
+  const scriptAudit = scanFakeGreenScripts ? scanVerifyScriptsForFakeGreen({ projectDir: root, scriptPaths }) : null;
+  if (drifts.length > 0) {
+    return {
+      ok: false,
+      exists: true,
+      code: 'FEATURE_MAP_DRIFT_DETECTED',
+      drifts,
+      skillMdPath,
+      featureMapPath,
+      helperScriptRel: existsSync(helperScriptAbs) ? helperScriptRel : null,
+      ...(scriptAudit ? { scriptAudit } : {}),
+    };
+  }
+
+  if (scriptAudit && !scriptAudit.ok) {
+    return {
+      ok: false,
+      exists: true,
+      code: 'VERIFY_SCRIPT_FAKE_GREEN_RISK',
+      drifts,
+      skillMdPath,
+      featureMapPath,
+      helperScriptRel: existsSync(helperScriptAbs) ? helperScriptRel : null,
+      scriptAudit,
     };
   }
 
   return {
-    ok: drifts.length === 0,
+    ok: true,
     exists: true,
-    code: drifts.length === 0 ? 'OK' : 'FEATURE_MAP_DRIFT_DETECTED',
+    code: 'OK',
     drifts,
     skillMdPath,
     featureMapPath,
     helperScriptRel: existsSync(helperScriptAbs) ? helperScriptRel : null,
+    ...(scriptAudit ? { scriptAudit } : {}),
   };
 }
 
@@ -13055,6 +14462,9 @@ export function evaluateTaskDelivery({
   allowAutoEntrypointProbe = true,
   humanRelayCount = 0,
   midTaskTechQuestions = 0,
+  qaReports = [],
+  auditQaReports = true,
+  qaAuditOptions = {},
 }) {
   if (!projectDir || !taskId) throw new Error('DELIVERY_ARGS_REQUIRED');
   const root = resolve(projectDir);
@@ -13145,6 +14555,8 @@ export function evaluateTaskDelivery({
         reason: passDoc.deliveryBlockedReason || `该只读任务最近一次自动周期因 ${passDoc.deliveryBlockedCode} 被拦截，禁止签发合格`,
       };
     }
+    const roQaGate = runDeliveryQaReportGate({ root, auditDir, taskId, qaReports, auditQaReports, qaAuditOptions });
+    if (roQaGate.blocked) return roQaGate.failure;
     const brief = buildBossDeliveryReport({
       outcomeSummary: `只读排查完成（${contract.plainRequest}），原项目文件 100% 零改动`,
       passedTestsCount: passDoc.testSummary?.realPassedCount || 1,
@@ -13162,6 +14574,7 @@ export function evaluateTaskDelivery({
       originalPreserved: true,
       bossBriefLines: brief,
       metrics: measuredMetrics,
+      ...(roQaGate.summary ? { qaAudit: roQaGate.summary } : {}),
     };
   }
 
@@ -14425,6 +15838,9 @@ function evaluateNativeRequirementsPerClause({
     };
   }
 
+  const qaGate = runDeliveryQaReportGate({ root, auditDir, taskId, qaReports, auditQaReports, qaAuditOptions });
+  if (qaGate.blocked) return qaGate.failure;
+
   const deliveryReportPath = join(auditDir, `delivery-qualified-${taskId}.json`);
   const bossBriefLines = buildBossDeliveryReport({
     outcomeSummary: contract.plainRequest,
@@ -14458,6 +15874,7 @@ function evaluateNativeRequirementsPerClause({
     unverifiedItems: cleanUnverifiedItems,
     pendingDecisions,
     metrics: measuredMetrics,
+    ...(qaGate.summary ? { qaAudit: qaGate.summary } : {}),
     bossBriefLines,
   };
   atomicWriteJson(deliveryReportPath, deliveryDoc);
@@ -14740,6 +16157,7 @@ const STUDIO_CLI_COMMANDS = [
   'backfill-lesson',
   'sync-regressions',
   'audit-verify-skill',
+  'audit-qa-report',
   'record-interaction',
   'verify-delivery',
   'verify-bundle',
@@ -14748,7 +16166,7 @@ const STUDIO_CLI_COMMANDS = [
 
 const STUDIO_CLI_BOOL_FLAGS = new Set([
   'amend', 'read-only', 'partial-debug', 'allow-partial-debug',
-  'bootstrap', 'update-map', 'clean-replay',
+  'bootstrap', 'update-map', 'scan-fake-green', 'audit-qa-reports', 'clean-replay',
   'auto-entrypoint-probe', 'pure-lf', 'can-write', 'can-exec', 'help',
 ]);
 
@@ -14765,9 +16183,10 @@ const STUDIO_CLI_COMMAND_USAGE = {
   resume: 'resume [--project <dir>] --coord-dir <dir> --resource <res> --owner <owner> [--can-write] [--can-exec]',
   'backfill-lesson': 'backfill-lesson [--project <dir>] [--contract <path> | --task-id <id>] --defect-id <id> --symptom "<症状>" --root-cause "<根因>" --regression-test <rel> --first-failure <rel> --fix-pass <rel>',
   'sync-regressions': 'sync-regressions [--project <dir>] --defect-id <id> --regression-test <rel> [--verify-cmd <exe> --verify-arg <arg>]',
-  'audit-verify-skill': 'audit-verify-skill [--project <dir>] [--bootstrap] [--update-map]',
+  'audit-verify-skill': 'audit-verify-skill [--project <dir>] [--bootstrap] [--update-map] [--scan-fake-green true|false] [--script <path> ...]',
+  'audit-qa-report': 'audit-qa-report [--project <dir>] [--report <path> ...] [<reportPath> ...] [--max-unresolved-ratio 0.10] [--min-progress-ratio 0.50] [--max-consecutive-stalls 3] [--min-bars-baseline 50]',
   'record-interaction': 'record-interaction [--project <dir>] (--contract <path> | --task-id <id>) --kind <kind> [--detail "<说明>"]',
-  'verify-delivery': 'verify-delivery [--project <dir>] (--contract <path> | --task-id <id>) [--clean-replay]',
+  'verify-delivery': 'verify-delivery [--project <dir>] (--contract <path> | --task-id <id>) [--clean-replay] [--qa-report <path> ...] [--audit-qa-reports true|false]',
   'verify-bundle': 'verify-bundle <bundleDir> <manifestPath> [--pure-lf] [--min-files <n>]',
   'auto-cycle': 'auto-cycle [--project <dir>] (--contract <path> | --task-id <id>) --request "<需求>" --cmd <exe> [--arg <a1> ...]',
 };
@@ -14803,6 +16222,8 @@ function formatStudioCliHelp(targetCmd = '') {
     '',
     `Available Commands (${STUDIO_CLI_COMMANDS.length}):`,
     `  ${STUDIO_CLI_COMMANDS.join(', ')}`,
+    '  QA 假绿机械审计 (audit-qa-report):',
+    '    node studio-engine.mjs audit-qa-report --project <dir> [--report <qa-report.json>]',
   );
   return lines.join('\n');
 }
@@ -15167,6 +16588,54 @@ function runCli(argv) {
         expectedSubcommand: typeof flags.subcommand === 'string' ? flags.subcommand : '',
         bootstrapIfMissing: parseBoolFlag(flags.bootstrap, false),
         updateOnDrift: parseBoolFlag(flags['update-map'], false),
+        scanFakeGreenScripts: parseBoolFlag(flags['scan-fake-green'], true),
+        scriptPaths: multi.script || [],
+      });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exit(1);
+      return;
+    }
+    if (cmd === 'audit-qa-report') {
+      let projectDir =
+        (typeof flags['project-dir'] === 'string' && flags['project-dir'].trim()) ||
+        (typeof flags.project === 'string' && flags.project.trim()) ||
+        '';
+      const reportPaths = [...(multi.report || [])];
+      for (const pos of positional) {
+        const trimmed = String(pos || '').trim();
+        if (!trimmed) continue;
+        if (!projectDir && !/\.json$/i.test(trimmed) && existsSync(trimmed)) {
+          let isDir = false;
+          try {
+            isDir = statSync(trimmed).isDirectory();
+          } catch {}
+          if (isDir) {
+            projectDir = trimmed;
+            continue;
+          }
+        }
+        reportPaths.push(trimmed);
+      }
+      if (!projectDir && reportPaths.length === 0) {
+        throw new Error('CLI_AUDIT_QA_REPORT_MISSING_TARGET');
+      }
+      const parseNumOpt = (flagName) => {
+        if (flags[flagName] === undefined) return undefined;
+        const n = Number(flags[flagName]);
+        if (!Number.isFinite(n)) throw new Error(`INVALID_NUMERIC_FLAG:${flagName}=${flags[flagName]}`);
+        return n;
+      };
+      const options = {
+        maxUnresolvedRatio: parseNumOpt('max-unresolved-ratio'),
+        minProgressRatio: parseNumOpt('min-progress-ratio'),
+        maxConsecutiveStalls: parseNumOpt('max-consecutive-stalls'),
+        tailDeadWindow: parseNumOpt('tail-dead-window'),
+        minBarsBaseline: parseNumOpt('min-bars-baseline'),
+      };
+      const res = auditQaReport({
+        projectDir,
+        reportPaths,
+        options,
       });
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) process.exit(1);
@@ -15199,6 +16668,8 @@ function runCli(argv) {
         allowAutoEntrypointProbe: parseBoolFlag(flags['auto-entrypoint-probe'], true),
         unverifiedItems: multi.unverified || [],
         pendingDecisions: multi.decision || [],
+        qaReports: [...(multi['qa-report'] || []), ...(multi.report || [])],
+        auditQaReports: parseBoolFlag(flags['audit-qa-reports'], true),
       });
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) process.exit(1);

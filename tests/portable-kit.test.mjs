@@ -29,7 +29,7 @@ const SYNC_DOCS_SCRIPT = join(KIT_ROOT, 'scripts', 'sync-docs-manual.mjs');
 
 function walkAllFiles(dir, base = dir, out = []) {
   for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (ent.name === '.git' || ent.name === '.audit' || ent.name === 'node_modules') continue;
+    if (ent.name === '.git' || ent.name === '.audit' || ent.name === '.agents' || ent.name === 'node_modules') continue;
     const full = join(dir, ent.name);
     if (ent.isDirectory()) walkAllFiles(full, base, out);
     else if (ent.isFile()) out.push(relative(base, full).replace(/\\/g, '/'));
@@ -269,8 +269,8 @@ test('7. v1.4.0 物理分权/六位一体播报/引擎CLI 与 HTML 手册完整�
   assert.match(readme, /v1\.4\.1/);
   assert.ok(readme.includes(PLUGIN_SHORT_ID));
   assert.match(readme, /六位一体实名播报/);
-  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '1.5.0');
-  assert.equal(PLUGIN_VERSION, '1.5.0');
+  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '1.6.0');
+  assert.equal(PLUGIN_VERSION, '1.6.0');
 });
 
 test('8. CLI --home 等价别名、未知参数/缺值强报错 exit 2 与 Junction 入口独立执行', () => {
@@ -505,8 +505,57 @@ test('11. v1.5.0 反假绿确定性审计与双单连坐永久保真门禁', () 
     ['README.md', readme],
     ['权威 HTML 手册', html],
   ]) {
-    for (const token of ['v1.5.0', 'audit-qa-report', '42/42', '29', PLUGIN_SHORT_ID]) {
+    for (const token of ['v1.5.0', 'audit-qa-report', PLUGIN_SHORT_ID]) {
       assert.ok(content.includes(token), `${label} 缺少 v1.5.0 必含标识: ${token}`);
+    }
+  }
+});
+
+test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校验', () => {
+  const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
+  const readPlugin = (rel) => readFileSync(join(paths.srcPluginDir, rel), 'utf8');
+
+  assert.equal(
+    existsSync(join(paths.srcPluginDir, 'tests', 'v1-6-native-workspace.test.mjs')),
+    true,
+    '冻结核心插件缺少 tests/v1-6-native-workspace.test.mjs',
+  );
+  const engineCode = readPlugin('skills/pstack-mode/scripts/studio-engine.mjs');
+  for (const symbol of [
+    'discoverCargoWorkspaceMembers',
+    'deferContractRequirements',
+    'loadAndVerifyRequirementBindingManifest',
+    'splitClausesRespectingBrackets',
+  ]) {
+    assert.ok(engineCode.includes(symbol), `studio-engine.mjs 缺少 v1.6.0 核心导出: ${symbol}`);
+  }
+  const verifySkillMd = readPlugin('skills/pstack-verify-builder/SKILL.md');
+  for (const token of ['三层检测机器人', 'allowedIgnoredTests', 'filledRatio', 'allowColdMask', 'DEFERRED']) {
+    assert.ok(verifySkillMd.includes(token), `pstack-verify-builder/SKILL.md 缺少 v1.6.0 规范词: ${token}`);
+  }
+
+  const bootstrapCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-project-bootstrap.mjs'), 'utf8');
+  assert.ok(bootstrapCode.includes("STUDIO_VERSION_LABEL = 'v1.6.0'"));
+  assert.ok(bootstrapCode.includes(`STUDIO_BASELINE_ID = '${PLUGIN_SHORT_ID}'`));
+  assert.ok(bootstrapCode.includes('parseCargoWorkspaceMembers'));
+
+  const sessionHookCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-session-start-hook.mjs'), 'utf8');
+  assert.ok(sessionHookCode.includes("'v1.6.0'"));
+
+  const gateHookCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs'), 'utf8');
+  assert.ok(gateHookCode.includes('extractExplicitOutputPathsFromCommand'));
+
+  const readme = readFileSync(join(KIT_ROOT, 'README.md'), 'utf8');
+  const html = readFileSync(
+    join(KIT_ROOT, '04-安装指南与方法论传授手册', '一图看懂-AI大师独立接管体系实战手册.html'),
+    'utf8',
+  );
+  for (const [label, content] of [
+    ['README.md', readme],
+    ['权威 HTML 手册', html],
+  ]) {
+    for (const token of ['v1.6.0', '50/50', '30', 'Cargo Workspace', 'DEFERRED', '反假绿 2.0', PLUGIN_SHORT_ID]) {
+      assert.ok(content.includes(token), `${label} 缺少 v1.6.0 必含标识: ${token}`);
     }
   }
 });

@@ -2,6 +2,30 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v1.6.0] - 2026-12-23（原生多端 Cargo Workspace 大仓治理 + 工程级需求绑定 + 括号保真与 DEFERRED 分期交付 + 反假绿 2.0 + 并发回执防连坐，核心基线 `6c509b05fac6`）
+
+### 核心升级（核心插件 30 文件纯 LF 冻结重签 · 官方回归 50/50 全绿 + 20 组物理铁门红队测试 + 原生 Workspace 引导回归）
+- **核心插件升级（30 文件，纯 LF，其中 28 个核心文件逐字节一致，2 个路径自适应文件）**：
+  - 整树 SHA-256：`6c509b05fac66202570e8baa6c5d5ac18519decc6bab5ab8002ad387cdc34479`（短指纹 `6c509b05fac6`）
+  - 核心引擎 `studio-engine.mjs` SHA-256：`10494a8941715f4771df5d68e080f826a069f1c2c7edb2983ee4341047854440`（短指纹 `10494a894171`，`18000+ 行`）
+  - 官方核心回归矩阵由 42 项升级至 **50 项（50/50 全绿）**：新增 `tests/v1-6-native-workspace.test.mjs`（6 项原生多端与 Cargo Workspace 治理回归）并在 `tests/anti-fake-green.test.mjs` 新增 2 项反假绿 2.0 回归（0 fail / 0 skipped / 0 todo）。
+- **1. 原生 Rust Cargo Workspace / 多端大仓全面适配（引擎 1A～1D）**：
+  - **嵌套构建缓存递归自动排除（1A）**：收集源码指纹与沙箱副本时自动递归忽略深层 `.gradle/`、`.cxx/`、`.next/`、`.turbo/`、`.pytest_cache/`、`.kotlin/` 等缓存目录，同时完整保留真实源码；
+  - **Cargo Workspace 多 crate 成员发现与测试扫描（1B）**：精准解析 `[workspace]` 的 `members` 通配符与 `exclude` 规则，完整支持 `cargo test -p <crate>`、`--package`、`--manifest-path` 多 crate 测试扫描与归属识别；
+  - **Rust `#[ignore]` 显式白名单治理（1C）**：通过 `.agents/studio-project.json` 的 `allowedIgnoredTests` 精准白名单管理必须依赖真机或重型模型文件的忽略用例，严拒未登记、通配符 `*`、过短泛化规则或无归属的静默忽略；
+  - **大仓聚焦沙箱复制（1D）**：以聚焦沙箱复制集取代硬编码 `>1000` 文件拒跑上限，彻底打通大型多端 Monorepo 反事实复发校验。
+- **2. 工程级需求绑定清单 + 括号保真拆单 + `DEFERRED` 分期交付（引擎 1E～1F）**：
+  - **中文产品词/序号误判清洗与工程级绑定清单（1E）**：清除需求抽取时的中文产品词与列表编号误报，增强 Rust 断言解析，并落地 `.audit/requirement-bindings-<taskId>.json`（`schema: 1`，锁定 `taskId` 与 `contractRevision`）将多条款需求与测试/运行回执/QA 报告显式绑定，严禁仅写 `note` 糊弄放行；
+  - **括号保真拆单与显式分期交付（1F）**：拆解复合需求子句时完整保护中英文括号内容不被切碎；新增 `intake --defer <REQ-id> --reason "..." --phase <阶段>` 显式申报分期交付项，并硬拦截“全部条款均标 DEFERRED 零交付”的偷懒合同。
+- **3. 反假绿 2.0：封杀半屏残图与放水豁免后门（`audit-qa-report` / `audit-verify-skill`）**：
+  - **QA 报告反假绿 2.0**：新增视口铺满率（`filledRatio >= 0.90`）与左留白（`leftBlankRatio <= 0.15`）硬红线，机械拦截半屏残图假绿（仅合法历史到顶且非起手欠充豁免），并全面封杀 `allowColdMask`、`allowMask`、`allowFailure`、`ignoreFailure`、`bypassGate`、`skipMaskCheck` 等豁免后门字段；
+  - **静态脚本反假绿 2.0**：`audit-verify-skill` 同步拦截脚本中的放水豁免开关、恒真/死分支断言（`assert(true)`、`if (false)`、同变量自比、视口区间恒真）及浅层存在性弱下界断言（如 `barCount > 0`）；
+  - `pstack-verify-builder` 新增「原生多端（Rust / C++ / Windows 桌面 / Android）三层检测机器人规范（L1 原生逻辑协议 / L2 真机进程回读 / L3 视口铺满与零放水审计）」。
+- **4. 跨平台并发验收回执防连坐 + 非 Node 多端原生接入（`studio-delivery-gate-hook.mjs` & `studio-project-bootstrap.mjs`）**：
+  - **显式 `--out` 精确绑定与平台隔离防连坐（2A）**：并发跑多端验收时优先绑定命令显式 `--out`/`--report`/`-o` 输出报告，无显式输出时按平台隔离，桌面端单次失败绝不误杀并行通过的安卓端回执，且重跑覆盖的历史失败不再误拦 Stop 终审；
+  - **原生多端项目自动识别与 `.ps1`/`.py` 机器人执行（2B）**：无 `package.json` 的纯 Rust Cargo Workspace / Windows / Android 工程可自动识别 `workspaceMembers`、多端 `platforms`、`commands.robot`（含 `.ps1`/`.py` 机器人脚本与 `allowedIgnoredTests` 骨架）并在 Windows 原生拉起签发防伪回执；
+  - `tests/delivery-gate-hook.test.mjs` 扩至 **20 组**红队测试，新增 `tests/bootstrap-native-workspace.test.mjs` 纳入 `npm test` 四套件闭环，全套文档、交互手册与桌面 HTML 同步重签。
+
 ## [v1.5.0] - 2026-12-23（反假绿确定性审计器 + QA 自证三栏与最差 Top 3 极值曝光 + 总管二次独立核验红线 + 放水事故双单连坐闭环，核心基线 `1edc261ed073`）
 
 ### 核心升级（核心插件 29 文件纯 LF 冻结重签 · 官方回归 42/42 全绿 + 全套文档与 GitHub Pages 单源同步）

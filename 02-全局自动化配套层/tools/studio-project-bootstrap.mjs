@@ -15,6 +15,8 @@ const FORMAL_ENGINE_PATH = join(
   'studio-engine.mjs',
 );
 
+const STUDIO_VERSION_LABEL = 'v1.6.0';
+const STUDIO_BASELINE_ID = '6c509b05fac6';
 const FORBIDDEN_PATH_RE = /(?:^|[\\/])(?:private|private-signing|secrets|\.ssh|\.gnupg)(?:$|[\\/])/i;
 const IGNORED_SCAN_DIRS = new Set([
   '.git',
@@ -30,12 +32,18 @@ const IGNORED_SCAN_DIRS = new Set([
   '__pycache__',
   '.dart_tool',
   '.tools',
+  '.gradle',
+  '.kotlin',
+  '.cxx',
   '.next',
   '.nuxt',
+  '.turbo',
   'private',
   'private-signing',
   'secrets',
 ]);
+const ROBOT_SCRIPT_RE =
+  /^(?:(?:e2e-robot|full-e2e|accept-robot)(?:-(?:desktop|android|mobile|web|server|windows|all|full))?|verify-(?:accept|full|all|robot|desktop|android|windows|web|server)(?:-[a-z0-9-]+)?|robot-[a-z0-9-]+)\.(?:mjs|js|ts|py|sh|ps1)$/i;
 
 function assertNotForbiddenPath(p) {
   if (FORBIDDEN_PATH_RE.test(String(p || ''))) {
@@ -70,6 +78,210 @@ function makeSlug(name) {
     hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
   }
   return `project-${hash.toString(16).slice(0, 8)}`;
+}
+
+function stripTomlLineComment(line) {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === '"') inDouble = true;
+    else if (ch === "'") inSingle = true;
+    else if (ch === '#') return line.slice(0, i);
+  }
+  return line;
+}
+
+function parseTomlStringArray(raw) {
+  const items = [];
+  const strRe = /"((?:\\.|[^"\\])*)"|'([^']*)'/g;
+  let m;
+  while ((m = strRe.exec(raw)) !== null) {
+    const val = m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : m[2];
+    if (val) items.push(val);
+  }
+  return items;
+}
+
+function hasClosingBracketOutsideStrings(text) {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === '"') inDouble = true;
+    else if (ch === "'") inSingle = true;
+    else if (ch === '[') depth++;
+    else if (ch === ']') {
+      depth--;
+      if (depth <= 0) return true;
+    }
+  }
+  return false;
+}
+
+function normalizeRelPosix(rel) {
+  return String(rel || '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/\/+$/, '');
+}
+
+function globSegmentToRegex(seg) {
+  const escaped = seg.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+  return new RegExp(`^${escaped}$`);
+}
+
+function globPathToRegex(pattern) {
+  const norm = normalizeRelPosix(pattern);
+  const parts = norm.split('/').filter(Boolean);
+  const body = parts
+    .map((seg) => (seg === '**' ? '.*' : seg.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')))
+    .join('/');
+  return new RegExp(`^${body}(?:/.*)?$`);
+}
+
+function expandWorkspacePattern(root, rawPattern) {
+  const norm = normalizeRelPosix(rawPattern);
+  if (!norm || norm.split('/').some((seg) => seg === '..' || IGNORED_SCAN_DIRS.has(seg))) return [];
+  if (FORBIDDEN_PATH_RE.test(norm)) return [];
+
+  if (!norm.includes('*')) {
+    const abs = join(root, ...norm.split('/'));
+    assertNotForbiddenPath(abs);
+    if (existsSync(abs) && statSync(abs).isDirectory()) return [norm];
+    return [];
+  }
+
+  const segments = norm.split('/').filter(Boolean);
+  let frontier = [{ abs: root, rel: '' }];
+  for (const seg of segments) {
+    const next = [];
+    const hasWildcard = seg.includes('*');
+    const segRe = hasWildcard ? globSegmentToRegex(seg) : null;
+    for (const cur of frontier) {
+      if (!existsSync(cur.abs) || !statSync(cur.abs).isDirectory()) continue;
+      if (!hasWildcard) {
+        if (IGNORED_SCAN_DIRS.has(seg) || FORBIDDEN_PATH_RE.test(seg)) continue;
+        const childAbs = join(cur.abs, seg);
+        assertNotForbiddenPath(childAbs);
+        if (existsSync(childAbs) && statSync(childAbs).isDirectory()) {
+          next.push({ abs: childAbs, rel: cur.rel ? `${cur.rel}/${seg}` : seg });
+        }
+        continue;
+      }
+      for (const ent of readdirSync(cur.abs, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        if (IGNORED_SCAN_DIRS.has(ent.name) || FORBIDDEN_PATH_RE.test(ent.name)) continue;
+        if (!segRe.test(ent.name)) continue;
+        const childAbs = join(cur.abs, ent.name);
+        assertNotForbiddenPath(childAbs);
+        next.push({ abs: childAbs, rel: cur.rel ? `${cur.rel}/${ent.name}` : ent.name });
+      }
+    }
+    frontier = next;
+    if (frontier.length === 0) break;
+  }
+
+  const withManifest = frontier.filter((item) => existsSync(join(item.abs, 'Cargo.toml')));
+  const chosen = withManifest.length > 0 ? withManifest : frontier;
+  return chosen.map((item) => item.rel);
+}
+
+export function parseCargoWorkspaceMembers(root) {
+  const absRoot = resolve(root);
+  assertNotForbiddenPath(absRoot);
+  const cargoPath = join(absRoot, 'Cargo.toml');
+  const content = safeReadText(cargoPath, 131072);
+  if (!content) return [];
+
+  const lines = content.split(/\r?\n/);
+  let inWorkspace = false;
+  let activeKey = null;
+  let buf = '';
+  const rawMembers = [];
+  const rawExclude = [];
+
+  for (const rawLine of lines) {
+    const line = stripTomlLineComment(rawLine).trim();
+    if (!line) continue;
+
+    if (activeKey) {
+      buf += `\n${line}`;
+      if (hasClosingBracketOutsideStrings(buf)) {
+        const parsed = parseTomlStringArray(buf);
+        if (activeKey === 'members') rawMembers.push(...parsed);
+        else rawExclude.push(...parsed);
+        activeKey = null;
+        buf = '';
+      }
+      continue;
+    }
+
+    const sectionMatch = line.match(/^\[([^\]]+)\]$/);
+    if (sectionMatch) {
+      inWorkspace = sectionMatch[1].trim() === 'workspace';
+      continue;
+    }
+    if (!inWorkspace) continue;
+
+    const assignMatch = line.match(/^(members|exclude)\s*=\s*(.*)$/);
+    if (!assignMatch) continue;
+    const key = assignMatch[1];
+    const rhs = assignMatch[2].trim();
+    if (!rhs.startsWith('[')) continue;
+    if (hasClosingBracketOutsideStrings(rhs)) {
+      const parsed = parseTomlStringArray(rhs);
+      if (key === 'members') rawMembers.push(...parsed);
+      else rawExclude.push(...parsed);
+    } else {
+      activeKey = key;
+      buf = rhs;
+    }
+  }
+
+  if (rawMembers.length === 0) return [];
+
+  const expanded = new Set();
+  for (const pattern of rawMembers) {
+    for (const rel of expandWorkspacePattern(absRoot, pattern)) {
+      expanded.add(rel);
+    }
+  }
+
+  const excludeMatchers = rawExclude
+    .map((p) => normalizeRelPosix(p))
+    .filter(Boolean)
+    .map((p) => globPathToRegex(p));
+
+  const result = [];
+  for (const member of expanded) {
+    if (excludeMatchers.some((re) => re.test(member))) continue;
+    result.push(member);
+  }
+  return result.sort();
 }
 
 function detectGitInfo(root) {
@@ -122,6 +334,7 @@ export function inspectProject(projectDir, overrides = {}) {
   const verifyCommands = [];
   const fullAcceptCommands = [];
   const fullAcceptByPlatform = { desktop: [], android: [], web: [], server: [] };
+  const robotCommands = { all: [], desktop: [], android: [], web: [], server: [] };
   const moduleMap = [];
   const sensitiveBoundaries = [];
 
@@ -133,8 +346,15 @@ export function inspectProject(projectDir, overrides = {}) {
     if (/(?:desktop|windows|tauri|electron)/.test(s)) hits.push('desktop');
     if (/(?:\bweb\b|browser)/.test(s)) hits.push('web');
     if (/(?:\bserver\b|backend)/.test(s)) hits.push('server');
-    if (hits.length === 1 && !fullAcceptByPlatform[hits[0]].includes(entry)) {
-      fullAcceptByPlatform[hits[0]].push(entry);
+    if (hits.length === 1) {
+      if (!fullAcceptByPlatform[hits[0]].includes(entry)) {
+        fullAcceptByPlatform[hits[0]].push(entry);
+      }
+      if (!robotCommands[hits[0]].includes(entry)) {
+        robotCommands[hits[0]].push(entry);
+      }
+    } else if (!robotCommands.all.includes(entry)) {
+      robotCommands.all.push(entry);
     }
   };
 
@@ -184,19 +404,29 @@ export function inspectProject(projectDir, overrides = {}) {
   const scriptsDir = join(root, 'scripts');
   if (existsSync(scriptsDir)) {
     try {
-      for (const f of readdirSync(scriptsDir)) {
-        if (/^(?:e2e-robot|full-e2e|accept-robot)(?:-(?:desktop|android|mobile|web|server))?\.(?:mjs|js|ts|py|sh|ps1)$/i.test(f)) {
-          pushFullAcceptByPlat(`scripts/${f}`);
+      const scriptEntries = readdirSync(scriptsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      for (const ent of scriptEntries) {
+        if (!ent.isFile()) continue;
+        if (ROBOT_SCRIPT_RE.test(ent.name)) {
+          pushFullAcceptByPlat(`scripts/${ent.name}`);
         }
       }
     } catch {}
   }
 
+  const workspaceMembers = topNames.has('Cargo.toml') ? parseCargoWorkspaceMembers(root) : [];
   if (topNames.has('Cargo.toml')) {
-    techStack.push('Rust (Cargo)');
-    testCommands.push('cargo test');
-    verifyCommands.push('cargo clippy --all-targets -- -D warnings');
-    buildCommands.push('cargo build');
+    if (workspaceMembers.length > 0) {
+      techStack.push('Rust (Cargo Workspace)');
+      testCommands.push('cargo test --workspace');
+      verifyCommands.push('cargo fmt --all -- --check', 'cargo clippy --workspace --all-targets -- -D warnings');
+      buildCommands.push('cargo build --workspace');
+    } else {
+      techStack.push('Rust (Cargo)');
+      testCommands.push('cargo test');
+      verifyCommands.push('cargo clippy --all-targets -- -D warnings');
+      buildCommands.push('cargo build');
+    }
     entrypoints.push('Cargo.toml');
   }
 
@@ -217,13 +447,41 @@ export function inspectProject(projectDir, overrides = {}) {
 
   if (
     existsSync(join(root, 'src-tauri')) ||
-    (topNames.has('app') && existsSync(join(root, 'app', 'src-tauri')))
+    (topNames.has('app') && existsSync(join(root, 'app', 'src-tauri'))) ||
+    existsSync(join(root, 'apps', 'windows', 'src-tauri')) ||
+    existsSync(join(root, 'apps', 'desktop', 'src-tauri'))
   ) {
     techStack.push('Tauri (Rust + WebView)');
     platforms.push('Windows', 'macOS/Linux');
     candidateBuildCommands.push('npx tauri build --no-bundle');
     if (existsSync(join(root, 'app', 'src', 'main.ts'))) entrypoints.push('app/src/main.ts');
     if (existsSync(join(root, 'app', 'src-tauri', 'src', 'lib.rs'))) entrypoints.push('app/src-tauri/src/lib.rs');
+  }
+
+  const hasAppsWindows =
+    existsSync(join(root, 'apps', 'windows')) && statSync(join(root, 'apps', 'windows')).isDirectory();
+  if (hasAppsWindows) {
+    platforms.push('Windows');
+  }
+
+  const hasAppsAndroid =
+    existsSync(join(root, 'apps', 'android')) && statSync(join(root, 'apps', 'android')).isDirectory();
+  const androidGradleCandidates = [
+    'apps/android/build.gradle.kts',
+    'apps/android/build.gradle',
+    'apps/android/app/build.gradle.kts',
+    'apps/android/app/build.gradle',
+    'android/build.gradle.kts',
+    'android/build.gradle',
+    'android/app/build.gradle.kts',
+    'android/app/build.gradle',
+  ];
+  const matchedAndroidGradle = androidGradleCandidates.find((rel) => existsSync(join(root, ...rel.split('/'))));
+  if (hasAppsAndroid || matchedAndroidGradle) {
+    platforms.push('Android');
+    techStack.push('Android');
+    if (matchedAndroidGradle) entrypoints.push(matchedAndroidGradle);
+    else if (existsSync(join(root, 'apps', 'android', 'app'))) entrypoints.push('apps/android/app');
   }
 
   if (topNames.has('requirements.txt') || topNames.has('pyproject.toml') || topNames.has('main.py')) {
@@ -256,7 +514,14 @@ export function inspectProject(projectDir, overrides = {}) {
   if (topNames.has('pom.xml') || topNames.has('build.gradle') || topNames.has('build.gradle.kts')) {
     techStack.push('Java / JVM');
     if (topNames.has('pom.xml')) testCommands.push('mvn test');
-    else testCommands.push('./gradlew test');
+    else {
+      testCommands.push('./gradlew test');
+      const rootGradle = safeReadText(join(root, topNames.has('build.gradle.kts') ? 'build.gradle.kts' : 'build.gradle'));
+      if (/com\.android\./i.test(rootGradle) || existsSync(join(root, 'app', 'src', 'main', 'AndroidManifest.xml'))) {
+        platforms.push('Android');
+        techStack.push('Android');
+      }
+    }
   }
 
   if (topNames.has('manifest.json') && existsSync(join(root, 'src'))) {
@@ -287,6 +552,7 @@ export function inspectProject(projectDir, overrides = {}) {
     rootDir: root,
     techStack: overrides.techStack || [...new Set(techStack)],
     platforms: overrides.platforms || [...new Set(platforms)],
+    workspaceMembers: overrides.workspaceMembers || workspaceMembers,
     git,
     existingRuleFiles: ruleFiles,
     moduleMap: overrides.moduleMap || moduleMap,
@@ -299,6 +565,7 @@ export function inspectProject(projectDir, overrides = {}) {
       verify: overrides.verifyCommands || [...new Set(verifyCommands)],
       fullAccept: overrides.fullAcceptCommands || [...new Set(fullAcceptCommands)],
       fullAcceptByPlatform: overrides.fullAcceptByPlatform || fullAcceptByPlatform,
+      robot: overrides.robotCommands || robotCommands,
     },
     sensitiveBoundaries: overrides.sensitiveBoundaries || sensitiveBoundaries,
     releaseBoundaries: overrides.releaseBoundaries || [],
@@ -361,6 +628,12 @@ export function bootstrapProject(projectDir, overrides = {}) {
     const fullAcceptLines = info.commands.fullAccept.length
       ? info.commands.fullAccept.map((c) => `- \`${c}\``).join('\n')
       : '- ⚠ 尚未配置全功能验收机器人：任何软件项目都必须设计并维护全功能验收机器人（如 `npm run verify:accept` / `scripts/e2e-robot.mjs`），在发布测试版后由 AI 自动全量跑通、自查自修至 100% 全绿后方可发正式版';
+    const robotPlatEntries = Object.entries(info.commands.robot || {})
+      .filter(([, list]) => Array.isArray(list) && list.length > 0)
+      .map(([plat, list]) => `- **${plat}**：${list.map((c) => `\`${c}\``).join('、')}`);
+    const robotPlatLines = robotPlatEntries.length
+      ? `\n### 检测机器人按端入口\n${robotPlatEntries.join('\n')}\n`
+      : '';
     const buildLines = info.commands.build.length
       ? info.commands.build.map((c) => `- \`${c}\``).join('\n')
       : '- 本项目为脚本/轻量工程，无需单独二进制构建';
@@ -388,6 +661,12 @@ ${verifyLines}
 
 ### 全功能验收机器人（测试版产出后、发正式版前必跑）
 ${fullAcceptLines}
+${robotPlatLines}
+### 全功能检测机器人三层架构与标准 JSON 证据契约
+- **L1 核心单测 + CLI 真跑**：覆盖核心库/Workspace 单元测试与真实 CLI/协议端到端调用；合法重型 \`#[ignore]\` 测试必须在 \`.agents/studio-project.json\` 的 \`allowedIgnoredTests\` 中显式登记白名单与原因，禁止无登记跳过。
+- **L2 桌面进程与 UI 探针**：真实拉起桌面进程与界面窗口，执行核心交互链路、状态读回、延迟观测与干净退出核查，严禁用纯静态编译或 mock 顶替。
+- **L3 Android adb 帧率与零崩溃探针**：通过真实 \`adb\` 设备/模拟器完成安装、启动、关键页面操作，采集帧率/丢帧（\`gfxinfo\`）、启动与切换耗时及 \`logcat\` 零崩溃/零 ANR 证据。
+- **标准 JSON 证据契约**：各层机器人统一输出结构化 JSON 报告至 \`.audit/\`，必须包含 \`schema\`、\`platform\`、\`startedAt\`/\`finishedAt\`、\`cases[]\`（逐过程操作轨迹与断言值）、\`metrics\`（含最差 Top 3 极值）、\`anomalies[]\` 与 \`verdict\`。
 
 ### 构建/打包入口
 ${buildLines}
@@ -397,6 +676,11 @@ ${buildLines}
   \`node "${FORMAL_ENGINE_PATH}" intake|audit-verify-skill|freeze-and-verify|audit-qa-report|sync-regressions|backfill-lesson|verify-delivery\`
 - 所有首败红灯、冻结校验、验证通过与历史错误回归统一沉淀在项目独立目录 \`.audit/\`，严禁与其他项目混用。
 
+### 反假绿 2.0 铁律
+- **严禁 \`allow*Mask\` 豁免后门**：禁止在验证脚本或测试代码中通过 \`allow*Mask\`、静默降级或宽容掩码放行真实失败与异常状态。
+- **严禁只查 \`count > 0\` 浅断言**：禁止仅靠 \`count > 0\`、\`length > 0\` 或 \`status === 200\` 充当功能通过证据，必须校验核心业务字段、状态迁移结果与边界不变量。
+- **产出 JSON 必须经 \`studio-engine.mjs audit-qa-report\` 0 违规通过**：凡验收机器人产出的 JSON 报告，必须送入 \`studio-engine.mjs audit-qa-report\` 执行确定性机检并取得 0 违规结果，发现异常、超时或强杀立即判红灯并废止旧绿灯。
+
 ## 4. 数据安全与敏感边界
 ${boundaryLines}
 
@@ -405,13 +689,16 @@ ${boundaryLines}
 `;
     writeFileSync(join(skillDir, 'SKILL.md'), skillMd, 'utf8');
 
+    const workspaceMapLine = info.workspaceMembers.length
+      ? `\n- **Workspace 成员**：${info.workspaceMembers.map((m) => `\`${m}\``).join('、')}`
+      : '';
     const featureMapMd = `# ${info.projectName} · 架构与用户视角功能地图
 
 - **真实项目目录**：\`${root}\`
 - **主要技术栈**：${info.techStack.join(' / ') || '通用项目'}
 - **适用平台**：${info.platforms.join(' / ')}
 - **核心入口**：${info.entrypoints.map((e) => `\`${e}\``).join('、') || '见目录地图'}
-- **模块地图**：${info.moduleMap.map((m) => `\`${m}\``).join('、') || '见项目根目录'}
+- **模块地图**：${info.moduleMap.map((m) => `\`${m}\``).join('、') || '见项目根目录'}${workspaceMapLine}
 - **项目专属规则**：${info.existingRuleFiles.map((f) => `\`${f}\``).join('、') || '`AGENTS.md`'}
 
 ## 验收与防污染红线
@@ -426,7 +713,7 @@ ${boundaryLines}
   const governanceRulePath = join(root, '.agents', 'rules', 'studio-governance.md');
   const ruleText = `# ${info.projectName} · 大师研发体系项目承接规则
 
-1. **继承全局宪章 + 独立业务边界**：本项目自动继承全局 \`mengren-master-studio\`（v1.5.0）全自动研发治理引擎，但所有业务规则、历史错误与回归测试严格隔离在本项目内，严禁与其他项目串味。
+1. **继承全局宪章 + 独立业务边界**：本项目自动继承全局 \`mengren-master-studio\`（${STUDIO_VERSION_LABEL}）全自动研发治理引擎，但所有业务规则、历史错误与回归测试严格隔离在本项目内，严禁与其他项目串味。
 2. **跨模型/新窗口接手必读顺序**：开工前依次读取 ${info.existingRuleFiles.length ? info.existingRuleFiles.map((f) => `\`${f}\``).join(' → ') + ' → ' : '`AGENTS.md` → '}\`.agents/studio-project.json\` → \`${primaryVerifySkill.skillMdRel}\` → \`.audit/lessons-regression-index.json\` → \`.audit/checkpoints/latest.json\`（若有未完结任务优先经 \`studio-engine.mjs resume\` 校验代次锁并先核验外部结果后续跑；已完结不误续；损坏须显式核对，不继承旧窗口权限、令牌或敏感内容，绝不让老板重复讲背景）。
 3. **强制闭环、全功能验收机器人与反假绿硬锁**：非纯问答任务必须通过全局引擎 \`studio-engine.mjs\` 完成「验收合同 \`intake\` → 验证技能静态审计 \`audit-verify-skill\` → 首败留证 → 最小根因修复 → 回归固化 → 冻结复验 \`freeze-and-verify\` → 反假绿报告审计 \`audit-qa-report\` → 反事实经验沉淀 \`backfill-lesson\` → 交付终审 \`verify-delivery\`」；任何软件项目都必须设计并维护「全功能验收机器人」，发布测试版后必须由 AI 跑通全功能验收机器人至 100% 全绿并经总管亲自核验最差 Top 3 极值与逐过程轨迹（查出问题自动修彻底重跑，放水事故双单连坐，严禁让老板在中间测试反馈），只有全部通过后才可发布正式版；连续 2 次同类失败立即触发两败拆前提。
 4. **本项目专属数据与发布红线**：
@@ -467,15 +754,28 @@ ${(info.sensitiveBoundaries.length ? info.sensitiveBoundaries : ['不泄露密�
     actions.push('created:AGENTS.md');
   }
 
+  const profilePath = join(root, '.agents', 'studio-project.json');
+  let existingAllowedIgnoredTests = [];
+  if (existsSync(profilePath)) {
+    try {
+      const prev = JSON.parse(readFileSync(profilePath, 'utf8'));
+      if (Array.isArray(prev?.allowedIgnoredTests)) {
+        existingAllowedIgnoredTests = prev.allowedIgnoredTests;
+      }
+    } catch {}
+  }
+
   const profileDoc = {
     schema: 1,
-    studioVersion: '1edc261ed073',
+    studioVersion: STUDIO_BASELINE_ID,
     initializedAt: new Date().toISOString(),
     projectName: info.projectName,
     slug: info.slug,
     rootDir: root,
     techStack: info.techStack,
     platforms: info.platforms,
+    workspaceMembers: info.workspaceMembers,
+    allowedIgnoredTests: overrides.allowedIgnoredTests || existingAllowedIgnoredTests,
     moduleMap: info.moduleMap,
     entrypoints: info.entrypoints,
     commands: info.commands,
@@ -530,6 +830,12 @@ export function verifyProjectSetup(projectDir) {
       profile = JSON.parse(readFileSync(profilePath, 'utf8'));
       if (!profile.verifySkill?.skillMdRel || !existsSync(join(root, profile.verifySkill.skillMdRel))) {
         issues.push('MISSING_VERIFY_SKILL_MD');
+      }
+      if (profile.workspaceMembers !== undefined && !Array.isArray(profile.workspaceMembers)) {
+        issues.push('INVALID_WORKSPACE_MEMBERS_FORMAT');
+      }
+      if (profile.allowedIgnoredTests !== undefined && !Array.isArray(profile.allowedIgnoredTests)) {
+        issues.push('INVALID_ALLOWED_IGNORED_TESTS_FORMAT');
       }
     } catch {
       issues.push('INVALID_STUDIO_PROJECT_JSON');

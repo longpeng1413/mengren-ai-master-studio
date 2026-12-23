@@ -29,3 +29,13 @@ description: 项目真机验证技能与用户功能地图生成及维护器（�
 
 ## 4. 交付前自证（Prove the Skill）
 生成或更新验证技能后，**必须亲自按文档从头跑通一次 `doctor` → `gate/drive` → 核实证据文件存活**，且必须同时通过 `studio-engine.mjs audit-verify-skill` 静态反假绿扫描与 `studio-engine.mjs audit-qa-report` 实测报告审计。没跑通的验证技能只是草稿，严禁交差。当软件新增或改版功能后，同步更新对应 `features/*.md`，防止地图与现网脱节。
+
+## 5. 原生多端（Rust / C++ / Windows 桌面 / Android）三层检测机器人规范与反假绿 2.0 红线
+针对 Rust Cargo Workspace、C++ / JNI、Windows 桌面原生组件（含输入法 / 托盘 / WebView2 / IPC）与 Android 端等多端工程，验证机器人必须落实三层闭环并严守反假绿 2.0 红线：
+1. **L1 原生逻辑与协议层**：按 crate / 模块运行真实原生测试（支持 `cargo test -p <crate>`、`--manifest-path` 多 crate 扫描），对依赖真机或大模型文件的重型用例仅允许在 `.agents/studio-project.json` 的 `allowedIgnoredTests` 中显式登记精确名/前术后缀白名单（禁止通配符 `*` 或 `<4` 字符泛化规则）。
+2. **L2 真机/进程驱动与状态回读层**：拉起真实桌面进程、模拟器或真机入口执行端到端操作并读回真实状态/日志/回执，将多条款需求与测试/运行回执/QA 报告经 `.audit/requirement-bindings-<taskId>.json`（`schema: 1`，锁定 `taskId` 与 `contractRevision`）逐条显式绑定，禁止仅写 `note` 放行。
+3. **L3 视口铺满与零放水审计（反假绿 2.0 红线）**：
+   - **禁止视口欠充与左留白假绿**：图表/列表/分页场景必须上报并硬断言 `filledRatio >= 0.90`、`leftBlankRatio <= 0.15`（仅合法到顶且 `prematureAtStart !== true` 豁免），严禁用 `barCount > 0` 或 `barCount >= 20` 等弱下界充数；
+   - **禁止放水豁免后门**：严禁在脚本或报告中留存 `allowColdMask`、`allowMask`、`allowFailure`、`ignoreFailure`、`bypassGate`、`skipMaskCheck` 等豁免开关或默认 `true`，异常遮罩（`maskDelta > 0`、`maskVisible`）一律按红灯拦截；
+   - **禁止恒真与死分支断言**：严禁 `assert(true)`、`if (false) { assert... }`、同变量自比（`x <= x`）以及视口区间恒真比较（`vr.to - vr.from <= barCount`）。
+   - **分期交付显式申报**：多端/多阶段任务中暂缓项须通过 `intake --defer REQ-x --reason "..." --phase phase-2` 显式标记 `DEFERRED`，禁止全量延后零交付。

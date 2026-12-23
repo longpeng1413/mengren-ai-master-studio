@@ -781,4 +781,141 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
       rmSync(sb, { recursive: true, force: true });
     }
   });
+
+  it('Anti-Fake-Green 2.0 (QA Report): blocks viewport underfill & exemption backdoors; passes filled viewport and legal short history', () => {
+    const leftBlankViolation = {
+      ok: true,
+      steps: [{ name: 'chart_viewport_load', ok: true, leftBlankRatio: 0.34, filledRatio: 0.95 }],
+    };
+    const rLeftBlank = auditQaReport({ reports: [leftBlankViolation] });
+    assert.equal(rLeftBlank.ok, false);
+    assert.ok(rLeftBlank.violations.some((v) => v.code === 'VIEWPORT_OR_COVERAGE_UNDERFILLED' && v.subcode === 'LEFT_BLANK_RATIO_EXCEEDED'));
+
+    const lowFillViolation = {
+      ok: true,
+      steps: [{ name: 'chart_viewport_load', ok: true, filledRatio: 0.62, leftBlankRatio: 0.05 }],
+    };
+    const rLowFill = auditQaReport({ reports: [lowFillViolation] });
+    assert.equal(rLowFill.ok, false);
+    assert.ok(rLowFill.violations.some((v) => v.code === 'VIEWPORT_OR_COVERAGE_UNDERFILLED' && v.subcode === 'FILLED_RATIO_BELOW_MIN'));
+
+    const prematureAtStart = {
+      ok: true,
+      steps: [{ name: 'series_a_initial', ok: true, atStart: true, prematureAtStart: true, filledRatio: 0.50 }],
+    };
+    const rPremature = auditQaReport({ reports: [prematureAtStart] });
+    assert.equal(rPremature.ok, false);
+    assert.ok(rPremature.violations.some((v) => v.code === 'VIEWPORT_OR_COVERAGE_UNDERFILLED' && v.subcode === 'PREMATURE_AT_START'));
+
+    const legalShortHistory = {
+      ok: true,
+      steps: [{ name: 'series_a_short_listing', ok: true, atStart: true, expectedShortHistory: true, filledRatio: 0.45, leftBlankRatio: 0.55 }],
+    };
+    const rLegalShort = auditQaReport({ reports: [legalShortHistory] });
+    assert.equal(rLegalShort.ok, true, JSON.stringify(rLegalShort.violations));
+
+    const healthyViewport = {
+      ok: true,
+      steps: [{ name: 'chart_viewport_filled', ok: true, filledRatio: 0.96, leftBlankRatio: 0.04, maskDelta: 0, maskVisible: false, allowColdMask: false }],
+    };
+    const rHealthyVp = auditQaReport({ reports: [healthyViewport] });
+    assert.equal(rHealthyVp.ok, true, JSON.stringify(rHealthyVp.violations));
+
+    const exemptionFlag = {
+      ok: true,
+      steps: [{ name: 'cold_switch_check', ok: true, allowColdMask: true }],
+    };
+    const rExFlag = auditQaReport({ reports: [exemptionFlag] });
+    assert.equal(rExFlag.ok, false);
+    assert.ok(rExFlag.violations.some((v) => v.code === 'EXEMPTION_BACKDOOR_USED' && v.subcode === 'EXEMPTION_FLAG_ENABLED'));
+
+    const unexpectedMask = {
+      ok: true,
+      steps: [{ name: 'cold_switch_mask', ok: true, maskDelta: 2, coldMaskVisible: true }],
+    };
+    const rUnexpMask = auditQaReport({ reports: [unexpectedMask] });
+    assert.equal(rUnexpMask.ok, false);
+    assert.ok(rUnexpMask.violations.some((v) => v.code === 'EXEMPTION_BACKDOOR_USED' && v.subcode === 'UNEXPECTED_MASK_VISIBLE'));
+
+    const expectedMask = {
+      ok: true,
+      steps: [{ name: 'intentional_spinner_check', ok: true, maskVisible: true, expectedMaskVisible: true }],
+    };
+    const rExpMask = auditQaReport({ reports: [expectedMask] });
+    assert.equal(rExpMask.ok, true, JSON.stringify(rExpMask.violations));
+
+    const sb = mkdtempSync(join(tmpdir(), 'studio-afg2-cli-'));
+    try {
+      const rp = join(sb, 'qa-vp.json');
+      writeFileSync(rp, JSON.stringify({ ok: true, steps: [{ name: 'vp', ok: true, leftBlankRatio: 0.12, filledRatio: 0.88 }] }), 'utf8');
+      const strictCli = runEngineCli(['audit-qa-report', '--report', rp, '--max-left-blank-ratio', '0.10', '--min-filled-ratio', '0.92']);
+      assert.equal(strictCli.status, 1);
+      assert.ok(strictCli.json.violations.some((v) => v.code === 'VIEWPORT_OR_COVERAGE_UNDERFILLED'));
+      const relaxedCli = runEngineCli(['audit-qa-report', '--report', rp, '--max-left-blank-ratio', '0.20', '--min-filled-ratio', '0.80']);
+      assert.equal(relaxedCli.status, 0);
+    } finally {
+      rmSync(sb, { recursive: true, force: true });
+    }
+  });
+
+  it('Anti-Fake-Green 2.0 (Static Script Scanner): catches exemption backdoors, tautologies/dead assertions, and shallow presence checks with 0 false positives', () => {
+    const exemptionScript = [
+      'import assert from "node:assert/strict";',
+      'const allowColdMask = true;',
+      'function checkMask(maskDelta, allowFailure) {',
+      '  if (!allowFailure && maskDelta > 0) throw new Error("mask flashed");',
+      '}',
+    ].join('\n');
+    const rExScript = scanVerifyScriptsForFakeGreen({ inlineSources: [{ source: 'exemption.mjs', code: exemptionScript }] });
+    assert.equal(rExScript.ok, false);
+    assert.ok(rExScript.violations.some((v) => v.code === 'FAKE_GREEN_EXEMPTION_BACKDOOR' && v.subcode === 'EXEMPTION_DEFAULT_TRUE'));
+    assert.ok(rExScript.violations.some((v) => v.code === 'FAKE_GREEN_EXEMPTION_BACKDOOR' && v.subcode === 'EXEMPTION_BRANCH_BYPASS'));
+
+    const tautologyScript = [
+      'import assert from "node:assert/strict";',
+      'assert.ok(true);',
+      'expect(true).toBe(true);',
+      'if (false) { assert.equal(actual, expected); }',
+      'assert.ok(barCount <= barCount);',
+      'assert.ok(vr.to - vr.from <= barCount);',
+    ].join('\n');
+    const rTaut = scanVerifyScriptsForFakeGreen({ inlineSources: [{ source: 'tautology.mjs', code: tautologyScript }] });
+    assert.equal(rTaut.ok, false);
+    assert.ok(rTaut.violations.some((v) => v.code === 'TAUTOLOGICAL_OR_DEAD_ASSERTION' && v.subcode === 'CONSTANT_TRUTH_ASSERTION'));
+    assert.ok(rTaut.violations.some((v) => v.code === 'TAUTOLOGICAL_OR_DEAD_ASSERTION' && v.subcode === 'DEAD_BRANCH_ASSERTION'));
+    assert.ok(rTaut.violations.some((v) => v.code === 'TAUTOLOGICAL_OR_DEAD_ASSERTION' && v.subcode === 'SELF_COMPARISON_ASSERTION'));
+    assert.ok(rTaut.violations.some((v) => v.code === 'TAUTOLOGICAL_OR_DEAD_ASSERTION' && v.subcode === 'VIEWPORT_RANGE_TAUTOLOGY'));
+
+    const shallowViewportScript = [
+      'import assert from "node:assert/strict";',
+      'async function verifyChartViewport(page) {',
+      '  const barCount = await page.getRenderedBarCount();',
+      '  assert.ok(barCount > 0, "chart has bars");',
+      '}',
+    ].join('\n');
+    const rShallow = scanVerifyScriptsForFakeGreen({ inlineSources: [{ source: 'shallow-chart.mjs', code: shallowViewportScript }] });
+    assert.equal(rShallow.ok, false);
+    assert.ok(rShallow.violations.some((v) => v.code === 'SHALLOW_PRESENCE_ONLY_CHECK'));
+
+    const filledViewportScript = [
+      'import assert from "node:assert/strict";',
+      'async function verifyChartViewport(page) {',
+      '  const { barCount, filledRatio, leftBlankRatio } = await page.getChartMetrics();',
+      '  assert.ok(barCount > 0);',
+      '  assert.ok(filledRatio >= 0.90);',
+      '  assert.ok(leftBlankRatio <= 0.15);',
+      '}',
+    ].join('\n');
+    const rFilled = scanVerifyScriptsForFakeGreen({ inlineSources: [{ source: 'filled-chart.mjs', code: filledViewportScript }] });
+    assert.equal(rFilled.ok, true, JSON.stringify(rFilled.violations));
+
+    const nonViewportScript = [
+      'import assert from "node:assert/strict";',
+      'const items = ["a", "b"];',
+      'assert.ok(items.length > 0);',
+      'assert.equal(items.length, 2);',
+    ].join('\n');
+    const rNonVp = scanVerifyScriptsForFakeGreen({ inlineSources: [{ source: 'non-vp.mjs', code: nonViewportScript }] });
+    assert.equal(rNonVp.ok, true, JSON.stringify(rNonVp.violations));
+  });
 });

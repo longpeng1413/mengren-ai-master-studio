@@ -1,8 +1,8 @@
 {
   "name": "mengren-master-studio",
   "displayName": "猛人大师研发工坊 (pstack 定制版)",
-  "version": "1.5.0",
-  "description": "基于土豆姐 (Lauren Tan) pstack 深度汉化与本土化的大师级全自动研发团队（v1.5.0 新增确定性反假绿审计器 audit-qa-report / audit-verify-skill 静态扫描、QA 反假绿自证三栏与最差 Top 3 极值曝光、总管二次独立核验红线与放水事故双单连坐硬化闭环，延续五岗物理分权防绕过硬锁与六位一体实名播报制度）：老板只管提需求，五岗大师与治理引擎按「日常稳健 / 极致重装」双挡全自动闭环交付。",
+  "version": "1.6.0",
+  "description": "基于土豆姐 (Lauren Tan) pstack 深度汉化与本土化的大师级全自动研发团队（v1.6.0 新增原生 Rust Cargo Workspace / 多端大仓支持与工程级需求绑定、括号保真拆单与 DEFERRED 分期交付、反假绿 2.0 封杀视口欠充与放水豁免后门、跨平台并发回执防连坐及原生三层检测机器人规范，延续确定性反假绿审计、五岗物理分权硬锁与六位一体实名播报制度）：老板只管提需求，五岗大师与治理引擎按「日常稳健 / 极致重装」双挡全自动闭环交付。",
   "author": {
     "name": "Mengren Studio (adapted from Lauren Tan pstack)"
   },

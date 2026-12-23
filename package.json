@@ -1,9 +1,9 @@
 {
   "name": "mengren-ai-master-studio",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": false,
   "type": "module",
-  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.5.0：反假绿确定性审计器（audit-qa-report / audit-verify-skill）+ 42/42 官方回归 + 29 文件核心基线 1edc261ed073 + 实战照妖镜 + GitHub Pages 免下载直看手册 + 五岗物理分权硬锁 + 六位一体实名播报 + GateStateV3 防绕过三联铁门 + 10 平台一键同步",
+  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.6.0：原生 Rust Cargo Workspace / 多端大仓治理与工程级需求绑定 + 括号保真拆单与 DEFERRED 分期交付 + 反假绿 2.0（封杀视口欠充与放水豁免后门）+ 跨平台并发回执防连坐 + 50/50 官方回归 + 30 文件核心基线 6c509b05fac6 + 实战照妖镜 + GitHub Pages 免下载直看手册 + 五岗物理分权硬锁 + 10 平台一键同步",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
@@ -23,7 +23,7 @@
     "bootstrap": "node scripts/bootstrap-batch.mjs",
     "sync:docs": "node scripts/sync-docs-manual.mjs",
     "check:docs": "node scripts/sync-docs-manual.mjs --check",
-    "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs tests/delivery-gate-hook.test.mjs"
+    "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs tests/delivery-gate-hook.test.mjs tests/bootstrap-native-workspace.test.mjs"
   },
   "repository": {
     "type": "git",

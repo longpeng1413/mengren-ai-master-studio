@@ -1,6 +1,6 @@
-# 猛人大师研发工坊 (`mengren-master-studio`)
+# 猛人大师研发工坊 (`mengren-master-studio` · v1.6.0)
 
-基于土豆姐（Lauren Tan / Poteto）开源的 `pstack` 工程方法论，专为「老板只管定品味与验收，AI 团队全自动高质量闭环交付」深度汉化与本土化定制的 Antigravity 核心插件包。
+基于土豆姐（Lauren Tan / Poteto）开源的 `pstack` 工程方法论，专为「老板只管定品味与验收，AI 团队全自动高质量闭环交付」深度汉化与本土化定制的 Antigravity 核心插件包（支持原生 Rust Cargo Workspace / 多端大仓、工程级需求绑定、DEFERRED 分期交付与反假绿 2.0 确定性审计）。
 
 ## 五岗大师编制
 

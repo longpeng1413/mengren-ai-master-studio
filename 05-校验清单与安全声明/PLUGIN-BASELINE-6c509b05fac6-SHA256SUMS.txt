@@ -1,0 +1,35 @@
+# 土豆姐 AI 大师研发体系 · 核心复审通过插件 SHA-256 清单 (v1.6.0 / 基线 6c509b05fac6)
+# Plugin Tree SHA-256: 6c509b05fac66202570e8baa6c5d5ac18519decc6bab5ab8002ad387cdc34479
+# Engine (studio-engine.mjs) SHA-256: 10494a8941715f4771df5d68e080f826a069f1c2c7edb2983ee4341047854440
+# File Count: 30 (Pure LF)
+
+f055d5422c35ecf896f23da4657fbc5c1cf9d8f6c3ed29bb459610449c845764  01-核心毕业插件-6c509b05fac6/mengren-master-studio/agents/pstack-architect.md
+42d2b1eac156a688ea8bea56f6d2c4bb89ca0900051ac1942445cec5c44cabbf  01-核心毕业插件-6c509b05fac6/mengren-master-studio/agents/pstack-builder.md
+3436e49be2950968394092b50e162e6c022057cb9977a1df86cbee071ba69c41  01-核心毕业插件-6c509b05fac6/mengren-master-studio/agents/pstack-comment-sicko.md
+40a1b1477fcc2fa6d0c6978ff5d4889cd47d471010c330d8af8889881e168bde  01-核心毕业插件-6c509b05fac6/mengren-master-studio/agents/pstack-qa-monkey.md
+f4df8072582e8a184ddbf25b2bb36949b25e3f862b4baed3d84595a52cb76e98  01-核心毕业插件-6c509b05fac6/mengren-master-studio/assets/logo.svg
+5bd7eb65a52d3c894c91877b0c7640de356988dc0034c769b51dcf7973084ab9  01-核心毕业插件-6c509b05fac6/mengren-master-studio/hooks/hooks.json
+7ac49de8c4107e858235052b85c185c79aab46f2c3643dad215b17fff1a9fe33  01-核心毕业插件-6c509b05fac6/mengren-master-studio/hooks/studio-pre-tool-guard.mjs
+e86c40e33c15378b37ec263cd11f0e1bc41f0527ff4108d7da67833cd74e76aa  01-核心毕业插件-6c509b05fac6/mengren-master-studio/hooks.json
+a2b6af6b6e0a174743f844073aaca52e113111dda63a9e92401cad66a7fdb41d  01-核心毕业插件-6c509b05fac6/mengren-master-studio/plugin.json
+fe6bf9030468e22f7ae500da4b6b1e01baf42cbef6183eb9d637525aa5f9001d  01-核心毕业插件-6c509b05fac6/mengren-master-studio/README.md
+691a0f8df980979c5e74fedaac89df8412d3bb18dde3e1f34bde5395ca1cf38c  01-核心毕业插件-6c509b05fac6/mengren-master-studio/rules/AGENTS.md
+aa68256b8aeac1fa4bc46c638282dff3afe7be9f967f2cd453e6ee2971d7f57a  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-architect/SKILL.md
+cf2bcc5e589121d5a0ec9e4a9541a3559fbf199d5ecd39a5ebfb5021fe4c8e6f  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-arena/SKILL.md
+6f10fdef1b3a8a87add16d5d20b2a80717a1d06c649e6ec485aca40155480231  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-audit-log/scripts/log-decision.mjs
+41410eee17ffdd747f5fa49c126377f1938c08be41d05b93ea5e30eaa1e961f5  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-audit-log/SKILL.md
+a00408c3f3581a4357041cf61bdd39f2c391380c806bf35e327dac7220fd5552  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-boss-brief/SKILL.md
+1769aee28d9d11652484498b44defb19e5f6d473858b97eee094feaa3945523b  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-clarify/SKILL.md
+265b8d32da88c42e57c9ba9e7c70407c4df67f4eaae77fddbf3e7bc3020f0ecb  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-correct/SKILL.md
+b68105342cb7d71ed4866585f6f23af41c7bf2e48718bad7c3100ec15266d1f1  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-handoff/SKILL.md
+10494a8941715f4771df5d68e080f826a069f1c2c7edb2983ee4341047854440  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-mode/scripts/studio-engine.mjs
+ce8745f1f6c1715e757fa33d35871b33300262f6f79182e3c3dfab73c3a8290d  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-mode/SKILL.md
+28651df9615103aeabbf6ef49fe9768827efd05808a4c92cc9d30080b8a38077  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-no-prose/SKILL.md
+e939d4102eb8101e5a857720bc62f77fe8fc3bf257a0f396b049605070a17054  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-perf-bench/SKILL.md
+4067d0986b1c0dfe05dfe0bc9584bb547e55aa3e7c8108d14d13f5444aecbb80  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-swarm/SKILL.md
+1d51fd203d7597fd87f8b29b224dbad0ae0e31b5d08ceab4f61bb63545caa398  01-核心毕业插件-6c509b05fac6/mengren-master-studio/skills/pstack-verify-builder/SKILL.md
+09e074a8d657b8be32c4d3d2b47cd9da2639e0bf346a32b3f57dfc16c44291f8  01-核心毕业插件-6c509b05fac6/mengren-master-studio/tests/a3-graduation-matrix.test.mjs
+154c62908a816d009689f30e674ec5154da9f866a11dd07c89a81cada3b3d456  01-核心毕业插件-6c509b05fac6/mengren-master-studio/tests/anti-fake-green.test.mjs
+90cbe8aec25644caa8f11c199a9a66580122191e7d9377b3c481a81044f75d84  01-核心毕业插件-6c509b05fac6/mengren-master-studio/tests/studio-e2e-drill.test.mjs
+4683b20fc393011915761c628d9ffc9a5c1b59fbcaa08c0819699c42e0081434  01-核心毕业插件-6c509b05fac6/mengren-master-studio/tests/v1-1-access-fixes.test.mjs
+ad9dcb614d331e0bf337d78392636602cad98a8c75024fe6cadab89d4339888f  01-核心毕业插件-6c509b05fac6/mengren-master-studio/tests/v1-6-native-workspace.test.mjs

@@ -392,14 +392,15 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   }
 
   if (!skipOfficialTests) {
-    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT} 项官方全量回归矩阵（原 28 项毕业回归 + 8 项接入/安全/多语言/CLI/联接回归 + 6 项反假绿确定性审计与静态扫描回归，预计 2~3 分钟）...\n`);
+    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT} 项官方全量回归矩阵（原 28 项毕业回归 + 8 项接入/安全/多语言/CLI/联接回归 + 8 项反假绿 2.0 确定性审计回归 + 6 项原生多端与 Cargo Workspace 回归，预计 2~3 分钟）...\n`);
     const cleanEnv = { ...process.env };
     delete cleanEnv.NODE_TEST_CONTEXT;
     const t1 = join(paths.targetPluginDir, 'tests', 'a3-graduation-matrix.test.mjs');
     const t2 = join(paths.targetPluginDir, 'tests', 'studio-e2e-drill.test.mjs');
     const t3 = join(paths.targetPluginDir, 'tests', 'v1-1-access-fixes.test.mjs');
     const t4 = join(paths.targetPluginDir, 'tests', 'anti-fake-green.test.mjs');
-    const testRun = spawnSync(process.execPath, ['--test', '--test-reporter=tap', t1, t2, t3, t4], {
+    const t5 = join(paths.targetPluginDir, 'tests', 'v1-6-native-workspace.test.mjs');
+    const testRun = spawnSync(process.execPath, ['--test', '--test-reporter=tap', t1, t2, t3, t4, t5], {
       cwd: paths.targetPluginDir,
       env: cleanEnv,
       encoding: 'utf8',

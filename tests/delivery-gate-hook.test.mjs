@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  checkRecentEvidenceFailure,
   classifyBuildOrReleaseCommand,
   detectProjectRealPlatforms,
+  discoverFullAcceptSuitesByPlatform,
+  extractExplicitOutputPathsFromCommand,
   getFullAcceptCheckTargets,
   hasShellFileWriteOp,
   isParentSessionFromTranscript,
@@ -2179,6 +2182,296 @@ test('最终加固红队 2：五岗分权父总管不自写必拦、除草二次
     if (existsSync(junctionDir)) {
       try { unlinkSync(junctionDir); } catch { rmdirSync(junctionDir); }
     }
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v1.6.0 2A-1：并行双端显式 --out 精确绑定，桌面端失败绝不连坐安卓端签发回执', () => {
+  const sb = makeSandbox('studio-gate-v16-parallel-');
+  const proj = join(sb, 'demo-dual-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+    mkdirSync(join(proj, '.audit', 'evidence'), { recursive: true });
+
+    const parsedFromArr = extractExplicitOutputPathsFromCommand(proj, [
+      'node',
+      'scripts/android-robot.mjs',
+      '--out',
+      '.audit/evidence/android-robot-ok.json',
+      '--report=.audit/evidence/report-extra.json',
+    ]);
+    assert.deepEqual(parsedFromArr, [
+      resolve(proj, '.audit/evidence/android-robot-ok.json'),
+      resolve(proj, '.audit/evidence/report-extra.json'),
+    ]);
+
+    const parsedFromShell = extractExplicitOutputPathsFromCommand(
+      proj,
+      'node scripts/android-robot.mjs --output=".audit/evidence/my report.json" -o .audit/evidence/short.json --json-out \'.audit/evidence/j.json\'',
+    );
+    assert.deepEqual(parsedFromShell, [
+      resolve(proj, '.audit/evidence/my report.json'),
+      resolve(proj, '.audit/evidence/short.json'),
+      resolve(proj, '.audit/evidence/j.json'),
+    ]);
+
+    writeFileSync(
+      join(proj, '.audit', 'evidence', 'desktop-speed-fail.json'),
+      JSON.stringify({ ok: false, failed: 2, platform: 'desktop', exitCode: 1 }),
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'scripts', 'android-robot.mjs'),
+      `import { writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const outIdx = args.indexOf('--out');
+const outFile = outIdx !== -1 ? args[outIdx + 1] : args.find((a) => a.startsWith('--out='))?.slice(6);
+const failMode = args.includes('--fail-out');
+if (outFile) {
+  writeFileSync(outFile, JSON.stringify({ ok: !failMode, passed: failMode ? 0 : 8, failed: failMode ? 1 : 0, exitCode: failMode ? 1 : 0, platform: 'android' }), 'utf8');
+}
+console.log('ANDROID_ROBOT_DONE');
+`,
+      'utf8',
+    );
+
+    const androidRun = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'android',
+        platformExplicit: true,
+        scope: 'platform',
+        commandArgs: ['node', 'scripts/android-robot.mjs', '--out', '.audit/evidence/android-robot-ok.json'],
+      }),
+    );
+    assert.equal(androidRun.ok, true, `android should not be killed by parallel desktop failure: ${JSON.stringify(androidRun)}`);
+    assert.equal(androidRun.receipt.evidenceFailure, null);
+    assert.equal(existsSync(join(proj, '.audit', 'runtime-verify-android.json')), true);
+
+    runGate(
+      'post-tool',
+      {
+        workspacePaths: [proj],
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: 'node scripts/verify-demo.mjs --platform android --out .audit/evidence/android-robot-ok.json' },
+        },
+      },
+      stateDir,
+    );
+    const afterPost = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.equal(afterPost.lastRuntimeVerifyFailed, false);
+
+    const androidOwnFail = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'android',
+        platformExplicit: true,
+        scope: 'platform',
+        commandArgs: ['node', 'scripts/android-robot.mjs', '--out=.audit/evidence/android-robot-bad.json', '--fail-out'],
+      }),
+    );
+    assert.equal(androidOwnFail.ok, false);
+    assert.match(androidOwnFail.receipt.evidenceFailure || '', /android-robot-bad\.json/);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v1.6.0 2A-2：无 --out 时同平台失败必拦、跨平台不连坐，且 Stop Gate 已重跑覆盖的历史失败不再误拦', () => {
+  const sb = makeSandbox('studio-gate-v16-iso-');
+  const proj = join(sb, 'demo-iso-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+    mkdirSync(join(proj, '.audit', 'evidence'), { recursive: true });
+    writeFileSync(join(proj, 'scripts', 'noop-desktop.mjs'), 'console.log("DESKTOP_NOOP");\n', 'utf8');
+    writeFileSync(join(proj, 'scripts', 'noop-android.mjs'), 'console.log("ANDROID_NOOP");\n', 'utf8');
+    spawnSync('git', ['add', '-A'], { cwd: proj });
+    spawnSync('git', ['commit', '-q', '-m', 'add noop scripts'], { cwd: proj });
+
+    const desktopFailPath = join(proj, '.audit', 'evidence', 'desktop-tf-speed.json');
+    writeFileSync(
+      desktopFailPath,
+      JSON.stringify({ ok: false, failed: 1, exitCode: 1, platform: 'desktop' }),
+      'utf8',
+    );
+
+    const desktopRes = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'desktop',
+        platformExplicit: true,
+        scope: 'platform',
+        commandArgs: ['node', 'scripts/noop-desktop.mjs'],
+      }),
+    );
+    assert.equal(desktopRes.ok, false);
+    assert.match(desktopRes.receipt.evidenceFailure || '', /desktop-tf-speed\.json/);
+
+    const androidRes = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'android',
+        platformExplicit: true,
+        scope: 'platform',
+        commandArgs: ['node', 'scripts/noop-android.mjs'],
+      }),
+    );
+    assert.equal(androidRes.ok, true, `desktop fail must not block android: ${JSON.stringify(androidRes)}`);
+    assert.equal(androidRes.receipt.evidenceFailure, null);
+
+    const pastSec = (Date.now() - 4000) / 1000;
+    utimesSync(desktopFailPath, pastSec, pastSec);
+
+    assert.ok(
+      checkRecentEvidenceFailure(proj, Date.now() - 10000, {
+        coveredPlatforms: ['desktop'],
+        latestPassAtByPlatform: {},
+      }),
+    );
+    assert.equal(
+      checkRecentEvidenceFailure(proj, Date.now() - 10000, {
+        coveredPlatforms: ['desktop'],
+        latestPassAtByPlatform: { desktop: Date.now() },
+      }),
+      null,
+    );
+
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn main() { println!("rerun-ok"); }\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
+    const failTimeSec = (Date.now() - 200) / 1000;
+    utimesSync(desktopFailPath, failTimeSec, failTimeSec);
+    writeEngineGreenDocs(proj, 'task-rerun-pass');
+    const fullPass = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        scope: 'full-accept',
+        commandArgs: ['node', 'scripts/e2e-robot.mjs', '--out', '.audit/evidence/full-rerun-ok.json'],
+      }),
+    );
+    assert.equal(fullPass.ok, true, JSON.stringify(fullPass));
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+
+    const stopAfterRerun = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
+    assert.deepEqual(stopAfterRerun, {});
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v1.6.0 2B：原生识别非 Node 多端项目（Cargo workspace + commands.robot + .ps1/.py 扫描与 Windows 拉起）', () => {
+  const sb = makeSandbox('studio-gate-v16-rust-');
+  const proj = join(sb, 'demo-rust-app');
+  const stateDir = join(sb, 'states');
+  try {
+    mkdirSync(join(proj, 'crates', 'core', 'src'), { recursive: true });
+    mkdirSync(join(proj, 'apps', 'windows', 'src'), { recursive: true });
+    mkdirSync(join(proj, 'apps', 'android', 'src'), { recursive: true });
+    mkdirSync(join(proj, 'scripts'), { recursive: true });
+    mkdirSync(join(proj, '.agents', 'skills', 'verify-demo-rust'), { recursive: true });
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+
+    writeFileSync(
+      join(proj, 'Cargo.toml'),
+      `[workspace]
+members = [
+  "crates/core",
+  "apps/windows",
+  "apps/android",
+]
+`,
+      'utf8',
+    );
+    writeFileSync(join(proj, 'crates', 'core', 'src', 'lib.rs'), 'pub fn core_ok() -> bool { true }\n', 'utf8');
+    writeFileSync(join(proj, 'apps', 'windows', 'src', 'main.rs'), 'fn main() { println!("win v1"); }\n', 'utf8');
+    writeFileSync(join(proj, 'apps', 'android', 'src', 'Main.kt'), 'class Main {}\n', 'utf8');
+    writeFileSync(join(proj, 'scripts', 'robot-desktop.ps1'), 'Write-Output "PS1_DESKTOP_ROBOT_OK"\nexit 0\n', 'utf8');
+    writeFileSync(join(proj, 'scripts', 'robot-android.py'), 'print("PY_ANDROID_ROBOT_OK")\n', 'utf8');
+    writeFileSync(join(proj, 'scripts', 'verify-windows-smoke.ps1'), 'Write-Output "WIN_SMOKE_OK"\nexit 0\n', 'utf8');
+    writeFileSync(
+      join(proj, '.agents', 'studio-project.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          projectName: 'demo-rust-app',
+          techStack: ['Rust'],
+          commands: {
+            test: ['cargo test'],
+            robot: {
+              desktop: ['scripts/robot-desktop.ps1'],
+              android: ['python scripts/robot-android.py'],
+            },
+          },
+          verifySkill: { name: 'verify-demo-rust', skillMdRel: '.agents/skills/verify-demo-rust/SKILL.md' },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    initGitRepo(proj);
+
+    const profile = JSON.parse(readFileSync(join(proj, '.agents', 'studio-project.json'), 'utf8'));
+    const plats = detectProjectRealPlatforms(proj, profile);
+    assert.ok(plats.includes('desktop'), `should detect desktop from Cargo workspace & apps/windows: ${plats}`);
+    assert.ok(plats.includes('android'), `should detect android from Cargo workspace & apps/android: ${plats}`);
+
+    const suites = discoverFullAcceptSuitesByPlatform(proj, profile);
+    assert.ok(suites.byPlatform.desktop.includes('scripts/robot-desktop.ps1'));
+    assert.ok(suites.byPlatform.desktop.includes('scripts/verify-windows-smoke.ps1'));
+    assert.ok(suites.byPlatform.android.includes('python scripts/robot-android.py'));
+    assert.ok(suites.byPlatform.android.includes('scripts/robot-android.py'));
+
+    const arraySuites = discoverFullAcceptSuitesByPlatform(proj, {
+      commands: { robot: ['scripts/robot-desktop.ps1', 'python scripts/robot-android.py'] },
+    });
+    assert.ok(arraySuites.byPlatform.desktop.includes('scripts/robot-desktop.ps1'));
+    assert.ok(arraySuites.byPlatform.android.includes('python scripts/robot-android.py'));
+
+    const bareCargoReject = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'desktop',
+        platformExplicit: true,
+        scope: 'full-accept',
+        commandArgs: ['cargo', 'test'],
+      }),
+    );
+    assert.equal(bareCargoReject.ok, false);
+    assert.equal(bareCargoReject.error, 'COMMAND_NOT_OFFICIAL_FULL_ACCEPT_SUITE');
+
+    writeFileSync(join(proj, 'apps', 'windows', 'src', 'main.rs'), 'fn main() { println!("win v2"); }\n', 'utf8');
+    runGate(
+      'post-tool',
+      { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'apps', 'windows', 'src', 'main.rs') } } },
+      stateDir,
+    );
+    writeEngineGreenDocs(proj, 'task-rust-win');
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+
+    const stopMissingRobot = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
+    assert.equal(stopMissingRobot.decision, 'continue');
+    assert.match(stopMissingRobot.reason, /全功能测试机器人|desktop/);
+
+    const ps1Robot = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'desktop',
+        platformExplicit: true,
+        scope: 'full-accept',
+        commandArgs: process.platform === 'win32'
+          ? ['scripts/robot-desktop.ps1']
+          : ['node', '-e', 'console.log("robot-desktop.ps1 OK")'],
+      }),
+    );
+    assert.equal(ps1Robot.ok, true, `ps1 robot should run cleanly: ${JSON.stringify(ps1Robot)}`);
+    assert.equal(existsSync(join(proj, '.audit', 'runtime-verify-full-accept-desktop.json')), true);
+
+    const stopAfterRobot = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
+    assert.deepEqual(stopAfterRobot, {});
+  } finally {
     rmSync(sb, { recursive: true, force: true });
   }
 });

@@ -23,7 +23,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SECRET_RE = /([?&]?(?:api[_-]?key|secret|passphrase|token|leaseToken|password|signature|private[_-]?key)["']?\s*[=:]\s*["']?)[^\s&,'")\}]+/gi;
-const IGNORED_DIRS = new Set(['.audit', '.git', 'node_modules', 'target', 'dist', 'build', '__pycache__', '.venv', 'venv', '.cache', '.dart_tool', '.tools']);
+const IGNORED_DIRS = new Set([
+  '.audit', '.git', 'node_modules', 'target', 'dist', 'build', '__pycache__', '.venv', 'venv', '.cache', '.dart_tool', '.tools',
+  '.gradle', '.kotlin', '.cxx', '.idea', '.next', '.nuxt', '.turbo', '.parcel-cache', '.pytest_cache', '.mypy_cache', '.ruff_cache',
+]);
 const BUILT_IN_PRIVATE_DIR_NAMES = new Set(['private-signing', '.ssh', '.gnupg', 'secrets']);
 const BUILT_IN_PRIVATE_PATH_RES = [
   /(?:^|\/)mengren\/private(?:\/|$)/i,
@@ -977,16 +980,77 @@ function isPureEntryHeaderSegment(seg, declaredEntrypoints = [], declaredOutputT
   return residual.length === 0;
 }
 
+const DEFERRED_PHASE_CLAUSE_RE = /(?:等之后|之后再|后续再|下一阶段再|第二阶段再|二期再|暂缓|后续版本再|先不做|留到下一阶段|放到下一阶段)/;
+
+export function splitClausesRespectingBrackets(text) {
+  const src = String(text || '');
+  const openToClose = { '(': ')', '（': '）', '[': ']', '【': '】', '《': '》', '「': '」' };
+  const closeSet = new Set(Object.values(openToClose));
+  const quotePairs = { '"': '"', '\'': '\'', '`': '`', '“': '”', '‘': '’' };
+  const stack = [];
+  const pieces = [];
+  let buf = '';
+  const flush = () => {
+    const t = buf.trim();
+    if (t.length >= 2) pieces.push(t);
+    buf = '';
+  };
+  const conjRe = /^(?:并且|同时|还要|以及|而且|并确保)/;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    const top = stack.length > 0 ? stack[stack.length - 1] : null;
+    if (top && ch === top) {
+      stack.pop();
+      buf += ch;
+      continue;
+    }
+    const inSymmetricQuote = top === '"' || top === '\'' || top === '`';
+    if (inSymmetricQuote) {
+      if (ch === '\\' && i + 1 < src.length) {
+        buf += ch + src[++i];
+        continue;
+      }
+      buf += ch;
+      continue;
+    }
+    if (openToClose[ch]) {
+      stack.push(openToClose[ch]);
+      buf += ch;
+      continue;
+    }
+    if (quotePairs[ch]) {
+      stack.push(quotePairs[ch]);
+      buf += ch;
+      continue;
+    }
+    if (closeSet.has(ch)) {
+      buf += ch;
+      continue;
+    }
+    if (stack.length === 0) {
+      if (/[，,。；;！!\n]/.test(ch)) {
+        flush();
+        continue;
+      }
+      const cm = conjRe.exec(src.slice(i));
+      if (cm) {
+        flush();
+        i += cm[0].length - 1;
+        continue;
+      }
+    }
+    buf += ch;
+  }
+  flush();
+  return pieces;
+}
+
 export function extractVerifiableRequirements(plainRequest, route, platforms, declaredEntrypoints = null, declaredOutputTargets = null) {
   const clean = scrubText(plainRequest).trim();
   if (!clean) return [];
   const eps = Array.isArray(declaredEntrypoints) ? declaredEntrypoints : extractDeclaredEntrypoints(clean);
   const outs = Array.isArray(declaredOutputTargets) ? declaredOutputTargets : extractDeclaredOutputTargets(clean);
-  const rawSegments = clean
-    .split(/[，,。；;！!\n]+/)
-    .flatMap((seg) => seg.split(/(?:并且|同时|还要|以及|而且|并确保)/))
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 2);
+  const rawSegments = splitClausesRespectingBrackets(clean);
 
   const filteredSegments = rawSegments.filter((seg) => {
     if (
@@ -1024,10 +1088,24 @@ export function extractVerifiableRequirements(plainRequest, route, platforms, de
 
   const requirements = [];
   for (const seg of effectiveClauses) {
-    const item = classifyClauseRequirement(seg, requirements.length + 1, platforms);
-    if (item) requirements.push(item);
+    const segPlatformsRaw = detectImpactedPlatforms(seg, '').filter((p) => p !== 'desktop-or-cli');
+    const segPlatforms =
+      segPlatformsRaw.length > 0 && Array.isArray(platforms) && platforms.length > 0
+        ? segPlatformsRaw.filter((p) => platforms.includes(p))
+        : [];
+    const effectivePlatforms = segPlatforms.length > 0 ? segPlatforms : [...platforms];
+    const item = classifyClauseRequirement(seg, requirements.length + 1, effectivePlatforms);
+    if (item) {
+      if (DEFERRED_PHASE_CLAUSE_RE.test(seg)) {
+        item.status = 'DEFERRED';
+        item.deferredReason = '需求明确声明分期延后处理';
+        item.deferredPhase = 'phase-2';
+      }
+      requirements.push(item);
+    }
   }
   if (requirements.length === 0) {
+    const isDeferred = DEFERRED_PHASE_CLAUSE_RE.test(clean);
     requirements.push({
       id: 'REQ-1',
       clause: clean,
@@ -1036,7 +1114,8 @@ export function extractVerifiableRequirements(plainRequest, route, platforms, de
       forbiddenBehavior: null,
       verificationMethod: 'real_entry_readback_assertion',
       impactedPlatforms: [...platforms],
-      status: 'PENDING',
+      status: isDeferred ? 'DEFERRED' : 'PENDING',
+      ...(isDeferred ? { deferredReason: '需求明确声明分期延后处理', deferredPhase: 'phase-2' } : {}),
     });
   }
   return requirements;
@@ -1216,7 +1295,8 @@ function writeContractMarkdown(mdPath, contract) {
       : []),
     '## 逐条可验证需求',
     ...(contract.requirements || []).map(
-      (r) => `- **${r.id}** [${r.kind}]：${r.clause}（满足条件：${r.satisfactionCriteria}；验证方式：\`${r.verificationMethod}\`）`,
+      (r) =>
+        `- **${r.id}** [${r.kind}${r.status === 'DEFERRED' ? ` · DEFERRED/${r.deferredPhase || 'phase-2'}` : ''}]：${r.clause}（满足条件：${r.satisfactionCriteria}；验证方式：\`${r.verificationMethod}\`${r.status === 'DEFERRED' && r.deferredReason ? `；延后原因：${r.deferredReason}` : ''}）`,
     ),
     '## 可见结果',
     ...contract.visibleOutcomes.map((x) => `- ${x}`),
@@ -1403,6 +1483,82 @@ export function amendOnePageContract({
     jsonPath,
     mdPath,
     auditDir: targetAuditDir,
+  };
+}
+
+export function deferContractRequirements({ projectDir, taskId, reqIds, reason, phase = 'phase-2' }) {
+  if (!projectDir || !taskId) throw new Error('DEFER_MISSING_PROJECT_OR_TASK');
+  const ids = (Array.isArray(reqIds) ? reqIds : String(reqIds || '').split(','))
+    .map((s) => String(s || '').trim())
+    .filter(Boolean);
+  if (ids.length === 0) throw new Error('DEFER_MISSING_REQ_IDS');
+  const cleanReason = scrubText(String(reason || '').trim());
+  if (!cleanReason) throw new Error('DEFER_MISSING_REASON');
+  const cleanPhase = scrubText(String(phase || 'phase-2').trim()) || 'phase-2';
+
+  const root = resolve(projectDir);
+  const found = findExistingContract(root, taskId);
+  if (!found) throw new Error(`DEFER_CONTRACT_NOT_FOUND:${taskId}`);
+  const prev = found.contract;
+  const reqs = Array.isArray(prev.requirements) ? prev.requirements.map((r) => ({ ...r })) : [];
+  const idSet = new Set(ids);
+  const missingIds = ids.filter((id) => !reqs.some((r) => r.id === id));
+  if (missingIds.length > 0) throw new Error(`DEFER_UNKNOWN_REQ_IDS:${missingIds.join(',')}`);
+
+  const nowIso = new Date().toISOString();
+  for (const r of reqs) {
+    if (idSet.has(r.id)) {
+      r.status = 'DEFERRED';
+      r.deferredReason = cleanReason;
+      r.deferredPhase = cleanPhase;
+      r.deferredAt = nowIso;
+    }
+  }
+
+  const nextRevision = (Number(prev.revision) || 1) + 1;
+  const supersededHashes = [...(prev.supersededVerifyPassHashes || [])];
+  const vpPath = join(found.auditDir, `verify-pass-${taskId}.json`);
+  if (existsSync(vpPath)) {
+    const vpSha = sha256File(vpPath);
+    if (vpSha && !supersededHashes.includes(vpSha)) supersededHashes.push(vpSha);
+    try {
+      const vpDoc = JSON.parse(readFileSync(vpPath, 'utf8'));
+      vpDoc.supersededByContractRevision = nextRevision;
+      vpDoc.supersededAt = nowIso;
+      vpDoc.validForCurrentContract = false;
+      atomicWriteJson(vpPath, vpDoc);
+    } catch {}
+  }
+
+  const history = Array.isArray(prev.requestHistory) ? prev.requestHistory : [];
+  const updated = {
+    ...prev,
+    revision: nextRevision,
+    updatedAt: nowIso,
+    requirements: reqs,
+    supersededVerifyPassHashes: supersededHashes,
+    requestHistory: [
+      ...history,
+      { revision: nextRevision, at: nowIso, action: 'defer', reqIds: ids, reason: cleanReason, phase: cleanPhase },
+    ],
+  };
+
+  const jsonPath = join(found.auditDir, `contract-${taskId}.json`);
+  const mdPath = join(found.auditDir, `contract-${taskId}.md`);
+  atomicWriteJson(jsonPath, updated);
+  writeContractMarkdown(mdPath, updated);
+  return {
+    ok: true,
+    taskId,
+    revision: nextRevision,
+    deferredReqIds: ids,
+    phase: cleanPhase,
+    reason: cleanReason,
+    contract: updated,
+    jsonPath,
+    mdPath,
+    auditDir: found.auditDir,
+    supersededVerifyPassHashes: supersededHashes,
   };
 }
 
@@ -1981,10 +2137,237 @@ function stripAnsiAndDuration(rawName) {
 function isRustUnitTestSource(absPath) {
   if (!absPath || !/\.rs$/i.test(absPath) || !existsSync(absPath)) return false;
   try {
-    return /#\[\s*(?:tokio::)?test\b/.test(readFileSync(absPath, 'utf8'));
+    return /#\[\s*(?:tokio::)?test\b|#\[\s*cfg\s*\(\s*test\s*\)\s*\]|#\[\s*(?:rstest|test_case)\b/.test(readFileSync(absPath, 'utf8'));
   } catch {
     return false;
   }
+}
+
+function stripTomlComments(raw) {
+  const lines = String(raw || '').split(/\r?\n/);
+  return lines
+    .map((line) => {
+      let quote = '';
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (quote) {
+          if (ch === '\\' && quote === '"') {
+            i++;
+            continue;
+          }
+          if (ch === quote) quote = '';
+          continue;
+        }
+        if (ch === '"' || ch === '\'') {
+          quote = ch;
+          continue;
+        }
+        if (ch === '#') return line.slice(0, i);
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+function extractTomlSectionBody(cleanToml, sectionName) {
+  const esc = sectionName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const headerRe = new RegExp(`^\\s*\\[${esc}\\]\\s*$`, 'm');
+  const m = headerRe.exec(cleanToml);
+  if (!m) return '';
+  const start = m.index + m[0].length;
+  const rest = cleanToml.slice(start);
+  const nextSec = /^\s*\[[^\]]+\]/m.exec(rest);
+  return nextSec ? rest.slice(0, nextSec.index) : rest;
+}
+
+function extractTomlStringArray(sectionBody, key) {
+  const re = new RegExp(`(?:^|\\n)\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, 'm');
+  const m = re.exec(sectionBody);
+  if (!m) return [];
+  const items = [];
+  for (const sm of m[1].matchAll(/(?:"((?:\\.|[^"\\])*)"|'([^']*)')/g)) {
+    const val = (sm[1] ?? sm[2] ?? '').trim();
+    if (val) items.push(val);
+  }
+  return items;
+}
+
+function readCargoPackageName(cargoTomlAbs) {
+  if (!existsSync(cargoTomlAbs)) return '';
+  try {
+    const clean = stripTomlComments(readFileSync(cargoTomlAbs, 'utf8'));
+    const pkgBody = extractTomlSectionBody(clean, 'package');
+    const m = /(?:^|\n)\s*name\s*=\s*(?:"([^"]+)"|'([^']+)')/.exec(pkgBody);
+    return (m?.[1] || m?.[2] || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function expandCargoGlobDirs(baseDirAbs, pattern) {
+  const normPat = String(pattern || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!normPat) return [];
+  const segs = normPat.split('/').filter(Boolean);
+  let frontier = [baseDirAbs];
+  for (const seg of segs) {
+    const next = [];
+    for (const cur of frontier) {
+      if (!existsSync(cur)) continue;
+      if (seg === '**') {
+        const stack = [cur];
+        while (stack.length) {
+          const d = stack.pop();
+          next.push(d);
+          let entries = [];
+          try {
+            entries = readdirSync(d, { withFileTypes: true });
+          } catch {
+            continue;
+          }
+          for (const ent of entries) {
+            if (IGNORED_DIRS.has(ent.name)) continue;
+            const full = join(d, ent.name);
+            let lst;
+            try {
+              lst = lstatSync(full);
+            } catch {
+              continue;
+            }
+            if (lst.isSymbolicLink() || !lst.isDirectory()) continue;
+            stack.push(full);
+          }
+        }
+      } else if (seg.includes('*')) {
+        const segRe = new RegExp('^' + seg.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*') + '$');
+        let entries = [];
+        try {
+          entries = readdirSync(cur, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const ent of entries) {
+          if (IGNORED_DIRS.has(ent.name) || !segRe.test(ent.name)) continue;
+          const full = join(cur, ent.name);
+          let lst;
+          try {
+            lst = lstatSync(full);
+          } catch {
+            continue;
+          }
+          if (lst.isSymbolicLink() || !lst.isDirectory()) continue;
+          next.push(full);
+        }
+      } else {
+        const full = join(cur, seg);
+        let lst;
+        try {
+          lst = lstatSync(full);
+        } catch {
+          continue;
+        }
+        if (!lst.isSymbolicLink() && lst.isDirectory()) next.push(full);
+      }
+    }
+    frontier = [...new Set(next)];
+  }
+  return frontier.sort();
+}
+
+export function discoverCargoWorkspaceMembers(root, manifestRel = 'Cargo.toml') {
+  const rootAbs = resolve(root);
+  const relNorm = String(manifestRel || 'Cargo.toml').replace(/\\/g, '/').replace(/^\.\//, '');
+  const inside = resolveInside(rootAbs, relNorm);
+  if (!inside || !existsSync(inside.abs)) {
+    return { isWorkspace: false, workspaceDirRel: '', rootPackageName: '', members: [] };
+  }
+  let raw = '';
+  try {
+    raw = readFileSync(inside.abs, 'utf8');
+  } catch {
+    return { isWorkspace: false, workspaceDirRel: '', rootPackageName: '', members: [] };
+  }
+  const clean = stripTomlComments(raw);
+  const wsBody = extractTomlSectionBody(clean, 'workspace');
+  const wsDirAbs = dirname(inside.abs);
+  const wsDirRel = relative(rootAbs, wsDirAbs).replace(/\\/g, '/');
+  const rootPackageName = readCargoPackageName(inside.abs);
+  if (!wsBody) {
+    return { isWorkspace: false, workspaceDirRel: wsDirRel, rootPackageName, members: [] };
+  }
+
+  const memberPatterns = extractTomlStringArray(wsBody, 'members');
+  const excludePatterns = extractTomlStringArray(wsBody, 'exclude');
+  const excludedAbs = new Set();
+  for (const pat of excludePatterns) {
+    for (const dirAbs of expandCargoGlobDirs(wsDirAbs, pat)) {
+      excludedAbs.add(normalizePathForScan(dirAbs));
+    }
+  }
+
+  const members = [];
+  const seen = new Set();
+  for (const pat of memberPatterns) {
+    for (const dirAbs of expandCargoGlobDirs(wsDirAbs, pat)) {
+      const normKey = normalizePathForScan(dirAbs);
+      if (excludedAbs.has(normKey) || seen.has(normKey)) continue;
+      let isUnderExcluded = false;
+      for (const ex of excludedAbs) {
+        if (normKey.startsWith(`${ex}/`)) {
+          isUnderExcluded = true;
+          break;
+        }
+      }
+      if (isUnderExcluded) continue;
+      const memberManifest = join(dirAbs, 'Cargo.toml');
+      if (!existsSync(memberManifest)) continue;
+      const relDir = relative(rootAbs, dirAbs).replace(/\\/g, '/');
+      if (relDir.startsWith('..') || isAbsolute(relDir)) continue;
+      seen.add(normKey);
+      const pkgName = readCargoPackageName(memberManifest) || basename(dirAbs);
+      members.push({
+        name: pkgName,
+        relDir,
+        manifestRel: relDir ? `${relDir}/Cargo.toml` : 'Cargo.toml',
+      });
+    }
+  }
+  return { isWorkspace: true, workspaceDirRel: wsDirRel, rootPackageName, members };
+}
+
+function collectRustTestsInCrateDir(root, crateRelDir) {
+  const found = [];
+  const crateAbs = crateRelDir ? join(root, crateRelDir) : root;
+  const walkRs = (dirAbs, requireMacro) => {
+    if (!existsSync(dirAbs)) return;
+    let entries = [];
+    try {
+      entries = readdirSync(dirAbs, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (IGNORED_DIRS.has(ent.name)) continue;
+      const full = join(dirAbs, ent.name);
+      let lst;
+      try {
+        lst = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
+      if (lst.isDirectory()) {
+        walkRs(full, requireMacro);
+      } else if (lst.isFile() && /\.rs$/i.test(ent.name)) {
+        if (!requireMacro || isRustUnitTestSource(full)) {
+          const rel = relative(root, full).replace(/\\/g, '/');
+          if (rel && !rel.startsWith('..')) found.push(rel);
+        }
+      }
+    }
+  };
+  walkRs(join(crateAbs, 'tests'), false);
+  walkRs(join(crateAbs, 'src'), true);
+  return found;
 }
 
 function isAcceptedRegressionTestFile(root, relPath) {
@@ -1994,7 +2377,7 @@ function isAcceptedRegressionTestFile(root, relPath) {
   return false;
 }
 
-function extractReferencedTestRelPaths(root, args, cmd = '') {
+export function extractReferencedTestRelPaths(root, args, cmd = '') {
   const out = [];
   const argArr = Array.isArray(args) ? args : [];
   const hasNodeTestFlag = argArr.some((x) => String(x || '').trim() === '--test' || String(x || '').trim().startsWith('--test='));
@@ -2024,17 +2407,52 @@ function extractReferencedTestRelPaths(root, args, cmd = '') {
   if (isCargoTest && out.length === 0) {
     const policy = loadTrustedProjectExclusions(root);
     const rootReal = realpathSafe(root);
-    const cargoCandidates = [];
-    const testsDir = join(root, 'tests');
-    if (existsSync(testsDir)) {
-      try {
-        for (const f of readdirSync(testsDir).sort()) {
-          if (/\.rs$/i.test(f)) cargoCandidates.push(`tests/${f}`);
+    const packageFilters = [];
+    let manifestRel = 'Cargo.toml';
+    for (let i = 0; i < argArr.length; i++) {
+      const tok = String(argArr[i] || '').trim();
+      if (tok === '-p' || tok === '--package') {
+        if (argArr[i + 1]) packageFilters.push(String(argArr[++i]).trim());
+      } else if (tok.startsWith('--package=')) {
+        const v = tok.slice('--package='.length).trim();
+        if (v) packageFilters.push(v);
+      } else if (tok === '--manifest-path') {
+        if (argArr[i + 1]) {
+          const rawM = String(argArr[++i]).trim();
+          manifestRel = isAbsolute(rawM) ? relative(root, rawM).replace(/\\/g, '/') : rawM.replace(/\\/g, '/').replace(/^\.\//, '');
         }
-      } catch {}
+      } else if (tok.startsWith('--manifest-path=')) {
+        const rawM = tok.slice('--manifest-path='.length).trim();
+        if (rawM) {
+          manifestRel = isAbsolute(rawM) ? relative(root, rawM).replace(/\\/g, '/') : rawM.replace(/\\/g, '/').replace(/^\.\//, '');
+        }
+      }
     }
-    for (const rel of ['src/lib.rs', 'src/main.rs']) {
-      if (isRustUnitTestSource(join(root, rel))) cargoCandidates.push(rel);
+
+    const ws = discoverCargoWorkspaceMembers(root, manifestRel);
+    const targetDirs = [];
+    if (ws.isWorkspace && ws.members.length > 0) {
+      if (packageFilters.length > 0) {
+        for (const m of ws.members) {
+          if (packageFilters.includes(m.name) || packageFilters.includes(m.relDir)) {
+            targetDirs.push(m.relDir);
+          }
+        }
+        if (ws.rootPackageName && packageFilters.includes(ws.rootPackageName)) {
+          targetDirs.push(ws.workspaceDirRel);
+        }
+      } else {
+        for (const m of ws.members) targetDirs.push(m.relDir);
+        targetDirs.push(ws.workspaceDirRel);
+      }
+    } else {
+      const mDir = dirname(manifestRel);
+      targetDirs.push(mDir === '.' ? '' : mDir.replace(/\\/g, '/'));
+    }
+
+    const cargoCandidates = [];
+    for (const dirRel of [...new Set(targetDirs)]) {
+      cargoCandidates.push(...collectRustTestsInCrateDir(root, dirRel));
     }
     for (const rel of cargoCandidates) {
       const check = inspectSafeProjectEntry(root, rootReal, rel, policy);
@@ -2339,9 +2757,66 @@ function stripJsCommentsAndStringBodies(code) {
   return scanJsLexical(code, true);
 }
 
-function scanTestFileSourceMarkers(absPath) {
+export function loadAllowedIgnoredTestRules(root) {
+  const cfgPath = join(resolve(root), '.agents', 'studio-project.json');
+  if (!existsSync(cfgPath)) return [];
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  } catch {
+    return [];
+  }
+  const rawList = Array.isArray(doc?.allowedIgnoredTests) ? doc.allowedIgnoredTests : [];
+  const rules = [];
+  for (const entry of rawList) {
+    let pattern = '';
+    let reason = '';
+    let match = 'exact';
+    if (typeof entry === 'string') {
+      pattern = entry.trim();
+    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      pattern = typeof entry.pattern === 'string' ? entry.pattern.trim() : '';
+      reason = typeof entry.reason === 'string' ? entry.reason.trim() : '';
+      if (entry.match !== undefined) {
+        const m = String(entry.match).trim().toLowerCase();
+        if (m !== 'exact' && m !== 'suffix' && m !== 'prefix') continue;
+        match = m;
+      }
+    } else {
+      continue;
+    }
+    if (!pattern || pattern.length < 4 || pattern.includes('*')) continue;
+    rules.push({ pattern, reason, match });
+  }
+  return rules;
+}
+
+export function matchesAllowedIgnoredTest(caseName, rules, { isStaticFnName = false } = {}) {
+  const name = String(caseName || '').trim();
+  if (!name || !Array.isArray(rules) || rules.length === 0) return false;
+  const leaf = name.includes('::') ? name.slice(name.lastIndexOf('::') + 2) : name;
+  for (const r of rules) {
+    if (!r || typeof r.pattern !== 'string' || r.pattern.length < 4 || r.pattern.includes('*')) continue;
+    const pat = r.pattern;
+    const patLeaf = pat.includes('::') ? pat.slice(pat.lastIndexOf('::') + 2) : pat;
+    const mode = r.match || 'exact';
+    if (mode === 'exact') {
+      if (name === pat || name.endsWith(`::${pat}`)) return true;
+      if (isStaticFnName && pat.includes('::') && patLeaf === name) return true;
+    } else if (mode === 'suffix') {
+      if (name.endsWith(pat) || leaf.endsWith(pat)) return true;
+      if (isStaticFnName && pat.includes('::') && name.endsWith(patLeaf)) return true;
+    } else if (mode === 'prefix') {
+      if (name.startsWith(pat) || leaf.startsWith(pat)) return true;
+      if (isStaticFnName && pat.includes('::') && name.startsWith(patLeaf)) return true;
+    }
+  }
+  return false;
+}
+
+export function scanTestFileSourceMarkers(absPath) {
   if (!absPath || !existsSync(absPath)) {
-    return { hasSkipOrTodoMarker: false, declaredCases: [] };
+    return { hasSkipOrTodoMarker: false, declaredCases: [], ignoredCases: [], unattributedIgnoreCount: 0 };
   }
   const content = readFileSync(absPath, 'utf8');
   const lower = absPath.toLowerCase();
@@ -2358,19 +2833,37 @@ function scanTestFileSourceMarkers(absPath) {
     for (const m of nonComment.matchAll(/^\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(/gm)) {
       declaredCases.push(m[1]);
     }
-    return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)] };
+    return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)], ignoredCases: [], unattributedIgnoreCount: 0 };
   }
   if (lower.endsWith('.rs')) {
     const nonComment = content
+      .replace(/\/\*[\s\S]*?\*\//g, '')
       .split(/\r?\n/)
       .filter((l) => !/^\s*\/\//.test(l))
       .join('\n');
-    const hasSkipOrTodoMarker = /#\[\s*ignore(?:\s*=|\s*\(|\s*\])/.test(nonComment);
+    const ignoredCases = [];
+    let unattributedIgnoreCount = 0;
+    const ignoreRe = /#\[\s*ignore(?:\s*\]|\s*(?:=|\()[^\]]*\])/g;
+    for (const im of nonComment.matchAll(ignoreRe)) {
+      const after = nonComment.slice(im.index + im[0].length);
+      const fnM = /^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(after);
+      if (fnM && fnM[1]) {
+        ignoredCases.push(fnM[1]);
+      } else {
+        unattributedIgnoreCount++;
+      }
+    }
+    const hasSkipOrTodoMarker = ignoredCases.length > 0 || unattributedIgnoreCount > 0;
     const declaredCases = [];
-    for (const m of nonComment.matchAll(/#\[\s*(?:tokio::)?test\b[^\]]*\]\s*(?:(?:#\[[^\]]*\]\s*)*)(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(/gm)) {
+    for (const m of nonComment.matchAll(/#\[\s*(?:(?:tokio::)?test|rstest|test_case)\b[^\]]*\]\s*(?:(?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/gm)) {
       declaredCases.push(m[1]);
     }
-    return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)] };
+    return {
+      hasSkipOrTodoMarker,
+      declaredCases: [...new Set(declaredCases)],
+      ignoredCases: [...new Set(ignoredCases)],
+      unattributedIgnoreCount,
+    };
   }
   if (lower.endsWith('.dart')) {
     const nonComment = content
@@ -2382,7 +2875,7 @@ function scanTestFileSourceMarkers(absPath) {
     for (const m of nonComment.matchAll(/\b(?:test|testWidgets)\s*\(\s*(['"`])((?:\\.|(?!\1).)+)\1/g)) {
       if (m[2]?.trim()) declaredCases.push(m[2].trim());
     }
-    return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)] };
+    return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)], ignoredCases: [], unattributedIgnoreCount: 0 };
   }
   const codeWithoutStrings = stripJsCommentsAndStringBodies(content);
   const hasSkipOrTodoMarker =
@@ -2395,7 +2888,7 @@ function scanTestFileSourceMarkers(absPath) {
     const title = String(m[2] || '').trim();
     if (title) declaredCases.push(title);
   }
-  return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)] };
+  return { hasSkipOrTodoMarker, declaredCases: [...new Set(declaredCases)], ignoredCases: [], unattributedIgnoreCount: 0 };
 }
 
 function detectCommandSemantics(cmd, argList) {
@@ -3253,6 +3746,60 @@ function hasMatchedCaseIdentity(requiredCase, passedCases) {
   });
 }
 
+function evaluateSkipAndIgnorePolicy({ root, staticScans, parsedRun }) {
+  const allowedRules = loadAllowedIgnoredTestRules(root);
+  const allowedIgnoredCases = [];
+  const unexpectedStaticIgnores = [];
+  let unattributedIgnoreCount = 0;
+  let hasNonRustStaticSkip = false;
+
+  for (const s of staticScans || []) {
+    const isRs = /\.rs$/i.test(String(s.rel || ''));
+    if (isRs) {
+      unattributedIgnoreCount += Number(s.unattributedIgnoreCount || 0);
+      for (const fnName of s.ignoredCases || []) {
+        if (matchesAllowedIgnoredTest(fnName, allowedRules, { isStaticFnName: true })) {
+          allowedIgnoredCases.push(fnName);
+        } else {
+          unexpectedStaticIgnores.push(`${s.rel}::${fnName}`);
+        }
+      }
+    } else if (s.hasSkipOrTodoMarker) {
+      hasNonRustStaticSkip = true;
+    }
+  }
+
+  const runtimeSkippedCases = Array.isArray(parsedRun?.skippedCases) ? parsedRun.skippedCases : [];
+  const runtimeSkipCount = Number(parsedRun?.skipCount || 0);
+  const hiddenRuntimeSkipCount = Math.max(0, runtimeSkipCount - runtimeSkippedCases.length);
+  const unexpectedRuntimeSkips = [];
+  for (const name of runtimeSkippedCases) {
+    if (parsedRun?.runnerKind === 'cargo' && matchesAllowedIgnoredTest(name, allowedRules, { isStaticFnName: false })) {
+      allowedIgnoredCases.push(name);
+    } else {
+      unexpectedRuntimeSkips.push(name);
+    }
+  }
+  const unexpectedSkipCount = unexpectedRuntimeSkips.length + hiddenRuntimeSkipCount;
+  const blocked =
+    hasNonRustStaticSkip ||
+    unexpectedStaticIgnores.length > 0 ||
+    unattributedIgnoreCount > 0 ||
+    unexpectedSkipCount > 0 ||
+    Number(parsedRun?.todoCount || 0) > 0;
+
+  return {
+    blocked,
+    hasNonRustStaticSkip,
+    allowedIgnoredCases: [...new Set(allowedIgnoredCases)],
+    unexpectedStaticIgnores,
+    unattributedIgnoreCount,
+    unexpectedRuntimeSkips,
+    hiddenRuntimeSkipCount,
+    unexpectedSkipCount,
+  };
+}
+
 function runSingleNodeTestSuite(root, relPath, requiredCases = [], verifyCmd = undefined, verifyArgs = undefined) {
   const abs = join(root, relPath);
   const staticScan = scanTestFileSourceMarkers(abs);
@@ -3274,14 +3821,17 @@ function runSingleNodeTestSuite(root, relPath, requiredCases = [], verifyCmd = u
     stderr: run.stderr,
     exitCode: run.status ?? 1,
   });
+  const skipEval = evaluateSkipAndIgnorePolicy({
+    root,
+    staticScans: [{ rel: relPath, ...staticScan }],
+    parsedRun: parsed,
+  });
   const missingCases = (requiredCases || []).filter((c) => !hasMatchedCaseIdentity(c, parsed.passedCases));
   const ok =
     run.status === 0 &&
     !run.error &&
     !parsed.isSyntaxOnly &&
-    !staticScan.hasSkipOrTodoMarker &&
-    parsed.skipCount === 0 &&
-    parsed.todoCount === 0 &&
+    !skipEval.blocked &&
     parsed.failCount === 0 &&
     parsed.realPassedCount >= 1 &&
     missingCases.length === 0;
@@ -3289,8 +3839,12 @@ function runSingleNodeTestSuite(root, relPath, requiredCases = [], verifyCmd = u
     ok,
     relPath,
     exitCode: run.status ?? 1,
-    staticSkipOrTodo: staticScan.hasSkipOrTodoMarker,
-    parsed,
+    staticSkipOrTodo: skipEval.hasNonRustStaticSkip || skipEval.unexpectedStaticIgnores.length > 0 || skipEval.unattributedIgnoreCount > 0,
+    parsed: {
+      ...parsed,
+      allowedIgnoredCases: skipEval.allowedIgnoredCases,
+      unexpectedSkipCount: skipEval.unexpectedSkipCount,
+    },
     missingCases,
   };
 }
@@ -3492,7 +4046,6 @@ export function freezeAndVerifyCandidate({
 
   const referencedTestRels = extractReferencedTestRelPaths(root, verifyArgs, verifyCmd);
   const staticScans = referencedTestRels.map((rel) => ({ rel, ...scanTestFileSourceMarkers(join(root, rel)) }));
-  const hasStaticSkipOrTodo = staticScans.some((s) => s.hasSkipOrTodoMarker);
   const parsedRun = parseTestRunnerOutput({
     cmd: verifyCmd,
     args: verifyArgs,
@@ -3500,6 +4053,12 @@ export function freezeAndVerifyCandidate({
     stderr: res?.stderr || '',
     exitCode: res?.status ?? 1,
   });
+  const skipPolicyEval = evaluateSkipAndIgnorePolicy({ root, staticScans, parsedRun });
+  const enrichedTestSummary = {
+    ...parsedRun,
+    allowedIgnoredCases: skipPolicyEval.allowedIgnoredCases,
+    unexpectedSkipCount: skipPolicyEval.unexpectedSkipCount,
+  };
 
   const recordFailureStrike = (failReasonCode, extraMeta = {}) => {
     const prevEntry = breaker[breakerScopeKey];
@@ -3559,14 +4118,18 @@ export function freezeAndVerifyCandidate({
   }
 
   if (parsedRun.isTestRunner) {
-    if (hasStaticSkipOrTodo || parsedRun.skipCount > 0 || parsedRun.todoCount > 0) {
+    if (skipPolicyEval.blocked) {
       return failVerify({
         ok: false,
         stage: 'verification',
         code: 'VERIFY_SKIPPED_OR_TODO_REJECTED',
         skippedCases: parsedRun.skippedCases,
         todoCases: parsedRun.todoCases,
-        reason: '检测到测试包含 SKIP 或 TODO，拒绝将跳过项判定为验证通过',
+        unexpectedStaticIgnores: skipPolicyEval.unexpectedStaticIgnores,
+        unattributedIgnoreCount: skipPolicyEval.unattributedIgnoreCount,
+        unexpectedRuntimeSkips: skipPolicyEval.unexpectedRuntimeSkips,
+        hiddenRuntimeSkipCount: skipPolicyEval.hiddenRuntimeSkipCount,
+        reason: '检测到未列入显式白名单的 SKIP/ignore 或 TODO，拒绝将跳过项判定为验证通过',
       });
     }
     if (parsedRun.realPassedCount <= 0) {
@@ -3700,7 +4263,7 @@ export function freezeAndVerifyCandidate({
       verifiedAt: new Date().toISOString(),
       command: [verifyCmd, ...verifyArgs],
       exitCode: 0,
-      testSummary: parsedRun,
+      testSummary: enrichedTestSummary,
       manifestSha256,
       frozenFiles: frozenRecord.files,
     });
@@ -3714,7 +4277,7 @@ export function freezeAndVerifyCandidate({
       verifyResultPath: debugResultPath,
       manifestSha256,
       frozenFiles: frozenRecord.files,
-      testSummary: parsedRun,
+      testSummary: enrichedTestSummary,
     };
   }
 
@@ -3731,7 +4294,7 @@ export function freezeAndVerifyCandidate({
     verifiedAt: nowVerifiedIso,
     command: [verifyCmd, ...verifyArgs],
     executedTestFiles: referencedTestRels,
-    testSummary: parsedRun,
+    testSummary: enrichedTestSummary,
     mandatoryRegressionsVerified,
     exitCode: 0,
     manifestSha256,
@@ -3755,7 +4318,7 @@ export function freezeAndVerifyCandidate({
     verifyResultPath,
     manifestSha256,
     frozenFiles: frozenRecord.files,
-    testSummary: parsedRun,
+    testSummary: enrichedTestSummary,
     mandatoryRegressionsVerified,
   };
 }
@@ -5134,6 +5697,8 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
     maxConsecutiveStalls: Number.isFinite(options?.maxConsecutiveStalls) ? options.maxConsecutiveStalls : 3,
     tailDeadWindow: Number.isFinite(options?.tailDeadWindow) ? options.tailDeadWindow : 3,
     minBarsBaseline: Number.isFinite(options?.minBarsBaseline) ? options.minBarsBaseline : 50,
+    maxLeftBlankRatio: Number.isFinite(options?.maxLeftBlankRatio) ? options.maxLeftBlankRatio : 0.15,
+    minFilledRatio: Number.isFinite(options?.minFilledRatio) ? options.minFilledRatio : 0.90,
   };
 
   const sources = [];
@@ -5365,6 +5930,105 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
             message: `节点宣称通过，但存在前置缺失或静默跳过信号 (${skipReasons.join(', ')})`,
             fixHint: '前置元素/条件不满足时必须直接置为 FAIL 并中止该用例，严禁静默跳过记 PASS',
             evidence: { skipReasons },
+          });
+        }
+
+        const legalShortHistory =
+          (node.atStart === true || node.reachedStart === true || node.expectedShortHistory === true) &&
+          node.prematureAtStart !== true;
+        if (node.underfilled === true || node.viewportUnderfilled === true || node.prematureAtStart === true) {
+          pushViolation({
+            code: 'VIEWPORT_OR_COVERAGE_UNDERFILLED',
+            subcode: node.prematureAtStart === true ? 'PREMATURE_AT_START' : 'EXPLICIT_UNDERFILLED_FLAG',
+            source: entry.source,
+            location,
+            message: '节点宣称通过，但标记了视口欠充或过早触顶信号',
+            fixHint: '核查首屏/分页预取容量与边界判定，确保铺满真实视口后再判定通过',
+            evidence: {
+              underfilled: node.underfilled,
+              viewportUnderfilled: node.viewportUnderfilled,
+              prematureAtStart: node.prematureAtStart,
+            },
+          });
+        } else {
+          if (
+            typeof node.leftBlankRatio === 'number' &&
+            Number.isFinite(node.leftBlankRatio) &&
+            node.leftBlankRatio > cfg.maxLeftBlankRatio &&
+            !legalShortHistory
+          ) {
+            pushViolation({
+              code: 'VIEWPORT_OR_COVERAGE_UNDERFILLED',
+              subcode: 'LEFT_BLANK_RATIO_EXCEEDED',
+              source: entry.source,
+              location: `${location}.leftBlankRatio`,
+              message: `视口左侧留白比例 (${(node.leftBlankRatio * 100).toFixed(1)}%) 超出上限 (${(cfg.maxLeftBlankRatio * 100).toFixed(1)}%) 且未合法到顶`,
+              fixHint: '补足首屏/切换周期后的历史拉取条数，确保视口铺满无大面积左留白',
+              evidence: { leftBlankRatio: node.leftBlankRatio, maxLeftBlankRatio: cfg.maxLeftBlankRatio },
+            });
+          }
+          if (
+            typeof node.filledRatio === 'number' &&
+            Number.isFinite(node.filledRatio) &&
+            node.filledRatio < cfg.minFilledRatio &&
+            !legalShortHistory
+          ) {
+            pushViolation({
+              code: 'VIEWPORT_OR_COVERAGE_UNDERFILLED',
+              subcode: 'FILLED_RATIO_BELOW_MIN',
+              source: entry.source,
+              location: `${location}.filledRatio`,
+              message: `视口铺满比例 (${(node.filledRatio * 100).toFixed(1)}%) 低于最低要求 (${(cfg.minFilledRatio * 100).toFixed(1)}%) 且未合法到顶`,
+              fixHint: '确保首屏和连续翻页后的可见区铺满率达到阈值，非极短样本严禁欠充放行',
+              evidence: { filledRatio: node.filledRatio, minFilledRatio: cfg.minFilledRatio },
+            });
+          }
+        }
+
+        const exemptionFlags = [];
+        for (const ek of [
+          'allowColdMask',
+          'allowMask',
+          'maskExempted',
+          'failureExempted',
+          'exempted',
+          'bypassedGate',
+          'gateBypassed',
+          'allowFailure',
+          'ignoreFailure',
+          'coldMaskExempted',
+        ]) {
+          if (node[ek] === true) exemptionFlags.push(`${ek}=true`);
+        }
+        if (exemptionFlags.length > 0) {
+          pushViolation({
+            code: 'EXEMPTION_BACKDOOR_USED',
+            subcode: 'EXEMPTION_FLAG_ENABLED',
+            source: entry.source,
+            location,
+            message: `节点宣称通过，但启用了放水豁免开关 (${exemptionFlags.join(', ')})`,
+            fixHint: '删除验收脚本中的豁免后门开关，任何冷启遮罩或失败都必须按真红灯拦截',
+            evidence: { exemptionFlags },
+          });
+        }
+        const unexpectedMask =
+          ((typeof node.maskDelta === 'number' && Number.isFinite(node.maskDelta) && node.maskDelta > 0) ||
+            node.maskVisible === true ||
+            node.coldMaskVisible === true) &&
+          node.expectedMaskVisible !== true;
+        if (unexpectedMask) {
+          pushViolation({
+            code: 'EXEMPTION_BACKDOOR_USED',
+            subcode: 'UNEXPECTED_MASK_VISIBLE',
+            source: entry.source,
+            location,
+            message: '节点宣称通过，但检测到非预期遮罩闪烁/暴露 (maskDelta > 0 或 maskVisible/coldMaskVisible)',
+            fixHint: '根治异常加载遮罩弹出问题，严禁将出现遮罩的场景标记为 PASS',
+            evidence: {
+              maskDelta: node.maskDelta,
+              maskVisible: node.maskVisible,
+              coldMaskVisible: node.coldMaskVisible,
+            },
           });
         }
       }
@@ -5983,6 +6647,142 @@ export function scanVerifyScriptsForFakeGreen({
         });
       }
     }
+
+    const exemptionAssignRe =
+      /\b(allowColdMask|allowMask|allowFailure|skipMaskCheck|ignoreFailure|bypassGate|gateBypass|maskExempted|failureExempted|coldMaskExempted|exempt[A-Z][A-Za-z0-9_]*)\s*(?:=|:)\s*true\b/g;
+    let exm;
+    const seenExemptionLines = new Set();
+    while ((exm = exemptionAssignRe.exec(codeNoStr)) !== null) {
+      const lineNo = offsetToLineNumber(codeNoStr, exm.index);
+      seenExemptionLines.add(lineNo);
+      violations.push({
+        code: 'FAKE_GREEN_EXEMPTION_BACKDOOR',
+        subcode: 'EXEMPTION_DEFAULT_TRUE',
+        source: target.source,
+        location: `line:${lineNo}`,
+        message: `检测到放水豁免开关默认启用 (${exm[1]} = true)`,
+        fixHint: '删除豁免开关或禁止以默认放行绕过失败断言',
+        evidence: { flagName: exm[1], line: lineNo },
+      });
+    }
+
+    const exemptionGuardRe =
+      /\b(?:if\s*\([^)\n]{0,120}\b(allowColdMask|allowMask|allowFailure|skipMaskCheck|ignoreFailure|bypassGate|gateBypass|maskExempted|failureExempted|coldMaskExempted|exempt[A-Z][A-Za-z0-9_]*)\b[^)\n]{0,120}\)|!\s*(allowColdMask|allowMask|allowFailure|skipMaskCheck|ignoreFailure|bypassGate|gateBypass|maskExempted|failureExempted|coldMaskExempted|exempt[A-Z][A-Za-z0-9_]*)\s*&&)/g;
+    let exg;
+    while ((exg = exemptionGuardRe.exec(codeNoStr)) !== null) {
+      const flagName = exg[1] || exg[2];
+      const lineNo = offsetToLineNumber(codeNoStr, exg.index);
+      if (seenExemptionLines.has(lineNo)) continue;
+      const ctxSlice = linesNoStr.slice(Math.max(0, lineNo - 2), Math.min(linesNoStr.length, lineNo + 8)).join('\n');
+      if (!/\b(?:assert|expect|throw|fail|error|errors|failures|violations|skip|continue|return|pass|ok|mask)\b/i.test(ctxSlice)) {
+        continue;
+      }
+      seenExemptionLines.add(lineNo);
+      violations.push({
+        code: 'FAKE_GREEN_EXEMPTION_BACKDOOR',
+        subcode: 'EXEMPTION_BRANCH_BYPASS',
+        source: target.source,
+        location: `line:${lineNo}`,
+        message: `检测到条件分支通过豁免开关 (${flagName}) 绕过失败或断言`,
+        fixHint: '移除豁免分支，让异常场景按真实红灯暴露',
+        evidence: { flagName, line: lineNo },
+      });
+    }
+
+    const tautologyConstRe =
+      /\b(?:assert(?:\.ok)?\s*\(\s*true\s*(?:,|\))|expect\s*\(\s*(true|false)\s*\)\.(?:toBe|toEqual)\s*\(\s*\1\s*\))/g;
+    let tm;
+    while ((tm = tautologyConstRe.exec(codeNoStr)) !== null) {
+      const lineNo = offsetToLineNumber(codeNoStr, tm.index);
+      violations.push({
+        code: 'TAUTOLOGICAL_OR_DEAD_ASSERTION',
+        subcode: 'CONSTANT_TRUTH_ASSERTION',
+        source: target.source,
+        location: `line:${lineNo}`,
+        message: '检测到恒真常量断言 (assert(true) / expect(true).toBe(true))',
+        fixHint: '替换为针对真实状态或运行结果的业务断言',
+        evidence: { snippet: tm[0].slice(0, 60), line: lineNo },
+      });
+    }
+
+    const deadBranchRe = /\bif\s*\(\s*(?:false|0)\s*\)\s*\{/g;
+    let dm;
+    while ((dm = deadBranchRe.exec(codeNoStr)) !== null) {
+      const openIdx = dm.index + dm[0].length - 1;
+      const block = extractBraceBlock(codeNoStr, openIdx);
+      if (!block) continue;
+      if (/\b(?:assert(?:\.\w+)?|expect|throw|fail|process\.exit)\b/.test(block.body)) {
+        const lineNo = offsetToLineNumber(codeNoStr, dm.index);
+        violations.push({
+          code: 'TAUTOLOGICAL_OR_DEAD_ASSERTION',
+          subcode: 'DEAD_BRANCH_ASSERTION',
+          source: target.source,
+          location: `line:${lineNo}`,
+          message: '检测到死分支 if (false/0) 包裹断言或失败逻辑',
+          fixHint: '移除禁用分支，恢复真实断言执行',
+          evidence: { line: lineNo },
+        });
+      }
+    }
+
+    const selfCompareRe =
+      /\b(?:assert(?:\.ok)?\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*(?:===|==|<=|>=)\s*\1(?![A-Za-z0-9_$.])|assert\.(?:equal|strictEqual|deepEqual|deepStrictEqual)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*,\s*\2\s*[,)]|expect\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)\.(?:toBe|toEqual|toStrictEqual|toBeLessThanOrEqual|toBeGreaterThanOrEqual)\s*\(\s*\3\s*\))/g;
+    let sm;
+    while ((sm = selfCompareRe.exec(codeNoStr)) !== null) {
+      const ident = sm[1] || sm[2] || sm[3];
+      const lineNo = offsetToLineNumber(codeNoStr, sm.index);
+      violations.push({
+        code: 'TAUTOLOGICAL_OR_DEAD_ASSERTION',
+        subcode: 'SELF_COMPARISON_ASSERTION',
+        source: target.source,
+        location: `line:${lineNo}`,
+        message: `检测到断言内同标识符自比较 (${ident})，恒真无检测力`,
+        fixHint: '将实际观测值与独立期望基线对比，严禁同变量自比',
+        evidence: { ident, line: lineNo },
+      });
+    }
+
+    const rangeTautologyRe =
+      /\b(vr|visibleRange|range)\.to\s*-\s*\1\.from\s*<=\s*(?:[A-Za-z_$][A-Za-z0-9_$.]*\.)?(?:barCount|bars\.length|totalBars|loadedBars)\b/g;
+    let rm;
+    while ((rm = rangeTautologyRe.exec(codeNoStr)) !== null) {
+      const lineNo = offsetToLineNumber(codeNoStr, rm.index);
+      violations.push({
+        code: 'TAUTOLOGICAL_OR_DEAD_ASSERTION',
+        subcode: 'VIEWPORT_RANGE_TAUTOLOGY',
+        source: target.source,
+        location: `line:${lineNo}`,
+        message: `检测到视口区间恒真比较 (${rm[0]})，无法发现视口欠充或左留白`,
+        fixHint: '改为校验 filledRatio >= minFilledRatio 且 leftBlankRatio <= maxLeftBlankRatio',
+        evidence: { snippet: rm[0], line: lineNo },
+      });
+    }
+
+    const hasViewportSemantic =
+      /\b(?:viewport|visibleRange|chart|candle|kline|canvas|render(?:ed|ing)?|pagination|paginate|infiniteScroll|scrollContainer|barCount|loadedBars)\b/i.test(
+        codeNoStr,
+      );
+    const hasCoverageGuard =
+      /\b(?:filledRatio|leftBlankRatio|effectiveCapacity|visibleCapacity|minFillRatio|minFilledRatio|maxLeftBlankRatio|coverageRatio|fillRatio|viewportFill|blankRatio|underfilled)\b/i.test(
+        codeNoStr,
+      );
+    if (hasViewportSemantic && !hasCoverageGuard) {
+      const shallowRe =
+        /\b(?:assert(?:\.ok)?\s*\([^;\n]*\b(?:barCount|bars\.length|loadedBars|totalBars|renderedBars|visibleBars|items\.length|rows\.length)\s*(?:>\s*0|>=\s*(?:[1-9]|[12]\d|30)\b)|expect\s*\([^)\n]*\b(?:barCount|bars\.length|loadedBars|totalBars|renderedBars|visibleBars|items\.length|rows\.length)\b[^)\n]*\)\.(?:toBeGreaterThan\s*\(\s*0\s*\)|toBeGreaterThanOrEqual\s*\(\s*(?:[1-9]|[12]\d|30)\s*\)))/g;
+      const shM = shallowRe.exec(codeNoStr);
+      if (shM) {
+        const lineNo = offsetToLineNumber(codeNoStr, shM.index);
+        violations.push({
+          code: 'SHALLOW_PRESENCE_ONLY_CHECK',
+          subcode: 'WEAK_LOWER_BOUND_WITHOUT_FILL_RATIO',
+          source: target.source,
+          location: `line:${lineNo}`,
+          message: '视口/渲染类验收脚本仅用弱下界 (>0 / >=1..30) 充数，缺少视口铺满率或左留白比例硬校验',
+          fixHint: '补充 filledRatio / leftBlankRatio / effectiveCapacity 视口铺满硬断言，禁止仅测有数据即放行',
+          evidence: { snippet: shM[0].slice(0, 80), line: lineNo },
+        });
+      }
+    }
   }
 
   const summaryByCode = summarizeViolationsByCode(violations);
@@ -6276,14 +7076,24 @@ export function buildBossDeliveryReport({
   evidencePath,
   unverifiedItems = [],
   pendingDecisions = [],
+  deferredRequirements = [],
+  deferredPlatforms = [],
 }) {
   const line1 = `成品交付：${scrubText(outcomeSummary)}（保持原有成熟操作习惯，零新增按钮/确认/开关/固定等待）。`;
   const unverifiedNote =
     Array.isArray(unverifiedItems) && unverifiedItems.length > 0
       ? `；未测/受限项：${unverifiedItems.join('、')}`
       : '';
+  const deferredParts = [];
+  if (Array.isArray(deferredRequirements) && deferredRequirements.length > 0) {
+    deferredParts.push(`延后需求 ${deferredRequirements.map((d) => `${d.id}(${d.phase || 'phase-2'})`).join('、')}`);
+  }
+  if (Array.isArray(deferredPlatforms) && deferredPlatforms.length > 0) {
+    deferredParts.push(`延后平台 ${deferredPlatforms.join('、')}`);
+  }
+  const deferredNote = deferredParts.length > 0 ? `；分期延后：${deferredParts.join('，')}` : '';
   const replayNote = cleanReplayVerified ? '，干净副本复跑通过' : '';
-  const line2 = `实测与证据：真实通过用例 ${passedTestsCount} 项（0 跳过 / 0 待办）${replayNote}，构建指纹 ${(manifestSha256 || '').slice(0, 12)}${unverifiedNote}，证据：${evidencePath}。`;
+  const line2 = `实测与证据：真实通过用例 ${passedTestsCount} 项（0 跳过 / 0 待办）${replayNote}，构建指纹 ${(manifestSha256 || '').slice(0, 12)}${unverifiedNote}${deferredNote}，证据：${evidencePath}。`;
   const lines = [line1, line2];
   if (Array.isArray(pendingDecisions) && pendingDecisions.length > 0) {
     lines.push(`待您决定：${pendingDecisions.join('；')}。`);
@@ -7375,7 +8185,7 @@ function extractClauseMetricRangeAndOutcome(bodyClause) {
   return { subjectRole, privilegedTag, eventPhase, unconditionalMetric, isFallbackClause, unitHint, metricRange, expectedOutcome };
 }
 
-function analyzeRequirementClauseSemantics(req, allReqs = [], contract = null) {
+export function analyzeRequirementClauseSemantics(req, allReqs = [], contract = null) {
   const clause = String(req?.clause || '').trim();
   const isAgg = isAggregateGoalClause(req, allReqs, contract);
   const isMetaDirective = !isAgg && isMetaDirectiveClause(clause);
@@ -7394,7 +8204,11 @@ function analyzeRequirementClauseSemantics(req, allReqs = [], contract = null) {
   const addNum = (n) => {
     if (typeof n === 'number' && Number.isFinite(n) && !numericAnchors.includes(n)) numericAnchors.push(n);
   };
-  for (const nm of clause.matchAll(/\d+(?:\.\d+)?/g)) addNum(Number(nm[0]));
+  const anchorText = clause
+    .replace(/^\s*(?:\d{1,2}\s*[.、)）]\s*)+/, '')
+    .replace(/(?:重复出现|连续出现|出现|重复|重试|尝试|修改|改动|改了|点击|按下?|触发|运行|执行|跑)\s*\d+\s*(?:遍|次|回|轮|步|个问题|条|项)/g, ' ')
+    .replace(/第\s*\d+\s*(?:步|阶段|期|版|轮|次|条|项)/g, ' ');
+  for (const nm of anchorText.matchAll(/\d+(?:\.\d+)?/g)) addNum(Number(nm[0]));
 
   const bodyClause =
     clause.replace(/^(?:请|帮我|帮忙)?(?:修复|修改|改进|优化|调整|开发|实现|处理|检查|完善)[^：:，,。；;]{0,28}[：:]\s*/, '').trim() || clause;
@@ -8826,6 +9640,111 @@ function argvMatchesRequiredArgs(actualArgv, requiredArgs = []) {
   return true;
 }
 
+const SANDBOX_ROOT_CONFIG_RE =
+  /^(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig(?:\.[^/]+)?\.json|jsconfig\.json|Cargo\.toml|Cargo\.lock|pyproject\.toml|pubspec\.yaml|go\.mod|settings\.gradle(?:\.kts)?|build\.gradle(?:\.kts)?|\.agents\/studio-project\.json)$/i;
+
+export function selectSandboxCopyFileSet({ root, frozenFiles, focusRelPaths = [], maxFiles = 1000 }) {
+  const allFrozenRels = Object.keys(frozenFiles || {}).sort();
+  if (allFrozenRels.length <= maxFiles) {
+    return { files: allFrozenRels, focused: false, totalFrozenCount: allFrozenRels.length };
+  }
+  const frozenSet = new Set(allFrozenRels);
+  const selected = new Set();
+  const tryAdd = (rawRel) => {
+    if (selected.size >= maxFiles) return false;
+    const norm = String(rawRel || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!norm || !frozenSet.has(norm) || selected.has(norm)) return false;
+    selected.add(norm);
+    return true;
+  };
+
+  const normalizedFocus = (focusRelPaths || [])
+    .map((r) => String(r || '').replace(/\\/g, '/').replace(/^\.\//, ''))
+    .filter(Boolean);
+  for (const rel of normalizedFocus) {
+    if (TEST_FILE_RE.test(rel) || SOURCE_CODE_EXT_RE.test(rel) || SANDBOX_ROOT_CONFIG_RE.test(rel)) {
+      tryAdd(rel);
+    }
+  }
+  for (const rel of normalizedFocus) tryAdd(rel);
+
+  if (root && existsSync(join(root, '.git'))) {
+    try {
+      const st = spawnSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 4000 });
+      if (st.status === 0 && st.stdout) {
+        for (const line of st.stdout.split(/\r?\n/)) {
+          const p = line.slice(3).trim().replace(/^"|"$/g, '').split(' -> ').pop();
+          if (p) tryAdd(p);
+        }
+      }
+      const df = spawnSync('git', ['diff', '--name-only', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 4000 });
+      if (df.status === 0 && df.stdout) {
+        for (const line of df.stdout.split(/\r?\n/)) {
+          if (line.trim()) tryAdd(line.trim());
+        }
+      }
+    } catch {}
+  }
+
+  for (const rel of allFrozenRels) {
+    if (SANDBOX_ROOT_CONFIG_RE.test(rel)) tryAdd(rel);
+  }
+
+  const queue = [...selected];
+  const expanded = new Set();
+  const focusDirs = new Set();
+  while (queue.length > 0 && selected.size < maxFiles) {
+    const cur = queue.shift();
+    if (expanded.has(cur)) continue;
+    expanded.add(cur);
+    const dir = dirname(cur).replace(/\\/g, '/');
+    const dirNorm = dir === '.' ? '' : dir;
+    if (dirNorm) {
+      focusDirs.add(dirNorm);
+      let walkDir = dirNorm;
+      while (walkDir) {
+        tryAdd(`${walkDir}/package.json`);
+        tryAdd(`${walkDir}/Cargo.toml`);
+        const parent = dirname(walkDir).replace(/\\/g, '/');
+        if (!parent || parent === '.' || parent === walkDir) break;
+        walkDir = parent;
+      }
+    }
+    if (root && /\.(?:mjs|cjs|js|jsx|ts|tsx)$/i.test(cur)) {
+      const abs = join(root, cur);
+      if (existsSync(abs)) {
+        try {
+          const code = readFileSync(abs, 'utf8');
+          const relImportRe = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)(['"])(\.\.?\/[^'"]+)\1/g;
+          for (const m of code.matchAll(relImportRe)) {
+            const base = dirNorm ? `${dirNorm}/${m[2]}` : m[2];
+            const resolved = relative(root, resolve(root, base)).replace(/\\/g, '/');
+            for (const cand of [
+              resolved,
+              `${resolved}.mjs`,
+              `${resolved}.js`,
+              `${resolved}.cjs`,
+              `${resolved}.ts`,
+              `${resolved}/index.mjs`,
+              `${resolved}/index.js`,
+            ]) {
+              if (tryAdd(cand)) queue.push(cand);
+            }
+          }
+        } catch {}
+      }
+    }
+  }
+
+  for (const rel of allFrozenRels) {
+    if (selected.size >= maxFiles) break;
+    const d = dirname(rel).replace(/\\/g, '/');
+    if (focusDirs.has(d === '.' ? '' : d)) tryAdd(rel);
+  }
+
+  return { files: [...selected], focused: true, totalFrozenCount: allFrozenRels.length };
+}
+
 function runScriptLevelMutationProbe({
   root,
   passDoc,
@@ -8839,9 +9758,14 @@ function runScriptLevelMutationProbe({
 }) {
   const allFrozenRels = Object.keys(frozenFiles || {});
   const targetInside = resolveInside(root, targetScriptRel);
-  if (!targetInside || !safeIsFile(targetInside.abs) || allFrozenRels.length === 0 || allFrozenRels.length > 1000) {
+  if (!targetInside || !safeIsFile(targetInside.abs) || allFrozenRels.length === 0) {
     return { ok: false, invokedCount: 0, unverifiedReqIds: reqs.map((r) => r.id), traceEntries: [], reason: 'SCRIPT_PROBE_PRECONDITION_FAILED' };
   }
+  const copyPlan = selectSandboxCopyFileSet({
+    root,
+    frozenFiles,
+    focusRelPaths: [targetScriptRel, fixedInputRelPath, ...(declaredOutputTargets || []), ...(passDoc?.executedTestFiles || [])].filter(Boolean),
+  });
   const mutSb = mkdtempSync(join(tmpdir(), 'studio-cli-mut-'));
   const sbNodeModules = join(mutSb, 'node_modules');
   let junctionMounted = false;
@@ -8854,7 +9778,7 @@ function runScriptLevelMutationProbe({
   const mutPolicy = loadTrustedProjectExclusions(root);
   const mutRootReal = realpathSafe(root);
   try {
-    for (const rel of allFrozenRels) {
+    for (const rel of copyPlan.files) {
       const check = inspectSafeProjectEntry(root, mutRootReal, rel, mutPolicy);
       const dstInside = resolveInside(mutSb, rel);
       if (!check.allowed || !check.lst?.isFile() || !dstInside) continue;
@@ -10276,9 +11200,14 @@ function runTraceBasedAntiHardcodeCheck({
   if (!okTrace) return { status: 'unverified', reason: 'NO_SUCCESS_TRACE_FOR_ANTI_HARDCODE' };
   const allFrozenRels = Object.keys(frozenFiles || {});
   const entryInside = resolveInside(root, entry.scriptRelPath);
-  if (!entryInside || allFrozenRels.length === 0 || allFrozenRels.length > 1000) {
+  if (!entryInside || allFrozenRels.length === 0) {
     return { status: 'unverified', reason: 'ENTRY_OUT_OF_BOUNDS_OR_EMPTY' };
   }
+  const copyPlan = selectSandboxCopyFileSet({
+    root,
+    frozenFiles,
+    focusRelPaths: [entry.scriptRelPath, ...(declaredOutputTargets || [])].filter(Boolean),
+  });
 
   const spec = deriveDeterministicCleaningSpec(reqs, contract);
   const origArgv = Array.isArray(okTrace.argv) ? okTrace.argv : [];
@@ -10351,7 +11280,7 @@ function runTraceBasedAntiHardcodeCheck({
   const sbCopyPolicy = loadTrustedProjectExclusions(root);
   const sbCopyRootReal = realpathSafe(root);
   try {
-    for (const rel of allFrozenRels) {
+    for (const rel of copyPlan.files) {
       const check = inspectSafeProjectEntry(root, sbCopyRootReal, rel, sbCopyPolicy);
       const dIn = resolveInside(sb, rel);
       if (!check.allowed || !check.lst?.isFile() || !dIn) continue;
@@ -10552,9 +11481,19 @@ function runAutonomousEntrypointSandboxProbe({
   readOnly = false,
 }) {
   const allFrozenRels = Object.keys(frozenFiles || {});
-  if (allFrozenRels.length === 0 || allFrozenRels.length > 1000) {
-    return { status: 'unverified', code: 'ENTRYPOINT_SANDBOX_LIMIT', reason: '冻结文件清单为空或超出安全沙箱上限' };
+  if (allFrozenRels.length === 0) {
+    return { status: 'unverified', code: 'ENTRYPOINT_SANDBOX_LIMIT', reason: '冻结文件清单为空' };
   }
+  const copyPlan = selectSandboxCopyFileSet({
+    root,
+    frozenFiles,
+    focusRelPaths: [
+      entry.scriptRelPath,
+      ioContract?.declaredInputFile,
+      ioContract?.declaredOutputFile,
+      ...(declaredOutputTargets || []),
+    ].filter(Boolean),
+  });
   if (readOnly && !supportsNodePermissionFlag()) {
     return { status: 'unverified', code: 'ENTRYPOINT_READONLY_SANDBOX_UNAVAILABLE', reason: '只读模式缺少内核写锁权限，无法安全自动补测指定入口' };
   }
@@ -10567,7 +11506,7 @@ function runAutonomousEntrypointSandboxProbe({
   const sbCopyPolicy = loadTrustedProjectExclusions(root);
   const sbCopyRootReal = realpathSafe(root);
   try {
-    for (const rel of allFrozenRels) {
+    for (const rel of copyPlan.files) {
       const check = inspectSafeProjectEntry(root, sbCopyRootReal, rel, sbCopyPolicy);
       const dIn = resolveInside(sb, rel);
       if (!check.allowed || !check.lst?.isFile() || !dIn) continue;
@@ -13105,7 +14044,7 @@ function runSandboxOutputMutationProbe({
     };
   }
   const allFrozenRels = Object.keys(frozenFiles || {});
-  if (allFrozenRels.length === 0 || allFrozenRels.length > 1000 || !Array.isArray(passDoc?.command) || passDoc.command.length < 1) {
+  if (allFrozenRels.length === 0 || !Array.isArray(passDoc?.command) || passDoc.command.length < 1) {
     return {
       unverifiedReqIds: reqs.map((r) => r.id),
       behaviorFailedReqIds: [],
@@ -13136,6 +14075,15 @@ function runSandboxOutputMutationProbe({
     return evaluateCliScriptFallbackRequirements({ spawnedScripts, root, passDoc, frozenFiles, reqs, effectiveAllReqs, contract });
   }
 
+  const copyPlan = selectSandboxCopyFileSet({
+    root,
+    frozenFiles,
+    focusRelPaths: [
+      ...(passDoc?.executedTestFiles || []),
+      ...wrappableModules.map((m) => m.rel),
+    ].filter(Boolean),
+  });
+
   const mutSb = mkdtempSync(join(tmpdir(), 'studio-mut-probe-'));
   const sbNodeModules = join(mutSb, 'node_modules');
   let junctionMounted = false;
@@ -13147,7 +14095,7 @@ function runSandboxOutputMutationProbe({
   let runtimeTraceSummary = null;
 
   try {
-    for (const rel of allFrozenRels) {
+    for (const rel of copyPlan.files) {
       const sIn = resolveInside(root, rel);
       const dIn = resolveInside(mutSb, rel);
       if (!sIn || !dIn || !existsSync(sIn.abs)) continue;
@@ -14450,6 +15398,219 @@ function isPureReadOnlyLocalTestInvocation(root, verifyCmd, verifyArgs) {
   return true;
 }
 
+export function loadAndVerifyRequirementBindingManifest({
+  root,
+  auditDir,
+  taskId,
+  contract,
+  passDoc,
+  allExecutedFiles = [],
+  allPassedCases = [],
+  explicitPath = '',
+}) {
+  const rootAbs = resolve(root);
+  const rawExplicit = String(explicitPath || '').trim();
+  const manifestPath = rawExplicit
+    ? isAbsolute(rawExplicit)
+      ? resolve(rawExplicit)
+      : resolve(rootAbs, rawExplicit)
+    : join(auditDir, `requirement-bindings-${taskId}.json`);
+
+  if (!existsSync(manifestPath)) {
+    if (rawExplicit) {
+      return {
+        present: true,
+        ok: false,
+        code: 'DELIVERY_BINDING_MANIFEST_INVALID',
+        manifestPath,
+        verifiedByReqId: new Map(),
+        boundPlatforms: new Set(),
+        errors: [`显式指定的绑定清单文件不存在: ${rawExplicit}`],
+        reason: `显式指定的工程绑定清单不存在: ${rawExplicit}`,
+      };
+    }
+    return {
+      present: false,
+      ok: true,
+      manifestPath: null,
+      verifiedByReqId: new Map(),
+      boundPlatforms: new Set(),
+      errors: [],
+    };
+  }
+
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (err) {
+    return {
+      present: true,
+      ok: false,
+      code: 'DELIVERY_BINDING_MANIFEST_INVALID',
+      manifestPath,
+      verifiedByReqId: new Map(),
+      boundPlatforms: new Set(),
+      errors: [`JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`],
+      reason: '工程绑定清单 JSON 解析失败',
+    };
+  }
+
+  const errors = [];
+  if (!isPlainObject(doc)) errors.push('清单根节点必须是 JSON 对象');
+  if (doc?.schema !== 1) errors.push(`schema 必须为 1，实际为 ${JSON.stringify(doc?.schema)}`);
+  if (doc?.taskId !== contract?.taskId) {
+    errors.push(`taskId 不匹配: 清单为 ${doc?.taskId}，合同为 ${contract?.taskId}`);
+  }
+  const expectedRev = Number(contract?.revision || 1);
+  if (Number(doc?.contractRevision) !== expectedRev) {
+    errors.push(`contractRevision 不匹配: 清单为 ${doc?.contractRevision}，合同为 ${expectedRev}`);
+  }
+  if (!Array.isArray(doc?.bindings)) errors.push('bindings 必须为数组');
+
+  if (errors.length > 0) {
+    return {
+      present: true,
+      ok: false,
+      code: 'DELIVERY_BINDING_MANIFEST_INVALID',
+      manifestPath,
+      verifiedByReqId: new Map(),
+      boundPlatforms: new Set(),
+      errors,
+      reason: `工程绑定清单头校验失败: ${errors.join('；')}`,
+    };
+  }
+
+  const frozenFiles = passDoc?.frozenFiles || {};
+  const frozenKeys = new Set(Object.keys(frozenFiles));
+  const verifiedByReqId = new Map();
+  const boundPlatforms = new Set();
+
+  for (let i = 0; i < doc.bindings.length; i++) {
+    const b = doc.bindings[i];
+    if (!isPlainObject(b) || typeof b.reqId !== 'string' || !b.reqId.trim()) {
+      errors.push(`bindings[${i}] 缺少有效 reqId`);
+      continue;
+    }
+    const reqId = b.reqId.trim();
+    const itemErrors = [];
+
+    const businessFiles = Array.isArray(b.businessFiles)
+      ? b.businessFiles.map((f) => String(f || '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean)
+      : [];
+    for (const bf of businessFiles) {
+      if (!frozenKeys.has(bf) || !existsSync(join(rootAbs, bf))) {
+        itemErrors.push(`businessFile 未锁定在 frozenFiles 或不存在: ${bf}`);
+      }
+    }
+
+    let validEvidenceKinds = 0;
+
+    const testCases = Array.isArray(b.testCases) ? b.testCases.map((c) => String(c || '').trim()).filter(Boolean) : [];
+    const testFiles = Array.isArray(b.testFiles)
+      ? b.testFiles.map((f) => String(f || '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean)
+      : [];
+    if (testCases.length > 0 || testFiles.length > 0) {
+      if (testCases.length === 0) {
+        itemErrors.push('提供了 testFiles 但缺少 testCases');
+      } else if (testFiles.length === 0) {
+        itemErrors.push('提供了 testCases 但缺少至少 1 个 testFiles');
+      } else {
+        const missedCases = testCases.filter((c) => !allPassedCases.includes(c) && !hasMatchedCaseIdentity(c, allPassedCases));
+        const badFiles = testFiles.filter((f) => !frozenKeys.has(f) || !existsSync(join(rootAbs, f)));
+        if (missedCases.length > 0) itemErrors.push(`testCases 未在真实通过记录中命中: ${missedCases.join(', ')}`);
+        if (badFiles.length > 0) itemErrors.push(`testFiles 未锁定在 frozenFiles 或不存在: ${badFiles.join(', ')}`);
+        if (missedCases.length === 0 && badFiles.length === 0) validEvidenceKinds++;
+      }
+    }
+
+    const runtimeReceipts = Array.isArray(b.runtimeReceipts)
+      ? b.runtimeReceipts.map((p) => String(p || '').trim()).filter(Boolean)
+      : [];
+    if (runtimeReceipts.length > 0) {
+      let receiptAllOk = true;
+      for (const rp of runtimeReceipts) {
+        const abs = isAbsolute(rp) ? resolve(rp) : resolve(rootAbs, rp);
+        if (!existsSync(abs)) {
+          itemErrors.push(`runtimeReceipt 文件不存在: ${rp}`);
+          receiptAllOk = false;
+          continue;
+        }
+        try {
+          const rDoc = JSON.parse(readFileSync(abs, 'utf8'));
+          const hasValidDigestOrSig =
+            (typeof rDoc?.treeDigest === 'string' && rDoc.treeDigest.trim().length >= 8) ||
+            (typeof rDoc?.manifestSha256 === 'string' && rDoc.manifestSha256.trim().length >= 8) ||
+            (typeof rDoc?.signature === 'string' && rDoc.signature.trim().length >= 8);
+          const manifestMatches =
+            !rDoc?.manifestSha256 || !passDoc?.manifestSha256 || rDoc.manifestSha256 === passDoc.manifestSha256;
+          if (rDoc?.ok !== true || Number(rDoc?.exitCode) !== 0 || !hasValidDigestOrSig || !manifestMatches) {
+            itemErrors.push(`runtimeReceipt 校验失败 (需 ok=true, exitCode=0 且含有效 treeDigest/signature): ${rp}`);
+            receiptAllOk = false;
+          }
+        } catch {
+          itemErrors.push(`runtimeReceipt JSON 解析失败: ${rp}`);
+          receiptAllOk = false;
+        }
+      }
+      if (receiptAllOk) validEvidenceKinds++;
+    }
+
+    const qaReports = Array.isArray(b.qaReports) ? b.qaReports.map((p) => String(p || '').trim()).filter(Boolean) : [];
+    if (qaReports.length > 0) {
+      const resolvedQa = qaReports.map((p) => (isAbsolute(p) ? resolve(p) : resolve(rootAbs, p)));
+      const missingQa = resolvedQa.filter((p) => !existsSync(p));
+      if (missingQa.length > 0) {
+        itemErrors.push(`qaReport 文件不存在: ${missingQa.join(', ')}`);
+      } else {
+        const qaRes = auditQaReport({ reportPaths: resolvedQa, projectDir: rootAbs });
+        if (!qaRes.ok) {
+          itemErrors.push(`qaReport 未通过反假绿审计 (${qaRes.violations.map((v) => v.code).join(', ')})`);
+        } else {
+          validEvidenceKinds++;
+        }
+      }
+    }
+
+    if (validEvidenceKinds === 0 && itemErrors.length === 0) {
+      itemErrors.push('缺少真实可执行证据（禁止仅凭 note 放行）');
+    }
+
+    if (itemErrors.length > 0) {
+      errors.push(`${reqId}: ${itemErrors.join('；')}`);
+      continue;
+    }
+
+    verifiedByReqId.set(reqId, {
+      reqId,
+      verificationSource: 'engineering_binding_manifest',
+      manifestPath,
+      testCases,
+      testFiles,
+      runtimeReceipts,
+      qaReports,
+      businessFiles,
+      executedTests: testFiles.length > 0 ? testFiles : allExecutedFiles,
+      ...(typeof b.note === 'string' && b.note.trim() ? { note: scrubText(b.note.trim()) } : {}),
+    });
+    if (Array.isArray(b.platforms)) {
+      for (const p of b.platforms) {
+        if (typeof p === 'string' && p.trim()) boundPlatforms.add(p.trim());
+      }
+    }
+  }
+
+  return {
+    present: true,
+    ok: errors.length === 0,
+    code: errors.length === 0 ? 'OK' : 'DELIVERY_BINDING_MANIFEST_INVALID',
+    manifestPath,
+    verifiedByReqId,
+    boundPlatforms,
+    errors,
+    ...(errors.length > 0 ? { reason: `工程绑定清单条款校验失败: ${errors.join(' | ')}` } : {}),
+  };
+}
+
 export function evaluateTaskDelivery({
   projectDir,
   taskId,
@@ -14465,6 +15626,7 @@ export function evaluateTaskDelivery({
   qaReports = [],
   auditQaReports = true,
   qaAuditOptions = {},
+  bindingManifestPath = '',
 }) {
   if (!projectDir || !taskId) throw new Error('DELIVERY_ARGS_REQUIRED');
   const root = resolve(projectDir);
@@ -14683,12 +15845,20 @@ export function evaluateTaskDelivery({
   }
 
   const ts = passDoc.testSummary || {};
-  if (ts.isSyntaxOnly || ts.isReadOnlyTextInspection || ts.skipCount > 0 || ts.todoCount > 0 || (ts.isTestRunner && ts.realPassedCount <= 0)) {
+  const effectiveUnexpectedSkipCount =
+    typeof ts.unexpectedSkipCount === 'number' ? ts.unexpectedSkipCount : Number(ts.skipCount || 0);
+  if (
+    ts.isSyntaxOnly ||
+    ts.isReadOnlyTextInspection ||
+    effectiveUnexpectedSkipCount > 0 ||
+    ts.todoCount > 0 ||
+    (ts.isTestRunner && ts.realPassedCount <= 0)
+  ) {
     return {
       ok: false,
       code: 'DELIVERY_TEST_SUMMARY_NOT_STRICT_PASS',
       testSummary: ts,
-      reason: '验证记录存在 SKIP/TODO、仅查语法/阅读文本或真实通过数为 0，拒绝整单交付',
+      reason: '验证记录存在未授权 SKIP/TODO、仅查语法/阅读文本或真实通过数为 0，拒绝整单交付',
     };
   }
 
@@ -14767,7 +15937,22 @@ export function evaluateTaskDelivery({
     };
   }
 
-  const reqs = Array.isArray(contract.requirements) ? contract.requirements : [];
+  const allContractReqs = Array.isArray(contract.requirements) ? contract.requirements : [];
+  const deferredReqs = allContractReqs.filter((r) => r && r.status === 'DEFERRED');
+  const reqs = allContractReqs.filter((r) => r && r.status !== 'DEFERRED');
+  if (allContractReqs.length > 0 && reqs.length === 0) {
+    return {
+      ok: false,
+      code: 'DELIVERY_ALL_REQUIREMENTS_DEFERRED_REJECTED',
+      deferredRequirements: deferredReqs.map((r) => ({
+        id: r.id,
+        clause: r.clause,
+        reason: r.deferredReason || '',
+        phase: r.deferredPhase || 'phase-2',
+      })),
+      reason: '合同中全部需求均标记为 DEFERRED 延后，当前无任何有效交付需求，拒绝签发合格',
+    };
+  }
   const allPassedCases = [
     ...new Set([
       ...(Array.isArray(ts.passedCases) ? ts.passedCases : []),
@@ -14776,6 +15961,25 @@ export function evaluateTaskDelivery({
         : []),
     ]),
   ];
+  const bindingManifest = loadAndVerifyRequirementBindingManifest({
+    root,
+    auditDir,
+    taskId,
+    contract,
+    passDoc,
+    allExecutedFiles,
+    allPassedCases,
+    explicitPath: bindingManifestPath,
+  });
+  if (bindingManifest.present && !bindingManifest.ok) {
+    return {
+      ok: false,
+      code: 'DELIVERY_BINDING_MANIFEST_INVALID',
+      manifestPath: bindingManifest.manifestPath,
+      errors: bindingManifest.errors,
+      reason: bindingManifest.reason,
+    };
+  }
   const executedTestSources = allExecutedFiles
     .map((rel) => {
       const full = join(root, rel);
@@ -14839,9 +16043,24 @@ export function evaluateTaskDelivery({
     }
   }
 
-  const impactedPlatforms = Array.isArray(contract.impactedPlatforms) && contract.impactedPlatforms.length
+  const allImpactedPlatforms = Array.isArray(contract.impactedPlatforms) && contract.impactedPlatforms.length
     ? contract.impactedPlatforms
     : ['desktop-or-cli'];
+  const deferredPlatforms = [];
+  const impactedPlatforms = [];
+  for (const plat of allImpactedPlatforms) {
+    const mentionedInDeferred = deferredReqs.some(
+      (r) => Array.isArray(r.impactedPlatforms) && r.impactedPlatforms.includes(plat),
+    );
+    const mentionedInActive = reqs.some(
+      (r) => !Array.isArray(r.impactedPlatforms) || r.impactedPlatforms.length === 0 || r.impactedPlatforms.includes(plat),
+    );
+    if (mentionedInDeferred && !mentionedInActive) {
+      deferredPlatforms.push(plat);
+    } else {
+      impactedPlatforms.push(plat);
+    }
+  }
   const unverifiedPlatforms = [];
   const platformBindings = {};
   for (const plat of impactedPlatforms) {
@@ -14855,16 +16074,17 @@ export function evaluateTaskDelivery({
     }
     const covered =
       explicitPathOk &&
-      (declaredEntrypoints.length > 0 && (plat === 'cli' || plat === 'desktop-or-cli')
-        ? entrypointCheck.ok
-        : checkPlatformCoveredByEvidence(
-            plat,
-            passDoc,
-            executedTestSources,
-            Object.keys(verifiedArtifacts),
-            root,
-            explicitPlatProof,
-          ));
+      (bindingManifest.boundPlatforms.has(plat) ||
+        (declaredEntrypoints.length > 0 && (plat === 'cli' || plat === 'desktop-or-cli')
+          ? entrypointCheck.ok
+          : checkPlatformCoveredByEvidence(
+              plat,
+              passDoc,
+              executedTestSources,
+              Object.keys(verifiedArtifacts),
+              root,
+              explicitPlatProof,
+            )));
     if (!covered) {
       unverifiedPlatforms.push(plat);
     } else {
@@ -14872,6 +16092,7 @@ export function evaluateTaskDelivery({
         verified: true,
         candidateManifestSha256: passDoc.manifestSha256,
         executedTests: allExecutedFiles,
+        ...(bindingManifest.boundPlatforms.has(plat) ? { verificationSource: 'engineering_binding_manifest' } : {}),
         ...(declaredEntrypoints.length > 0 && (plat === 'cli' || plat === 'desktop-or-cli')
           ? { verifiedEntrypoints: entrypointCheck.results.map((r) => r.rawSpec) }
           : {}),
@@ -14885,6 +16106,22 @@ export function evaluateTaskDelivery({
     candidateArtifactSources.length > 0 &&
     candidateArtifactSources.every((src) => isPureStaticConstantSource(src));
   for (const req of reqs) {
+    const manifestBound = bindingManifest.verifiedByReqId.get(req.id);
+    if (manifestBound) {
+      requirementBindings[req.id] = {
+        clause: req.clause,
+        kind: req.kind,
+        verificationSource: 'engineering_binding_manifest',
+        manifestPath: manifestBound.manifestPath,
+        executedTests: manifestBound.executedTests,
+        passedCases: manifestBound.testCases,
+        runtimeReceipts: manifestBound.runtimeReceipts,
+        qaReports: manifestBound.qaReports,
+        artifacts: manifestBound.businessFiles.length > 0 ? manifestBound.businessFiles : Object.keys(verifiedArtifacts),
+        ...(manifestBound.note ? { note: manifestBound.note } : {}),
+      };
+      continue;
+    }
     const explicitProof = requirementProofs?.[req.id];
     if (explicitProof) {
       if (explicitProof.verified === false) {
@@ -14942,11 +16179,23 @@ export function evaluateTaskDelivery({
     }
   }
 
+  const isNativeNonNodeRunner =
+    ['cargo', 'flutter', 'pytest', 'unittest'].includes(ts.runnerKind) &&
+    Number(ts.realPassedCount || 0) >= 1 &&
+    effectiveUnexpectedSkipCount === 0 &&
+    Number(ts.todoCount || 0) === 0 &&
+    Number(ts.failCount || 0) === 0 &&
+    !ts.isSyntaxOnly &&
+    !ts.isReadOnlyTextInspection &&
+    allPassedCases.length >= 1;
+
   const autoReqsToMutate = reqs.filter((r) => {
+    if (bindingManifest.verifiedByReqId.has(r.id)) return false;
     if (requirementProofs?.[r.id]) return false;
     if (entrypointsSatisfiedAllReqs && isClauseDeterministicallyAutoProbable(r, effectiveContract)) {
       return false;
     }
+    if (isNativeNonNodeRunner) return true;
     const sem = analyzeRequirementClauseSemantics(r, reqs, effectiveContract);
     if (unverifiedReqs.includes(r.id) && sem.isCleaningOrthogonal) return false;
     return true;
@@ -14962,6 +16211,10 @@ const NATIVE_SYMBOL_STOPWORDS = new Set([
   'true', 'false', 'null', 'none', 'void', 'test', 'tests', 'case', 'cases', 'check', 'verify', 'pass', 'fail',
   'error', 'assert', 'expect', 'equal', 'equals', 'value', 'result', 'item', 'items', 'data', 'file', 'path',
   'pubspec', 'json', 'yaml', 'toml', 'http', 'https', 'utf8', 'windows', 'android', 'linux', 'macos', 'cli',
+  'shift', 'ctrl', 'alt', 'usb', 'bug', 'bugs', 'api', 'ui', 'ux', 'ime', 'tsf', 'jni', 'apk', 'exe', 'dll',
+  'cpu', 'gpu', 'ram', 'fps', 'log', 'logs', 'key', 'keys', 'tab', 'esc', 'enter', 'space', 'app', 'ios',
+  'web', 'mac', 'win', 'pdf', 'html', 'css', 'sql', 'mode', 'sync', 'list', 'set', 'get', 'ok', 'err', 'fix',
+  'add', 'new', 'old',
 ]);
 
 function stripNativeComments(src, ext) {
@@ -15143,9 +16396,11 @@ function extractExecutedTestBodies(relFile, src, allPassedCases, runnerKind) {
   }
   if (runnerKind === 'cargo' || lower.endsWith('.rs')) {
     const clean = stripNativeComments(src, '.rs');
-    const fnRe = /#\[\s*(?:tokio::)?test\b[^\]]*\](?:\s*#\[[^\]]*\])*\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\)[^{]*\{/g;
+    const fnRe = /((?:#\[[^\]]*\]\s*)*#\[\s*(?:(?:tokio::)?test|rstest|test_case)\b[^\]]*\](?:\s*#\[[^\]]*\])*)\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\)[^{]*\{/g;
     for (const m of clean.matchAll(fnRe)) {
-      const fnName = m[1];
+      const attrs = m[1] || '';
+      const fnName = m[2];
+      const shouldPanic = /#\[\s*should_panic\b/.test(attrs);
       const matched = allPassedCases.find((c) => hasMatchedCaseIdentity(fnName, [c]) || c.endsWith(`::${fnName}`));
       const braceStart = m.index + m[0].length - 1;
       let depth = 0;
@@ -15166,7 +16421,7 @@ function extractExecutedTestBodies(relFile, src, allPassedCases, runnerKind) {
         }
       }
       if (matched && endIdx > braceStart) {
-        bodies.push({ testFile: relFile, testCase: matched, fnName, body: clean.slice(braceStart + 1, endIdx) });
+        bodies.push({ testFile: relFile, testCase: matched, fnName, shouldPanic, body: clean.slice(braceStart + 1, endIdx) });
       }
     }
     return bodies;
@@ -15211,7 +16466,7 @@ function extractNativeExecutedAssertions(root, executedFiles, allPassedCases, ru
     let src = '';
     try { src = readFileSync(full, 'utf8'); } catch { continue; }
     const bodies = extractExecutedTestBodies(rel, src, allPassedCases, runnerKind);
-    for (const { testFile, testCase, body } of bodies) {
+    for (const { testFile, testCase, body, shouldPanic } of bodies) {
       const localBindings = new Map();
       if (runnerKind === 'pytest' || runnerKind === 'unittest') {
         for (const bm of body.matchAll(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\r\n]+)$/gm)) {
@@ -15242,16 +16497,37 @@ function extractNativeExecutedAssertions(root, executedFiles, allPassedCases, ru
         for (const bm of body.matchAll(/\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:\s*:[^=]+)?\s*=\s*([^;]+);/g)) {
           localBindings.set(bm[1], bm[2].trim());
         }
-        for (const call of extractBalancedParenCalls(body, /\b(assert_eq|assert_ne|assert)!\s*\(/g)) {
+        if (shouldPanic) {
+          assertions.push(buildAssertionFact(testFile, testCase, runnerKind, body, 'should_panic', localBindings, true, '#[should_panic]'));
+        }
+        for (const call of extractBalancedParenCalls(body, /\b((?:debug_)?assert(?:_eq|_ne)?)!\s*\(/g)) {
           const parts = splitTopLevelArgs(call.inner);
-          if (call.kind === 'assert_eq' && parts.length >= 2) {
+          const kind = call.kind.replace(/^debug_/, '');
+          if (kind === 'assert_eq' && parts.length >= 2) {
             assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0], parts[1], localBindings, false, call.raw));
-          } else if (call.kind === 'assert_ne' && parts.length >= 2) {
+          } else if (kind === 'assert_ne' && parts.length >= 2) {
             assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0], parts[1], localBindings, true, call.raw));
-          } else if (call.kind === 'assert' && parts.length >= 1) {
+          } else if (kind === 'assert' && parts.length >= 1) {
+            const matchesM = /^matches!\s*\(([\s\S]+)\)$/.exec(parts[0].trim());
+            if (matchesM) {
+              const mParts = splitTopLevelArgs(matchesM[1]);
+              if (mParts.length >= 2) {
+                assertions.push(buildAssertionFact(testFile, testCase, runnerKind, mParts[0], mParts.slice(1).join(', '), localBindings, false, call.raw));
+                continue;
+              }
+            }
             const eqM = /^([\s\S]+?)\s*(==|!=)\s*([\s\S]+)$/.exec(parts[0]);
             if (eqM) assertions.push(buildAssertionFact(testFile, testCase, runnerKind, eqM[1], eqM[3], localBindings, eqM[2] === '!=', call.raw));
             else assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0], 'true', localBindings, false, call.raw));
+          }
+        }
+        for (const call of extractBalancedParenCalls(body, /\b(assert_[a-z0-9_]+)\s*\(/gi)) {
+          if (/^assert_(?:eq|ne)$/i.test(call.kind)) continue;
+          const parts = splitTopLevelArgs(call.inner);
+          if (parts.length >= 2) {
+            assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0], parts[1], localBindings, false, call.raw));
+          } else if (parts.length === 1) {
+            assertions.push(buildAssertionFact(testFile, testCase, runnerKind, parts[0], call.kind, localBindings, false, call.raw));
           }
         }
       } else if (runnerKind === 'flutter') {
@@ -15271,12 +16547,27 @@ function extractNativeExecutedAssertions(root, executedFiles, allPassedCases, ru
   return assertions;
 }
 
-function extractCodeSymbolsFromClause(text) {
+function extractCodeSymbolsFromClause(text, businessSymbols = []) {
+  const s = String(text || '');
   const out = [];
-  for (const m of String(text || '').matchAll(/\b([A-Za-z_][A-Za-z0-9_]{2,})\b/g)) {
+  const hasCjk = /[\u4e00-\u9fa5]/.test(s);
+  const bizSet = new Set((businessSymbols || []).map((b) => String(b || '').toLowerCase()));
+  const explicitCodeTokens = new Set();
+  for (const bm of s.matchAll(/`([A-Za-z_][A-Za-z0-9_]*)`/g)) {
+    explicitCodeTokens.add(bm[1]);
+  }
+  for (const cm of s.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
+    explicitCodeTokens.add(cm[1]);
+  }
+  for (const m of s.matchAll(/\b([A-Za-z_][A-Za-z0-9_]{2,})\b/g)) {
     const id = m[1];
-    if (NATIVE_SYMBOL_STOPWORDS.has(id.toLowerCase())) continue;
-    if (/_/.test(id) || /[a-z][A-Z]/.test(id) || /^[a-z][a-z0-9]{2,}$/.test(id)) {
+    const lower = id.toLowerCase();
+    if (NATIVE_SYMBOL_STOPWORDS.has(lower)) continue;
+    const isExplicit = explicitCodeTokens.has(id);
+    const inBusiness = bizSet.has(lower);
+    if (/^[A-Z0-9]{2,}$/.test(id) && !isExplicit && !inBusiness) continue;
+    if (hasCjk && /^[A-Z][a-z]+$/.test(id) && !isExplicit && !inBusiness) continue;
+    if (isExplicit || inBusiness || /_/.test(id) || /[a-z][A-Z]/.test(id) || /^[a-z][a-z0-9]{2,}$/.test(id)) {
       out.push(id);
     }
   }
@@ -15391,14 +16682,14 @@ function evaluateNativeRequirementsPerClause({
   const businessSymbols = collectBusinessDefinedSymbols(root, candidateBusinessArtifacts);
   const contractSymbols = [
     ...new Set([
-      ...extractCodeSymbolsFromClause(contract?.plainRequest || ''),
-      ...(allReqs || []).flatMap((r) => extractCodeSymbolsFromClause(r.clause || '')),
+      ...extractCodeSymbolsFromClause(contract?.plainRequest || '', businessSymbols),
+      ...(allReqs || []).flatMap((r) => extractCodeSymbolsFromClause(r.clause || '', businessSymbols)),
     ]),
   ];
 
   const reqPlans = reqs.map((req) => {
     const sem = analyzeRequirementClauseSemantics(req, allReqs, contract);
-    const clauseSymbols = extractCodeSymbolsFromClause(req.clause || '');
+    const clauseSymbols = extractCodeSymbolsFromClause(req.clause || '', businessSymbols);
     const explicitIOPairs = extractExplicitIOPairsFromClause(req.clause || '');
     const targetSymbols = clauseSymbols.length > 0 ? clauseSymbols : contractSymbols;
     const isAggregateWithChildren =
@@ -15588,16 +16879,6 @@ function evaluateNativeRequirementsPerClause({
   }
   return { assertions, resultsById };
 }
-
-  const isNativeNonNodeRunner =
-    ['cargo', 'flutter', 'pytest', 'unittest'].includes(ts.runnerKind) &&
-    Number(ts.realPassedCount || 0) >= 1 &&
-    Number(ts.skipCount || 0) === 0 &&
-    Number(ts.todoCount || 0) === 0 &&
-    Number(ts.failCount || 0) === 0 &&
-    !ts.isSyntaxOnly &&
-    !ts.isReadOnlyTextInspection &&
-    allPassedCases.length >= 1;
 
   if (unverifiedPlatforms.length === 0 && autoReqsToMutate.length > 0 && isNativeNonNodeRunner) {
     const nativeLessonPath = join(auditDir, 'lessons-regression-index.json');
@@ -15841,6 +17122,12 @@ function evaluateNativeRequirementsPerClause({
   const qaGate = runDeliveryQaReportGate({ root, auditDir, taskId, qaReports, auditQaReports, qaAuditOptions });
   if (qaGate.blocked) return qaGate.failure;
 
+  const deferredRequirementSummaries = deferredReqs.map((r) => ({
+    id: r.id,
+    clause: r.clause,
+    reason: r.deferredReason || '',
+    phase: r.deferredPhase || 'phase-2',
+  }));
   const deliveryReportPath = join(auditDir, `delivery-qualified-${taskId}.json`);
   const bossBriefLines = buildBossDeliveryReport({
     outcomeSummary: contract.plainRequest,
@@ -15850,6 +17137,8 @@ function evaluateNativeRequirementsPerClause({
     evidencePath: deliveryReportPath,
     unverifiedItems: cleanUnverifiedItems,
     pendingDecisions,
+    deferredRequirements: deferredRequirementSummaries,
+    deferredPlatforms,
   });
 
   const deliveryDoc = {
@@ -15861,6 +17150,8 @@ function evaluateNativeRequirementsPerClause({
     manifestSha256: passDoc.manifestSha256,
     requirementsCount: reqs.length,
     requirementBindings,
+    deferredRequirements: deferredRequirementSummaries,
+    deferredPlatforms,
     requirementEvidencePath,
     counterfactualRequirementReintroduction,
     platformBindings,
@@ -15874,6 +17165,7 @@ function evaluateNativeRequirementsPerClause({
     unverifiedItems: cleanUnverifiedItems,
     pendingDecisions,
     metrics: measuredMetrics,
+    ...(bindingManifest.present ? { bindingManifestPath: bindingManifest.manifestPath } : {}),
     ...(qaGate.summary ? { qaAudit: qaGate.summary } : {}),
     bossBriefLines,
   };
@@ -16173,7 +17465,7 @@ const STUDIO_CLI_BOOL_FLAGS = new Set([
 const STUDIO_CLI_BOOL_VALUE_RE = /^(?:true|false|1|0|yes|no|on|off)$/i;
 
 const STUDIO_CLI_COMMAND_USAGE = {
-  intake: 'intake [--project <dir>] ["<需求描述>"] [--task-id <id>] [--amend --contract <path>] [--platforms a,b]',
+  intake: 'intake [--project <dir>] ["<需求描述>"] [--task-id <id>] [--amend --contract <path>] [--defer REQ-1,REQ-2 --reason "<原因>" [--phase phase-2]] [--platforms a,b]',
   'amend-intake': 'amend-intake [--project <dir>] ["<补充要求>"] (--contract <path> | --task-id <id>)',
   'acquire-lease': 'acquire-lease <coordDir> --resource <res> --owner <owner> [--ttl-ms 120000]',
   'release-lease': 'release-lease <coordDir> --resource <res> --token <tok> --generation <n> [--next-owner <owner>]',
@@ -16184,9 +17476,9 @@ const STUDIO_CLI_COMMAND_USAGE = {
   'backfill-lesson': 'backfill-lesson [--project <dir>] [--contract <path> | --task-id <id>] --defect-id <id> --symptom "<症状>" --root-cause "<根因>" --regression-test <rel> --first-failure <rel> --fix-pass <rel>',
   'sync-regressions': 'sync-regressions [--project <dir>] --defect-id <id> --regression-test <rel> [--verify-cmd <exe> --verify-arg <arg>]',
   'audit-verify-skill': 'audit-verify-skill [--project <dir>] [--bootstrap] [--update-map] [--scan-fake-green true|false] [--script <path> ...]',
-  'audit-qa-report': 'audit-qa-report [--project <dir>] [--report <path> ...] [<reportPath> ...] [--max-unresolved-ratio 0.10] [--min-progress-ratio 0.50] [--max-consecutive-stalls 3] [--min-bars-baseline 50]',
+  'audit-qa-report': 'audit-qa-report [--project <dir>] [--report <path> ...] [<reportPath> ...] [--max-unresolved-ratio 0.10] [--min-progress-ratio 0.50] [--max-consecutive-stalls 3] [--min-bars-baseline 50] [--max-left-blank-ratio 0.15] [--min-filled-ratio 0.90]',
   'record-interaction': 'record-interaction [--project <dir>] (--contract <path> | --task-id <id>) --kind <kind> [--detail "<说明>"]',
-  'verify-delivery': 'verify-delivery [--project <dir>] (--contract <path> | --task-id <id>) [--clean-replay] [--qa-report <path> ...] [--audit-qa-reports true|false]',
+  'verify-delivery': 'verify-delivery [--project <dir>] (--contract <path> | --task-id <id>) [--bindings <path>] [--clean-replay] [--qa-report <path> ...] [--audit-qa-reports true|false]',
   'verify-bundle': 'verify-bundle <bundleDir> <manifestPath> [--pure-lf] [--min-files <n>]',
   'auto-cycle': 'auto-cycle [--project <dir>] (--contract <path> | --task-id <id>) --request "<需求>" --cmd <exe> [--arg <a1> ...]',
 };
@@ -16380,6 +17672,21 @@ function runCli(argv) {
       process.exit(0);
     }
     if (cmd === 'intake' || cmd === 'amend-intake') {
+      if (typeof flags.defer === 'string' && flags.defer.trim()) {
+        const projectDir = resolveProjectDir(flags, positional);
+        const taskId = resolveTaskIdFromFlags(projectDir, flags);
+        if (!projectDir || !taskId) throw new Error('CLI_DEFER_REQUIRES_PROJECT_AND_TASK');
+        const reqIds = flags.defer.split(',').map((s) => s.trim()).filter(Boolean);
+        const res = deferContractRequirements({
+          projectDir,
+          taskId,
+          reqIds,
+          reason: typeof flags.reason === 'string' ? flags.reason : '',
+          phase: typeof flags.phase === 'string' ? flags.phase : 'phase-2',
+        });
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
       const hasExplicitProject =
         (typeof flags['project-dir'] === 'string' && flags['project-dir'].trim().length > 0) ||
         (typeof flags.project === 'string' && flags.project.trim().length > 0);
@@ -16631,6 +17938,8 @@ function runCli(argv) {
         maxConsecutiveStalls: parseNumOpt('max-consecutive-stalls'),
         tailDeadWindow: parseNumOpt('tail-dead-window'),
         minBarsBaseline: parseNumOpt('min-bars-baseline'),
+        maxLeftBlankRatio: parseNumOpt('max-left-blank-ratio'),
+        minFilledRatio: parseNumOpt('min-filled-ratio'),
       };
       const res = auditQaReport({
         projectDir,
@@ -16670,6 +17979,7 @@ function runCli(argv) {
         pendingDecisions: multi.decision || [],
         qaReports: [...(multi['qa-report'] || []), ...(multi.report || [])],
         auditQaReports: parseBoolFlag(flags['audit-qa-reports'], true),
+        bindingManifestPath: typeof flags.bindings === 'string' ? flags.bindings : '',
       });
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) process.exit(1);

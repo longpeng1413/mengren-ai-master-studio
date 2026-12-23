@@ -145,9 +145,12 @@ const SCRIPT_COPY_CALL_RE = /\b(?:copyFileSync|cpSync|renameSync|shutil\.copy(?:
 
 const GENERIC_TEST_CMD_RE = /\b(?:npm\s+(?:run\s+)?test(?::\S+)?|node\s+[^\r\n]*--test\b|cargo\s+test|pytest\b|python(?:3)?\s+-m\s+unittest|go\s+test|flutter\s+test|vitest\b|jest\b|playwright\b|cypress\b|verify(?::|[-_])\S+|ui-probe\b|e2e\b)\b/i;
 
-const RUNTIME_VERIFY_CMD_RE = /\b(?:verify-[a-z0-9_-]+\.(?:mjs|js|ts|sh|ps1|py)|ui-probe|e2e(?:-robot)?(?:-[a-z0-9_-]+)?\.(?:mjs|js|ts)|playwright\s+test|cypress\s+run|npm\s+run\s+(?:verify:(?:ui|e2e|android|desktop|smoke|real|accept|full|all)(?::\S+)?|robot:\S+))\b/i;
+const RUNTIME_VERIFY_CMD_RE = /\b(?:verify-[a-z0-9_-]+\.(?:mjs|js|ts|sh|ps1|py)|robot-[a-z0-9_-]+\.(?:ps1|py|sh|mjs|js|ts)|full-accept(?:-[a-z0-9_-]+)?\.(?:ps1|py|sh|mjs|js|ts)|ui-probe|e2e(?:-robot)?(?:-[a-z0-9_-]+)?\.(?:mjs|js|ts|py|sh|ps1)|playwright\s+test|cypress\s+run|npm\s+run\s+(?:verify:(?:ui|e2e|android|desktop|smoke|real|accept|full|all)(?::\S+)?|robot:\S+)|adb\s+shell\s+(?:am\s+instrument|monkey|dumpsys\s+gfxinfo)|pytest\b[^\r\n]*(?:e2e|robot|accept|real)|cargo\s+test\b[^\r\n]*(?:--workspace\b|e2e|accept|real|robot)|go\s+test\b[^\r\n]*(?:e2e|accept|robot))\b/i;
 const FULL_ACCEPT_SCRIPT_NAME_RE = /^(?:verify:(?:accept|full|all|e2e|robot)(?::(?:desktop|android|mobile|web|server))?|robot:(?:desktop|android|mobile|web|server|all|full)|test:(?:e2e|accept|full|all)(?::(?:desktop|android|mobile|web|server))?|accept(?::(?:desktop|android|mobile|web|server))?|e2e(?::full|:all|:robot|:desktop|:android|:web|:server)?)$/i;
-const FULL_ACCEPT_CMD_MARKER_RE = /\b(?:verify:(?:accept|full|all|e2e|robot)(?::\S+)?|robot:(?:desktop|android|mobile|web|server|all|full)|test:(?:e2e|accept|full|all)(?::\S+)?|e2e-robot(?:-[a-z0-9_-]+)?(?:\.[a-z]+)?|full-e2e(?:-[a-z0-9_-]+)?(?:\.[a-z]+)?|accept-robot(?:-[a-z0-9_-]+)?(?:\.[a-z]+)?|verify-[a-z0-9_-]+\.(?:mjs|js|ts|sh|ps1|py)\s+(?:accept|full|all|robot))\b/i;
+const FULL_ACCEPT_CMD_MARKER_RE = /\b(?:verify:(?:accept|full|all|e2e|robot)(?::\S+)?|robot:(?:desktop|android|mobile|web|server|all|full)|test:(?:e2e|accept|full|all)(?::\S+)?|e2e-robot(?:-[a-z0-9_-]+)?(?:\.[a-z0-9]+)?|full-e2e(?:-[a-z0-9_-]+)?(?:\.[a-z0-9]+)?|accept-robot(?:-[a-z0-9_-]+)?(?:\.[a-z0-9]+)?|robot-[a-z0-9_-]+(?:\.(?:ps1|py|sh|mjs|js|ts))?|full-accept(?:-[a-z0-9_-]+)?(?:\.(?:ps1|py|sh|mjs|js|ts))?|verify-(?:accept|full|all|robot|desktop|android|windows|server)[a-z0-9_-]*\.(?:ps1|py|sh|mjs|js|ts)|verify-[a-z0-9_-]+\.(?:mjs|js|ts|sh|ps1|py)\s+(?:accept|full|all|robot))\b/i;
+const SCRIPTS_ROBOT_FILE_RE = /^(?:(?:e2e-robot|full-e2e|accept-robot)(?:-(?:desktop|android|mobile|web|server|windows))?|verify-(?:accept|full|all|robot|desktop|android|windows|server)[a-z0-9_-]*|robot-[a-z0-9_-]+)\.(?:mjs|js|ts|py|sh|ps1)$/i;
+const EXPLICIT_OUT_FLAG_RE = /^(?:--out|--report|--output|--json-out|-o)$/;
+const EXPLICIT_OUT_EQ_RE = /^(?:--out|--report|--output|--json-out|-o)=(.+)$/;
 const AD_HOC_LOCAL_PROBE_RE = /(?:^|[\\/\s"'])(?:\.audit[\\/])?probe-[a-z0-9_-]+(?:\.(?:mjs|js|ts|py|ps1|json))?\b/i;
 const WEAK_NON_VERIFY_RE = /\b(?:doctor|--help|-h|--version|-v|adb\s+devices|adb\s+forward\s+--list|echo\b|Write-Output\b|Select-String\b|Get-Content\b|cat\b|rg\b|grep\b)\b/i;
 
@@ -631,6 +634,54 @@ function loadStudioProjectProfile(root) {
   return safeJsonParse(readFileSync(p, 'utf8'), null);
 }
 
+function detectPlatformsFromCargoWorkspace(root) {
+  const plats = new Set();
+  const cargoPath = join(root, 'Cargo.toml');
+  if (!existsSync(cargoPath)) return plats;
+  let raw = '';
+  try {
+    raw = readFileSync(cargoPath, 'utf8');
+  } catch {
+    return plats;
+  }
+  const stripped = raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/#.*$/, ''))
+    .join('\n');
+  const wsMatch = stripped.match(/\[workspace\]([\s\S]*?)(?=\n\s*\[|$)/i);
+  if (!wsMatch) return plats;
+  const membersMatch = wsMatch[1].match(/\bmembers\s*=\s*\[([\s\S]*?)\]/i);
+  if (!membersMatch) return plats;
+  const memberMatches = membersMatch[1].matchAll(/["']([^"']+)["']/g);
+  for (const m of memberMatches) {
+    const member = String(m[1] || '').trim();
+    if (!member) continue;
+    const norm = member.replace(/\\/g, '/').toLowerCase();
+    const memberDir = join(root, member);
+    if (
+      /(?:^|[/_-])(?:android|mobile)(?:$|[/_-])/.test(norm) ||
+      existsSync(join(memberDir, 'build.gradle')) ||
+      existsSync(join(memberDir, 'build.gradle.kts')) ||
+      existsSync(join(memberDir, 'AndroidManifest.xml'))
+    ) {
+      plats.add('android');
+    }
+    if (
+      /(?:^|[/_-])(?:desktop|windows|win32|tauri|electron)(?:$|[/_-])/.test(norm) ||
+      existsSync(join(memberDir, 'tauri.conf.json'))
+    ) {
+      plats.add('desktop');
+    }
+    if (/(?:^|[/_-])(?:server|backend)(?:$|[/_-])/.test(norm)) {
+      plats.add('server');
+    }
+    if (/(?:^|\/)apps\/web(?:$|\/)/.test(norm)) {
+      plats.add('web');
+    }
+  }
+  return plats;
+}
+
 export function detectProjectRealPlatforms(root, profile = null) {
   const plats = new Set();
   if (!root || !existsSync(root)) return [];
@@ -642,9 +693,14 @@ export function detectProjectRealPlatforms(root, profile = null) {
     ? profile.techStack.map((t) => String(t || '').toLowerCase())
     : [];
 
+  for (const wsPlat of detectPlatformsFromCargoWorkspace(root)) {
+    plats.add(wsPlat);
+  }
+
   const hasAndroidFs =
     existsSync(join(root, 'android')) ||
     existsSync(join(root, 'app', 'android')) ||
+    existsSync(join(root, 'apps', 'android')) ||
     existsSync(join(root, 'app', 'src-tauri', 'gen', 'android')) ||
     existsSync(join(root, 'src-tauri', 'gen', 'android')) ||
     existsSync(join(root, 'build.gradle')) ||
@@ -672,6 +728,7 @@ export function detectProjectRealPlatforms(root, profile = null) {
   const hasDesktopFs =
     existsSync(join(root, 'src-tauri')) ||
     existsSync(join(root, 'app', 'src-tauri')) ||
+    existsSync(join(root, 'apps', 'windows')) ||
     existsSync(join(root, 'tauri.conf.json')) ||
     existsSync(join(root, 'pubspec.yaml')) ||
     existsSync(join(root, 'app', 'pubspec.yaml')) ||
@@ -718,6 +775,46 @@ function classifySuiteTargetPlatforms(entryText) {
   return matched;
 }
 
+function collectRobotConfigEntries(profile) {
+  const robotCfg = profile?.commands?.robot;
+  const entries = [];
+  if (!robotCfg) return entries;
+  const pushVal = (val, explicitPlat = null) => {
+    if (typeof val === 'string' && val.trim()) {
+      entries.push({ cmd: val.trim(), platform: explicitPlat });
+    } else if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === 'string' && item.trim()) {
+          entries.push({ cmd: item.trim(), platform: explicitPlat });
+        }
+      }
+    }
+  };
+  if (typeof robotCfg === 'string' || Array.isArray(robotCfg)) {
+    pushVal(robotCfg, null);
+    return entries;
+  }
+  if (typeof robotCfg === 'object') {
+    const platAlias = {
+      all: null,
+      general: null,
+      desktop: 'desktop',
+      windows: 'desktop',
+      android: 'android',
+      mobile: 'android',
+      web: 'web',
+      server: 'server',
+    };
+    for (const [k, v] of Object.entries(robotCfg)) {
+      const lk = String(k || '').toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(platAlias, lk)) {
+        pushVal(v, platAlias[lk]);
+      }
+    }
+  }
+  return entries;
+}
+
 export function discoverFullAcceptSuitesByPlatform(root, profile = null) {
   const result = {
     all: [],
@@ -756,6 +853,10 @@ export function discoverFullAcceptSuitesByPlatform(root, profile = null) {
     }
   }
 
+  for (const item of collectRobotConfigEntries(profile)) {
+    registerEntry(item.cmd, item.platform);
+  }
+
   const explicit = [
     ...(Array.isArray(profile?.commands?.fullAccept) ? profile.commands.fullAccept : []),
     ...(Array.isArray(profile?.commands?.accept) ? profile.commands.accept : []),
@@ -778,7 +879,7 @@ export function discoverFullAcceptSuitesByPlatform(root, profile = null) {
   if (existsSync(scriptsDir)) {
     try {
       for (const f of readdirSync(scriptsDir)) {
-        if (/^(?:e2e-robot|full-e2e|accept-robot)(?:-(?:desktop|android|mobile|web|server))?\.(?:mjs|js|ts|py|sh|ps1)$/i.test(f)) {
+        if (SCRIPTS_ROBOT_FILE_RE.test(f)) {
           registerEntry(`scripts/${f}`);
         }
       }
@@ -797,10 +898,10 @@ function escapeRegExp(str) {
 }
 
 function commandMatchesSuiteList(cmdStr, suites) {
-  const lower = String(cmdStr || '').toLowerCase();
+  const lower = String(cmdStr || '').replace(/\\/g, '/').toLowerCase();
   if (!lower) return false;
   for (const s of suites || []) {
-    const token = String(s || '').trim().toLowerCase();
+    const token = String(s || '').trim().replace(/\\/g, '/').toLowerCase();
     if (!token) continue;
     const tokenRe = new RegExp(`(?:^|[\\s"'=])${escapeRegExp(token)}(?:$|[\\s"'])`, 'i');
     if (tokenRe.test(lower)) return true;
@@ -918,7 +1019,7 @@ function detectPlatformFromPath(relPath) {
   const s = String(relPath || '').replace(/\\/g, '/').toLowerCase();
   const plats = new Set();
   if (/(?:android|kotlin|gradle|\.kt$)/i.test(s)) plats.add('android');
-  if (/(?:src-tauri|\.rs$|electron|desktop)/i.test(s)) plats.add('desktop');
+  if (/(?:src-tauri|\.rs$|electron|desktop|(?:^|\/)apps\/windows(?:\/|$))/i.test(s)) plats.add('desktop');
   if (/(?:^server\/|\/server\/)/i.test(s)) plats.add('server');
   return [...plats];
 }
@@ -1629,7 +1730,149 @@ function findLatestTaskContract(root) {
   return null;
 }
 
-function checkRecentEvidenceFailure(root, sinceMs) {
+function tokenizeCommandArgs(cmdStr) {
+  const text = String(cmdStr || '');
+  const tokens = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\' && i + 1 < text.length && (text[i + 1] === '"' || text[i + 1] === '\\')) {
+        cur += text[++i];
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        continue;
+      }
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur) {
+        tokens.push(cur);
+        cur = '';
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+export function extractExplicitOutputPathsFromCommand(root, commandOrArgs) {
+  let tokenGroups = [];
+  if (Array.isArray(commandOrArgs)) {
+    if (commandOrArgs.length === 1 && /\s/.test(String(commandOrArgs[0] || ''))) {
+      tokenGroups = splitShellSegments(commandOrArgs[0]).map(tokenizeCommandArgs);
+    } else {
+      tokenGroups = [commandOrArgs.map((a) => String(a || '').replace(/^["']|["']$/g, '')).filter(Boolean)];
+    }
+  } else if (typeof commandOrArgs === 'string') {
+    tokenGroups = splitShellSegments(commandOrArgs).map(tokenizeCommandArgs);
+  }
+  const base = root ? resolve(root) : process.cwd();
+  const out = [];
+  const seen = new Set();
+  const pushPath = (rawVal) => {
+    const cleaned = String(rawVal || '').trim().replace(/^["']|["']$/g, '');
+    if (!cleaned || cleaned.startsWith('-')) return;
+    const abs = isAbsolute(cleaned) ? resolve(cleaned) : resolve(base, cleaned);
+    const key = normalizePathKey(abs);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(abs);
+    }
+  };
+  for (const tokens of tokenGroups) {
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      const eqMatch = tok.match(EXPLICIT_OUT_EQ_RE);
+      if (eqMatch) {
+        pushPath(eqMatch[1]);
+        continue;
+      }
+      if (EXPLICIT_OUT_FLAG_RE.test(tok) && i + 1 < tokens.length) {
+        pushPath(tokens[++i]);
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeEvidencePlatformToken(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return null;
+  const stripped = s.startsWith('full-accept-') ? s.slice('full-accept-'.length) : s;
+  if (stripped === 'all' || stripped === 'runtime' || stripped === 'full-accept') return null;
+  if (stripped === 'windows' || stripped === 'win32' || stripped === 'tauri' || stripped === 'electron' || stripped === 'desktop') {
+    return 'desktop';
+  }
+  if (stripped === 'android' || stripped === 'mobile') return 'android';
+  if (stripped === 'web' || stripped === 'browser') return 'web';
+  if (stripped === 'server' || stripped === 'backend') return 'server';
+  if (stripped === 'ios') return 'ios';
+  return null;
+}
+
+function detectEvidenceFilePlatforms(fileName, doc, rawHead) {
+  const plats = new Set();
+  const structuredTokens = [];
+  if (typeof doc?.platform === 'string') structuredTokens.push(doc.platform);
+  if (Array.isArray(doc?.coveredPlatforms)) structuredTokens.push(...doc.coveredPlatforms);
+  for (const tok of structuredTokens) {
+    const norm = normalizeEvidencePlatformToken(tok);
+    if (norm) plats.add(norm);
+  }
+  const blob = `${fileName || ''} ${String(rawHead || '').slice(0, 2000)}`;
+  if (/(?:android|apk|aab|adb\b|gradle|mobile|autotest|手机)/i.test(blob)) plats.add('android');
+  if (/(?:desktop|windows|win32|tauri|electron|webview2|\.exe\b|ui-probe|src-tauri|桌面)/i.test(blob)) plats.add('desktop');
+  if (/(?:\bweb\b|playwright|cypress|browser|localhost:\d+)/i.test(blob)) plats.add('web');
+  if (/(?:\bserver\b|backend|api-test|systemd)/i.test(blob)) plats.add('server');
+  if (/(?:\bios\b|iphone|ipad|xcrun|xcodebuild|simulator)/i.test(blob)) plats.add('ios');
+  return [...plats];
+}
+
+function inspectEvidenceDocFailure(doc, displayName) {
+  if (!doc || typeof doc !== 'object') return null;
+  if (doc.exitCode !== undefined && Number(doc.exitCode) !== 0) {
+    return `证据文件 ${displayName} 记录 exitCode=${doc.exitCode}`;
+  }
+  if (doc.ok === false || doc.passed === false) {
+    return `证据文件 ${displayName} 记录失败状态`;
+  }
+  if (typeof doc.failed === 'number' && doc.failed > 0) {
+    return `证据文件 ${displayName} 记录 failed=${doc.failed}`;
+  }
+  return null;
+}
+
+export function checkRecentEvidenceFailure(root, sinceMs, opts = {}) {
+  const explicitPaths = Array.isArray(opts?.explicitOutputPaths) ? opts.explicitOutputPaths.filter(Boolean) : [];
+  if (explicitPaths.length > 0) {
+    for (const p of explicitPaths) {
+      if (!existsSync(p)) continue;
+      let raw = '';
+      try {
+        const st = statSync(p);
+        if (!st.isFile() || st.size >= 2 * 1024 * 1024) continue;
+        raw = readFileSync(p, 'utf8');
+      } catch {
+        continue;
+      }
+      const doc = safeJsonParse(raw, null);
+      const failure = inspectEvidenceDocFailure(doc, basename(p));
+      if (failure) return failure;
+    }
+    return null;
+  }
+
   const evDir = join(root, '.audit', 'evidence');
   if (!existsSync(evDir)) return null;
   let names = [];
@@ -1638,6 +1881,30 @@ function checkRecentEvidenceFailure(root, sinceMs) {
   } catch {
     return null;
   }
+
+  const targetPlatforms = new Set();
+  if (Array.isArray(opts?.coveredPlatforms)) {
+    for (const p of opts.coveredPlatforms) {
+      const norm = normalizeEvidencePlatformToken(p);
+      if (norm) targetPlatforms.add(norm);
+    }
+  }
+  if (opts?.platform) {
+    const norm = normalizeEvidencePlatformToken(opts.platform);
+    if (norm) targetPlatforms.add(norm);
+  }
+
+  const latestPassMap = {};
+  if (opts?.latestPassAtByPlatform && typeof opts.latestPassAtByPlatform === 'object') {
+    for (const [k, v] of Object.entries(opts.latestPassAtByPlatform)) {
+      const ts = Number(v || 0);
+      if (ts <= 0) continue;
+      const norm = normalizeEvidencePlatformToken(k);
+      const mapKey = norm || (String(k).toLowerCase() === 'runtime' ? 'runtime' : null);
+      if (mapKey) latestPassMap[mapKey] = Math.max(latestPassMap[mapKey] || 0, ts);
+    }
+  }
+
   const entries = [];
   for (const f of names) {
     const full = join(evDir, f);
@@ -1649,7 +1916,7 @@ function checkRecentEvidenceFailure(root, sinceMs) {
     } catch {}
   }
   entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  for (const item of entries.slice(0, 8)) {
+  for (const item of entries.slice(0, 16)) {
     let raw = '';
     try {
       raw = readFileSync(item.full, 'utf8');
@@ -1658,17 +1925,76 @@ function checkRecentEvidenceFailure(root, sinceMs) {
     }
     const doc = safeJsonParse(raw, null);
     if (!doc || typeof doc !== 'object') continue;
-    if (doc.exitCode !== undefined && Number(doc.exitCode) !== 0) {
-      return `证据文件 ${item.name} 记录 exitCode=${doc.exitCode}`;
+
+    const evPlats = detectEvidenceFilePlatforms(item.name, doc, raw);
+    if (targetPlatforms.size > 0 && evPlats.length > 0 && !evPlats.some((p) => targetPlatforms.has(p))) {
+      continue;
     }
-    if (doc.ok === false || doc.passed === false) {
-      return `证据文件 ${item.name} 记录失败状态`;
+
+    if (Object.keys(latestPassMap).length > 0) {
+      if (evPlats.length > 0 && evPlats.every((p) => Number(latestPassMap[p] || 0) > item.mtimeMs)) {
+        continue;
+      }
+      if (evPlats.length === 0 && targetPlatforms.size > 0 && [...targetPlatforms].every((p) => Number(latestPassMap[p] || 0) > item.mtimeMs)) {
+        continue;
+      }
+      if (evPlats.length === 0 && targetPlatforms.size === 0 && Number(latestPassMap.runtime || 0) > item.mtimeMs) {
+        continue;
+      }
     }
-    if (typeof doc.failed === 'number' && doc.failed > 0) {
-      return `证据文件 ${item.name} 记录 failed=${doc.failed}`;
-    }
+
+    const failure = inspectEvidenceDocFailure(doc, item.name);
+    if (failure) return failure;
   }
   return null;
+}
+
+function collectLatestPassAtByPlatform(root, sinceMs, currentTreeDigest, invalidatedAt = 0) {
+  const passMap = {};
+  const auditDir = join(root, '.audit');
+  if (!existsSync(auditDir)) return passMap;
+  let names = [];
+  try {
+    names = readdirSync(auditDir).filter((f) => /^runtime-verify-.+\.json$/i.test(f));
+  } catch {
+    return passMap;
+  }
+  for (const name of names) {
+    const rp = join(auditDir, name);
+    let doc = null;
+    try {
+      doc = safeJsonParse(readFileSync(rp, 'utf8'), null);
+    } catch {
+      continue;
+    }
+    if (!doc || !verifyReceiptSignature(doc)) continue;
+    if (doc.ok !== true || Number(doc.exitCode) !== 0) continue;
+    const verifiedAt = Number(doc.verifiedAtMs || 0);
+    if (verifiedAt <= 0) continue;
+    if (invalidatedAt > 0 && verifiedAt <= invalidatedAt) continue;
+    if (sinceMs > 0 && verifiedAt < sinceMs - 1500) continue;
+    if (currentTreeDigest && doc.treeDigest && doc.treeDigest !== currentTreeDigest) continue;
+    if (doc.artifactPath && doc.artifactSha256 && existsSync(doc.artifactPath)) {
+      const actualSha = sha256File(doc.artifactPath);
+      if (actualSha && actualSha !== doc.artifactSha256) continue;
+    }
+    const platTokens = [
+      doc.platform,
+      ...(Array.isArray(doc.coveredPlatforms) ? doc.coveredPlatforms : []),
+    ];
+    let recordedSpecific = false;
+    for (const p of platTokens) {
+      const norm = normalizeEvidencePlatformToken(p);
+      if (norm) {
+        passMap[norm] = Math.max(passMap[norm] || 0, verifiedAt);
+        recordedSpecific = true;
+      }
+    }
+    if (!recordedSpecific) {
+      passMap.runtime = Math.max(passMap.runtime || 0, verifiedAt);
+    }
+  }
+  return passMap;
 }
 
 function receiptCoversPlatform(doc, requestedPlatform) {
@@ -1723,7 +2049,7 @@ function inspectValidRuntimeProofOnDisk(root, platform, sinceMs, currentTreeDige
     }
   }
 
-  let lastRejectReason = null;
+  const loadedCandidates = [];
   for (const rp of [...new Set(receiptCandidates)]) {
     if (!existsSync(rp)) continue;
     const doc = safeJsonParse(readFileSync(rp, 'utf8'), null);
@@ -1731,6 +2057,12 @@ function inspectValidRuntimeProofOnDisk(root, platform, sinceMs, currentTreeDige
     if (!verifyReceiptSignature(doc)) {
       return { ok: false, reason: `SIGNATURE_INVALID:${basename(rp)}（疑似手改伪造回执）` };
     }
+    loadedCandidates.push({ rp, doc, verifiedAt: Number(doc.verifiedAtMs || 0) });
+  }
+  loadedCandidates.sort((a, b) => b.verifiedAt - a.verifiedAt);
+
+  let lastRejectReason = null;
+  for (const { rp, doc, verifiedAt } of loadedCandidates) {
     if (!receiptCoversPlatform(doc, platform)) {
       lastRejectReason = `PLATFORM_NOT_COVERED:${basename(rp)} 未覆盖 ${platform}`;
       continue;
@@ -1738,7 +2070,6 @@ function inspectValidRuntimeProofOnDisk(root, platform, sinceMs, currentTreeDige
     if (doc.ok !== true || Number(doc.exitCode) !== 0) {
       return { ok: false, reason: `RECEIPT_FAILED:${basename(rp)}` };
     }
-    const verifiedAt = Number(doc.verifiedAtMs || 0);
     if (invalidatedAt > 0 && verifiedAt <= invalidatedAt) {
       return { ok: false, reason: `RECEIPT_INVALIDATED_BY_ABORT:${basename(rp)} 已被验证强杀/中断水印作废` };
     }
@@ -1827,6 +2158,8 @@ function matchesProjectVerifyCommand(cmd, profile) {
     if (!s || /\b(?:lint|typecheck|doctor)\b/i.test(s)) continue;
     if (cmd.includes(s)) return true;
   }
+  const robotCmds = collectRobotConfigEntries(profile).map((e) => e.cmd);
+  if (robotCmds.length > 0 && commandMatchesSuiteList(cmd, robotCmds)) return true;
   return false;
 }
 
@@ -1840,6 +2173,7 @@ function requiresRuntimeVerify(root, profile, state, requiredPlats = []) {
   if (realPlats.some((p) => p === 'desktop' || p === 'android') && (state.codeMutatedAt || 0) > 0) {
     return true;
   }
+  if (collectRobotConfigEntries(profile).length > 0) return true;
   const fullAcceptCmds = [
     ...(Array.isArray(profile?.commands?.fullAccept) ? profile.commands.fullAccept : []),
     ...(Array.isArray(profile?.commands?.accept) ? profile.commands.accept : []),
@@ -1853,6 +2187,12 @@ function requiresRuntimeVerify(root, profile, state, requiredPlats = []) {
     ),
   );
   if (fullAcceptCmds.length > 0 || hasFullAcceptByPlat) return true;
+  const scriptsDir = join(root, 'scripts');
+  if (existsSync(scriptsDir)) {
+    try {
+      if (readdirSync(scriptsDir).some((f) => SCRIPTS_ROBOT_FILE_RE.test(f))) return true;
+    } catch {}
+  }
   if (profile?.verifySkill?.name) {
     const verifyCmds = Array.isArray(profile?.commands?.verify) ? profile.commands.verify : [];
     const hasUiVerify = verifyCmds.some((c) => /(?:ui|e2e|probe|real|smoke|android|desktop)/i.test(String(c)));
@@ -2561,15 +2901,22 @@ export function evaluatePostToolGate(payload) {
 
     if (matchesProjectVerifyCommand(cmd, profile)) {
       changed = true;
-      const evidenceFail = checkRecentEvidenceFailure(workspaceDir, now - 60000);
+      const explicitPlatMatch = cmd.match(/--platform(?:=|\s+)["']?([a-z0-9_-]+)["']?/i);
+      const explicitPlats = explicitPlatMatch
+        ? [normalizeEvidencePlatformToken(explicitPlatMatch[1])].filter(Boolean)
+        : [];
+      const targetPlats = explicitPlats.length > 0 ? explicitPlats : detectPlatformFromText(cmd);
+      const explicitOutputPaths = extractExplicitOutputPathsFromCommand(workspaceDir, cmd);
+      const evidenceFail = checkRecentEvidenceFailure(workspaceDir, now - 60000, {
+        coveredPlatforms: targetPlats,
+        explicitOutputPaths,
+      });
       if (hasError || evidenceFail) {
         state.lastRuntimeVerifyFailed = true;
         state.lastRuntimeVerifyFailure = evidenceFail || String(payload.error || 'EXIT_NON_ZERO').slice(0, 200);
         state.runtimeVerifyPassedAt = 0;
-        const failPlats = detectPlatformFromText(cmd);
-        for (const p of failPlats) delete state.runtimeVerifyPlatforms[p];
+        for (const p of targetPlats) delete state.runtimeVerifyPlatforms[p];
       } else {
-        const targetPlats = detectPlatformFromText(cmd);
         const checkPlats = targetPlats.length > 0 ? targetPlats : ['runtime'];
         const freshSince = getRequiredFreshSince(state);
         for (const plat of checkPlats) {
@@ -2851,16 +3198,41 @@ export function evaluateStopGate(payload, opts = {}) {
 
   const requiredPlats = computeRequiredPlatforms(workspaceDir, profile, state, fp, contractInfo?.contract || null);
   if (requiresRuntimeVerify(workspaceDir, profile, state, requiredPlats)) {
-    const recentEvFail = checkRecentEvidenceFailure(workspaceDir, Math.max(0, requiredFreshSince - 5000));
+    const latestPassAtByPlatform = collectLatestPassAtByPlatform(
+      workspaceDir,
+      requiredFreshSince,
+      fp.digest,
+      invalidatedAt,
+    );
+    const checkPlats = requiredPlats.length > 0 ? requiredPlats : ['runtime'];
+    const platProofResults = [];
+    for (const plat of checkPlats) {
+      const diskProof = inspectValidRuntimeProofOnDisk(workspaceDir, plat, requiredFreshSince, fp.digest, invalidatedAt);
+      platProofResults.push({ plat, diskProof });
+      if (diskProof.ok) {
+        const passAt = Number(
+          diskProof.doc?.verifiedAtMs ||
+            (diskProof.path && existsSync(diskProof.path) ? statSync(diskProof.path).mtimeMs : 0),
+        );
+        if (passAt > 0) {
+          const normP = normalizeEvidencePlatformToken(plat);
+          if (normP) latestPassAtByPlatform[normP] = Math.max(latestPassAtByPlatform[normP] || 0, passAt);
+          else latestPassAtByPlatform.runtime = Math.max(latestPassAtByPlatform.runtime || 0, passAt);
+        }
+      }
+    }
+
+    const recentEvFail = checkRecentEvidenceFailure(workspaceDir, Math.max(0, requiredFreshSince - 5000), {
+      coveredPlatforms: requiredPlats,
+      latestPassAtByPlatform,
+    });
     if (state.lastRuntimeVerifyFailed || recentEvFail) {
       blockers.push(
         `【缺门禁 4 · 真机探针失败未修复】检测到本轮真机/运行态验证失败（${recentEvFail || state.lastRuntimeVerifyFailure || 'EXIT_NON_ZERO'}），严禁装作没看见直接交货！`,
       );
     }
 
-    const checkPlats = requiredPlats.length > 0 ? requiredPlats : ['runtime'];
-    for (const plat of checkPlats) {
-      const diskProof = inspectValidRuntimeProofOnDisk(workspaceDir, plat, requiredFreshSince, fp.digest, invalidatedAt);
+    for (const { plat, diskProof } of platProofResults) {
       if (!diskProof.ok) {
         blockers.push(
           `【缺门禁 4/5 · 缺受影响端 (${plat}) 真实可信真机回执】本轮最终改码/构建后尚未拿到 ${plat} 端有效真机通过凭证（原因: ${diskProof.reason}）。请使用 \`node "${join(GEMINI_CONFIG_DIR, 'tools', 'studio-delivery-gate-hook.mjs')}" --run-verified --platform ${plat} --project "${workspaceDir}" [--artifact "<最终产物路径>"] -- <真实探针命令>\` 跑通全集真机实测并自动签发防伪回执！`,
@@ -3079,7 +3451,11 @@ export function runVerifiedRuntimeCommand({
   let execArgs = commandArgs.slice(1);
   let useShell = false;
   if (process.platform === 'win32') {
-    if (commandArgs.length === 1) {
+    const trimmedBin = String(execBin || '').trim().replace(/^["']|["']$/g, '');
+    if (/\.ps1$/i.test(trimmedBin)) {
+      execArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', trimmedBin, ...execArgs];
+      execBin = 'powershell.exe';
+    } else if (commandArgs.length === 1) {
       useShell = true;
     } else if (/^(?:npm|npx|pnpm|yarn)$/i.test(execBin)) {
       execBin = `${execBin}.cmd`;
@@ -3097,7 +3473,12 @@ export function runVerifiedRuntimeCommand({
   const timedOut = Boolean(run.error && run.error.code === 'ETIMEDOUT');
   const combinedOut = `${run.stdout || ''}\n${run.stderr || ''}`;
   const fatalOutputHit = exitCode === 0 && RUNTIME_OUTPUT_FATAL_RE.test(combinedOut);
-  const evFail = checkRecentEvidenceFailure(root, startedAt);
+  const explicitOutputPaths = extractExplicitOutputPathsFromCommand(root, commandArgs);
+  const evFail = checkRecentEvidenceFailure(root, startedAt, {
+    platform: receiptKey,
+    coveredPlatforms,
+    explicitOutputPaths,
+  });
   const passed = exitCode === 0 && !abortedSignal && !timedOut && !fatalOutputHit && !evFail;
 
   const fp = captureWorkspaceGitFingerprint(root);

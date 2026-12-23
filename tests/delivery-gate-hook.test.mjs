@@ -6,22 +6,34 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  SHELL_EXPLICIT_WRITE_RE as GATE_SHELL_WRITE_RE,
   checkRecentEvidenceFailure,
   classifyBuildOrReleaseCommand,
+  classifyVerifyCommand,
   detectProjectRealPlatforms,
   discoverFullAcceptSuitesByPlatform,
   extractExplicitOutputPathsFromCommand,
   getFullAcceptCheckTargets,
   hasShellFileWriteOp,
+  isDesktopDeliveryCommand,
+  isLiveInstallOrDeployCommand,
   isParentSessionFromTranscript,
   isSubagentFromTranscript,
   loadGateState,
+  resolveProjectRobotReadiness,
   resolveWorkspaceStatePath,
   runVerifiedRuntimeCommand,
   saveGateState,
+  signReceiptPayload,
   stripQuotedText,
   unwrapSubshellCommands,
+  validateRobotSuiteEntry,
+  verifyReceiptSignature,
 } from '../02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs';
+import {
+  SHELL_EXPLICIT_WRITE_RE as GUARD_SHELL_WRITE_RE,
+  evaluateStudioGuard,
+} from '../02-全局自动化配套层/tools/studio-universal-guard.mjs';
 import { summarizeWorkspace } from '../02-全局自动化配套层/tools/studio-session-start-hook.mjs';
 import { inspectProject } from '../02-全局自动化配套层/tools/studio-project-bootstrap.mjs';
 
@@ -123,6 +135,87 @@ function dispatchRoleOk(proj, stateDir, role, parentConv = 'parent-conv', childC
   return childId;
 }
 
+function makeCompliantRobotScript({
+  platform = 'desktop',
+  reportRel = '',
+  deviceId = 'emulator-5554',
+  includeAndroidEvidence = false,
+  failOnFlag = false,
+} = {}) {
+  const defaultRel = reportRel || `.audit/evidence/qa-robot-${platform}.json`;
+  const withAndroid = platform === 'android' || includeAndroidEvidence;
+  return `import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+const args = process.argv.slice(2);
+const outIdx = args.indexOf('--out');
+const outArg = outIdx !== -1 ? args[outIdx + 1] : args.find((a) => a.startsWith('--out='))?.slice(6);
+const targetRel = outArg || ${JSON.stringify(defaultRel)};
+const failMode = ${failOnFlag ? "args.includes('--fail-out')" : 'false'};
+const outAbs = resolve(process.cwd(), targetRel);
+mkdirSync(dirname(outAbs), { recursive: true });
+const report = {
+  schema: 1,
+  ok: !failMode,
+  status: failMode ? 'FAIL' : 'PASS',
+  verdict: failMode ? 'FAIL' : 'PASS',
+  platform: ${JSON.stringify(platform)},
+  finishedAt: new Date().toISOString(),
+  runNonce: Math.random().toString(16).slice(2),
+  exitCode: failMode ? 1 : 0,
+  passed: failMode ? 0 : 2,
+  failed: failMode ? 1 : 0,
+  durationMs: 240,
+  telemetry: { totalBackendReqs: 12, resolvedCount: 12, unresolvedCount: 0 },
+  runtimeEvidence: {
+    processLaunched: true,
+    windowVisible: true,
+    ${withAndroid ? `adbDevice: ${JSON.stringify(deviceId)},` : ''}
+  },
+  ${withAndroid ? `deviceId: ${JSON.stringify(deviceId)}, adbSerial: ${JSON.stringify(deviceId)},` : ''}
+  cases: [
+    { name: 'cold-launch', status: failMode ? 'FAIL' : 'PASS', ok: !failMode, durationMs: 110 },
+    { name: 'core-workflow', status: failMode ? 'FAIL' : 'PASS', ok: !failMode, durationMs: 130 },
+  ],
+  metrics: { launchMs: 110, worstTop3Ms: [130, 110, 75] },
+  anomalies: [],
+};
+writeFileSync(outAbs, JSON.stringify(report, null, 2) + '\\n', 'utf8');
+console.log('STUDIO_QA_REPORT=' + targetRel);
+console.log('ROBOT_OK_' + ${JSON.stringify(platform.toUpperCase())});
+`;
+}
+
+function makeCompliantPs1RobotScript(reportRel = '.audit/evidence/qa-robot-desktop.json') {
+  return `$outPath = Join-Path (Get-Location) "${reportRel.replace(/\//g, '\\\\')}"
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $outPath) | Out-Null
+$json = @'
+{
+  "schema": 1,
+  "ok": true,
+  "status": "PASS",
+  "verdict": "PASS",
+  "platform": "desktop",
+  "exitCode": 0,
+  "passed": 2,
+  "failed": 0,
+  "durationMs": 220,
+  "telemetry": { "totalBackendReqs": 8, "resolvedCount": 8, "unresolvedCount": 0 },
+  "runtimeEvidence": { "processLaunched": true, "windowVisible": true },
+  "cases": [
+    { "name": "launch-window", "status": "PASS", "ok": true, "durationMs": 100 },
+    { "name": "input-roundtrip", "status": "PASS", "ok": true, "durationMs": 120 }
+  ],
+  "metrics": { "launchMs": 100, "worstTop3Ms": [120, 100, 60] },
+  "anomalies": []
+}
+'@
+[System.IO.File]::WriteAllText($outPath, $json, [System.Text.UTF8Encoding]::new($false))
+Write-Output "STUDIO_QA_REPORT=${reportRel}"
+Write-Output "PS1_DESKTOP_ROBOT_OK"
+exit 0
+`;
+}
+
 function createRealisticAppProject(root) {
   mkdirSync(join(root, 'src-tauri', 'src'), { recursive: true });
   mkdirSync(join(root, 'src-tauri', 'target', 'release'), { recursive: true });
@@ -149,8 +242,16 @@ function createRealisticAppProject(root) {
     ) + '\n',
     'utf8',
   );
-  writeFileSync(join(root, 'scripts', 'verify-demo.mjs'), 'console.log("UI_PROBE_OK");\n', 'utf8');
-  writeFileSync(join(root, 'scripts', 'e2e-robot.mjs'), 'console.log("FULL_ROBOT_58_STEPS_OK");\n', 'utf8');
+  writeFileSync(
+    join(root, 'scripts', 'verify-demo.mjs'),
+    makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-verify-ui.json' }),
+    'utf8',
+  );
+  writeFileSync(
+    join(root, 'scripts', 'e2e-robot.mjs'),
+    makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-full-accept.json', includeAndroidEvidence: true }),
+    'utf8',
+  );
   writeFileSync(
     join(root, '.agents', 'studio-project.json'),
     JSON.stringify(
@@ -396,11 +497,16 @@ test('红队攻防 10~12：中文路径、多端漏测桌面端拦截与第4次�
     runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
     runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'STUDIO_TEST_BUILD=1 bash scripts/android-build.sh' } } }, stateDir);
 
+    writeFileSync(
+      join(proj, 'scripts', 'verify-android.mjs'),
+      makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/qa-android.json' }),
+      'utf8',
+    );
     const androidOnly = runVerifiedCli(
-      ['--platform', 'android', '--project', proj, '--', 'node', '-e', 'console.log("ANDROID_OK")'],
+      ['--platform', 'android', '--project', proj, '--', 'node', 'scripts/verify-android.mjs'],
       stateDir,
     );
-    assert.equal(androidOnly.status, 0);
+    assert.equal(androidOnly.status, 0, androidOnly.stdout);
     const stopMissingDesktop = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
     assert.equal(stopMissingDesktop.decision, 'continue');
     assert.match(stopMissingDesktop.reason, /desktop/);
@@ -727,8 +833,16 @@ test('v1.4.0 红队 6：分端全功能机器人不盲绿 desktop、共享前端
     mkdirSync(join(dualProj, 'app', 'src'), { recursive: true });
     mkdirSync(join(dualProj, 'android'), { recursive: true });
     writeFileSync(join(dualProj, 'app', 'src', 'App.tsx'), 'export const App = () => 1;\n', 'utf8');
-    writeFileSync(join(dualProj, 'scripts', 'e2e-robot-android.mjs'), 'console.log("ANDROID_ROBOT_OK");\n', 'utf8');
-    writeFileSync(join(dualProj, 'scripts', 'e2e-robot-desktop.mjs'), 'console.log("DESKTOP_ROBOT_OK");\n', 'utf8');
+    writeFileSync(
+      join(dualProj, 'scripts', 'e2e-robot-android.mjs'),
+      makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/qa-robot-android.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(dualProj, 'scripts', 'e2e-robot-desktop.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-robot-desktop.json' }),
+      'utf8',
+    );
     writeFileSync(
       join(dualProj, 'package.json'),
       JSON.stringify(
@@ -1018,8 +1132,16 @@ test('B1 红队：仅分端机器人发版不死锁、混合套件双检查与�
     mkdirSync(join(dualProj, 'app', 'src'), { recursive: true });
     mkdirSync(join(dualProj, 'android'), { recursive: true });
     writeFileSync(join(dualProj, 'app', 'src', 'App.tsx'), 'export const App = () => 1;\n', 'utf8');
-    writeFileSync(join(dualProj, 'scripts', 'e2e-robot-android.mjs'), 'console.log("ANDROID_OK");\n', 'utf8');
-    writeFileSync(join(dualProj, 'scripts', 'e2e-robot-desktop.mjs'), 'console.log("DESKTOP_OK");\n', 'utf8');
+    writeFileSync(
+      join(dualProj, 'scripts', 'e2e-robot-android.mjs'),
+      makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/qa-b1-android.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(dualProj, 'scripts', 'e2e-robot-desktop.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-b1-desktop.json' }),
+      'utf8',
+    );
     writeFileSync(
       join(dualProj, 'package.json'),
       JSON.stringify(
@@ -1102,7 +1224,16 @@ test('B1 红队：仅分端机器人发版不死锁、混合套件双检查与�
     mkdirSync(join(mixedProj, 'app', 'src'), { recursive: true });
     mkdirSync(join(mixedProj, 'android'), { recursive: true });
     writeFileSync(join(mixedProj, 'app', 'src', 'App.tsx'), 'export const App = () => 1;\n', 'utf8');
-    writeFileSync(join(mixedProj, 'scripts', 'e2e-robot-desktop.mjs'), 'console.log("DESKTOP_OK");\n', 'utf8');
+    writeFileSync(
+      join(mixedProj, 'scripts', 'e2e-robot-desktop.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-mixed-desktop.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(mixedProj, 'scripts', 'e2e-robot.mjs'),
+      makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/qa-mixed-general.json' }),
+      'utf8',
+    );
     writeFileSync(
       join(mixedProj, 'package.json'),
       JSON.stringify(
@@ -1173,7 +1304,11 @@ test('B1 红队：仅分端机器人发版不死锁、混合套件双检查与�
     mkdirSync(join(nodeAcceptProj, '.agents', 'skills', 'verify-node'), { recursive: true });
     mkdirSync(join(nodeAcceptProj, '.audit'), { recursive: true });
     writeFileSync(join(nodeAcceptProj, 'src', 'index.js'), 'export const v = 1;\n', 'utf8');
-    writeFileSync(join(nodeAcceptProj, 'scripts', 'e2e-robot.mjs'), 'console.log("NODE_FULL_ACCEPT_OK");\n', 'utf8');
+    writeFileSync(
+      join(nodeAcceptProj, 'scripts', 'e2e-robot.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-node-full.json' }),
+      'utf8',
+    );
     writeFileSync(
       join(nodeAcceptProj, 'package.json'),
       JSON.stringify(
@@ -1234,7 +1369,11 @@ test('B1 红队：仅分端机器人发版不死锁、混合套件双检查与�
     mkdirSync(join(webAcceptProj, '.agents', 'skills', 'verify-web'), { recursive: true });
     mkdirSync(join(webAcceptProj, '.audit'), { recursive: true });
     writeFileSync(join(webAcceptProj, 'src', 'App.tsx'), 'export const App = () => 1;\n', 'utf8');
-    writeFileSync(join(webAcceptProj, 'scripts', 'e2e-robot-web.mjs'), 'console.log("WEB_FULL_ACCEPT_OK");\n', 'utf8');
+    writeFileSync(
+      join(webAcceptProj, 'scripts', 'e2e-robot-web.mjs'),
+      makeCompliantRobotScript({ platform: 'web', reportRel: '.audit/evidence/qa-web-full.json' }),
+      'utf8',
+    );
     writeFileSync(
       join(webAcceptProj, 'package.json'),
       JSON.stringify(
@@ -1676,15 +1815,20 @@ test('M2/M3/M4 与园丁修复：非空闲熔断与 firstAt 超时、文档拷�
 
     writeEngineGreenDocs(noRobotProj, 'task-m4');
     dispatchRoleOk(noRobotProj, stateDir, 'pstack-qa-monkey');
-    assert.equal(
-      runGate('pre-tool', { workspacePaths: [noRobotProj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } }, stateDir).decision,
-      'allow',
+    const relNoRobot = runGate(
+      'pre-tool',
+      { workspacePaths: [noRobotProj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } },
+      stateDir,
     );
-    runGate('post-tool', { workspacePaths: [noRobotProj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } }, stateDir);
-    assert.deepEqual(
-      runGate('stop', { workspacePaths: [noRobotProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir),
-      {},
+    assert.equal(relNoRobot.decision, 'deny');
+    assert.match(relNoRobot.reason, /MISSING_FULL_ACCEPT_ROBOT/);
+    const stopNoRobot = runGate(
+      'stop',
+      { workspacePaths: [noRobotProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
+      stateDir,
     );
+    assert.equal(stopNoRobot.decision, 'continue');
+    assert.match(stopNoRobot.reason, /MISSING_FULL_ACCEPT_ROBOT/);
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }
@@ -2045,13 +2189,23 @@ test('最终加固红队 2：五岗分权父总管不自写必拦、除草二次
     mkdirSync(join(aliasProj, '.agents'), { recursive: true });
     mkdirSync(join(aliasProj, 'scripts'), { recursive: true });
     writeFileSync(
+      join(aliasProj, 'scripts', 'accept-a.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-accept-a.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(aliasProj, 'scripts', 'accept-b.mjs'),
+      makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/qa-accept-b.json' }),
+      'utf8',
+    );
+    writeFileSync(
       join(aliasProj, 'package.json'),
       JSON.stringify(
         {
           name: 'alias-multi',
           scripts: {
-            'accept:a': 'node -e "console.log(1)"',
-            'accept:b': 'node -e "console.log(2)"',
+            'accept:a': 'node scripts/accept-a.mjs',
+            'accept:b': 'node scripts/accept-b.mjs',
           },
         },
         null,
@@ -2223,16 +2377,7 @@ test('v1.6.0 2A-1：并行双端显式 --out 精确绑定，桌面端失败绝�
     );
     writeFileSync(
       join(proj, 'scripts', 'android-robot.mjs'),
-      `import { writeFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-const outIdx = args.indexOf('--out');
-const outFile = outIdx !== -1 ? args[outIdx + 1] : args.find((a) => a.startsWith('--out='))?.slice(6);
-const failMode = args.includes('--fail-out');
-if (outFile) {
-  writeFileSync(outFile, JSON.stringify({ ok: !failMode, passed: failMode ? 0 : 8, failed: failMode ? 1 : 0, exitCode: failMode ? 1 : 0, platform: 'android' }), 'utf8');
-}
-console.log('ANDROID_ROBOT_DONE');
-`,
+      makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/android-robot-ok.json', failOnFlag: true }),
       'utf8',
     );
 
@@ -2286,8 +2431,16 @@ test('v1.6.0 2A-2：无 --out 时同平台失败必拦、跨平台不连坐，�
   try {
     createRealisticAppProject(proj);
     mkdirSync(join(proj, '.audit', 'evidence'), { recursive: true });
-    writeFileSync(join(proj, 'scripts', 'noop-desktop.mjs'), 'console.log("DESKTOP_NOOP");\n', 'utf8');
-    writeFileSync(join(proj, 'scripts', 'noop-android.mjs'), 'console.log("ANDROID_NOOP");\n', 'utf8');
+    writeFileSync(
+      join(proj, 'scripts', 'noop-desktop.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-noop-desktop.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'scripts', 'noop-android.mjs'),
+      makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/qa-noop-android.json' }),
+      'utf8',
+    );
     spawnSync('git', ['add', '-A'], { cwd: proj });
     spawnSync('git', ['commit', '-q', '-m', 'add noop scripts'], { cwd: proj });
 
@@ -2387,9 +2540,28 @@ members = [
     writeFileSync(join(proj, 'crates', 'core', 'src', 'lib.rs'), 'pub fn core_ok() -> bool { true }\n', 'utf8');
     writeFileSync(join(proj, 'apps', 'windows', 'src', 'main.rs'), 'fn main() { println!("win v1"); }\n', 'utf8');
     writeFileSync(join(proj, 'apps', 'android', 'src', 'Main.kt'), 'class Main {}\n', 'utf8');
-    writeFileSync(join(proj, 'scripts', 'robot-desktop.ps1'), 'Write-Output "PS1_DESKTOP_ROBOT_OK"\nexit 0\n', 'utf8');
-    writeFileSync(join(proj, 'scripts', 'robot-android.py'), 'print("PY_ANDROID_ROBOT_OK")\n', 'utf8');
-    writeFileSync(join(proj, 'scripts', 'verify-windows-smoke.ps1'), 'Write-Output "WIN_SMOKE_OK"\nexit 0\n', 'utf8');
+    writeFileSync(
+      join(proj, 'scripts', 'robot-desktop.ps1'),
+      makeCompliantPs1RobotScript('.audit/evidence/qa-rust-desktop.json'),
+      'utf8',
+    );
+    if (process.platform !== 'win32') {
+      writeFileSync(
+        join(proj, 'scripts', 'robot-desktop.mjs'),
+        makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-rust-desktop.json' }),
+        'utf8',
+      );
+    }
+    writeFileSync(
+      join(proj, 'scripts', 'robot-android.py'),
+      'print("PY_ANDROID_ROBOT_OK")\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'scripts', 'verify-windows-smoke.ps1'),
+      makeCompliantPs1RobotScript('.audit/evidence/qa-rust-smoke.json'),
+      'utf8',
+    );
     writeFileSync(
       join(proj, '.agents', 'studio-project.json'),
       JSON.stringify(
@@ -2440,7 +2612,7 @@ members = [
       }),
     );
     assert.equal(bareCargoReject.ok, false);
-    assert.equal(bareCargoReject.error, 'COMMAND_NOT_OFFICIAL_FULL_ACCEPT_SUITE');
+    assert.equal(bareCargoReject.error, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
 
     writeFileSync(join(proj, 'apps', 'windows', 'src', 'main.rs'), 'fn main() { println!("win v2"); }\n', 'utf8');
     runGate(
@@ -2463,7 +2635,7 @@ members = [
         scope: 'full-accept',
         commandArgs: process.platform === 'win32'
           ? ['scripts/robot-desktop.ps1']
-          : ['node', '-e', 'console.log("robot-desktop.ps1 OK")'],
+          : ['node', 'scripts/robot-desktop.mjs'],
       }),
     );
     assert.equal(ps1Robot.ok, true, `ps1 robot should run cleanly: ${JSON.stringify(ps1Robot)}`);
@@ -2471,6 +2643,1284 @@ members = [
 
     const stopAfterRobot = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
     assert.deepEqual(stopAfterRobot, {});
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v1.7.0 漏洞 1 红队：Fail-Closed MISSING_FULL_ACCEPT_ROBOT（空机器人/缺失脚本/空壳脚本/套壳单测必拦，补齐真机器人后放行）', () => {
+  const sb = makeSandbox('studio-gate-v17-v1-');
+  const proj = join(sb, 'demo-no-robot-app');
+  const stateDir = join(sb, 'states');
+  try {
+    mkdirSync(join(proj, 'src-tauri', 'src'), { recursive: true });
+    mkdirSync(join(proj, 'src-tauri', 'target', 'release'), { recursive: true });
+    mkdirSync(join(proj, 'scripts'), { recursive: true });
+    mkdirSync(join(proj, '.agents', 'skills', 'verify-demo'), { recursive: true });
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+
+    writeFileSync(join(proj, 'src-tauri', 'tauri.conf.json'), '{"productName":"demo-app"}\n', 'utf8');
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn main() {}\n', 'utf8');
+    writeFileSync(join(proj, 'src-tauri', 'target', 'release', 'demo-app.exe'), 'BIN', 'utf8');
+    writeFileSync(
+      join(proj, 'package.json'),
+      JSON.stringify({ name: 'demo-no-robot-app', scripts: { test: 'node --test' } }, null, 2) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, '.agents', 'studio-project.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          projectName: 'demo-no-robot-app',
+          techStack: ['Tauri'],
+          platforms: ['Desktop'],
+          commands: { test: ['npm test'], robot: { all: [], desktop: [] }, fullAccept: [] },
+          verifySkill: { name: 'verify-demo', skillMdRel: '.agents/skills/verify-demo/SKILL.md' },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    initGitRepo(proj);
+
+    const r0 = resolveProjectRobotReadiness(proj, JSON.parse(readFileSync(join(proj, '.agents', 'studio-project.json'), 'utf8')));
+    assert.equal(r0.status, 'MISSING_ROBOT');
+    assert.equal(r0.code, 'MISSING_FULL_ACCEPT_ROBOT');
+
+    for (const blockedCmd of [
+      'bash scripts/release.sh',
+      'Copy-Item src-tauri/target/release/demo-app.exe $env:USERPROFILE\\Desktop\\demo-app.exe',
+      '.\\dist\\demo-setup.exe /VERYSILENT',
+    ]) {
+      const pre = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: blockedCmd } } }, stateDir);
+      assert.equal(pre.decision, 'deny', `must deny without robot: ${blockedCmd}`);
+      assert.match(pre.reason, /MISSING_FULL_ACCEPT_ROBOT/);
+    }
+
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn main() { println!("v2"); }\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
+    writeEngineGreenDocs(proj, 'task-v1-missing');
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+    const stopMissing = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
+    assert.equal(stopMissing.decision, 'continue');
+    assert.match(stopMissing.reason, /MISSING_FULL_ACCEPT_ROBOT/);
+
+    writeFileSync(join(proj, 'scripts', 'empty-robot.mjs'), '// only comment\n/* empty */\n', 'utf8');
+    writeFileSync(
+      join(proj, 'package.json'),
+      JSON.stringify({ name: 'demo-no-robot-app', scripts: { 'verify:accept': 'cargo test' } }, null, 2) + '\n',
+      'utf8',
+    );
+    assert.equal(validateRobotSuiteEntry(proj, 'node scripts/not-exist-robot.mjs').code, 'SCRIPT_NOT_FOUND');
+    assert.equal(validateRobotSuiteEntry(proj, 'node scripts/empty-robot.mjs').code, 'EMPTY_ROBOT_SCRIPT');
+    assert.equal(validateRobotSuiteEntry(proj, 'npm run verify:accept').code, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
+    writeFileSync(
+      join(proj, '.agents', 'studio-project.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          projectName: 'demo-no-robot-app',
+          techStack: ['Tauri'],
+          platforms: ['Desktop'],
+          commands: {
+            robot: { desktop: ['node scripts/not-exist-robot.mjs', 'node scripts/empty-robot.mjs', 'npm run verify:accept'] },
+          },
+          verifySkill: { name: 'verify-demo', skillMdRel: '.agents/skills/verify-demo/SKILL.md' },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    const badReadiness = resolveProjectRobotReadiness(proj, JSON.parse(readFileSync(join(proj, '.agents', 'studio-project.json'), 'utf8')));
+    assert.equal(badReadiness.status, 'MISSING_ROBOT');
+    assert.ok(badReadiness.invalidEntries.length >= 3);
+    const denyFakePath = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } }, stateDir);
+    assert.equal(denyFakePath.decision, 'deny');
+    assert.match(denyFakePath.reason, /MISSING_FULL_ACCEPT_ROBOT/);
+
+    writeFileSync(
+      join(proj, 'scripts', 'robot-desktop.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-v1-desktop.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, '.agents', 'studio-project.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          projectName: 'demo-no-robot-app',
+          techStack: ['Tauri'],
+          platforms: ['Desktop'],
+          commands: { robot: { desktop: ['node scripts/robot-desktop.mjs'] } },
+          verifySkill: { name: 'verify-demo', skillMdRel: '.agents/skills/verify-demo/SKILL.md' },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    const runOk = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'desktop',
+        platformExplicit: true,
+        scope: 'full-accept',
+        commandArgs: ['node', 'scripts/robot-desktop.mjs'],
+      }),
+    );
+    assert.equal(runOk.ok, true, JSON.stringify(runOk));
+    assert.equal(runOk.receipt.schema, 4);
+    assert.equal(runOk.receipt.qaAudit?.ok, true);
+    writeEngineGreenDocs(proj, 'task-v1-missing');
+    dispatchRoleOk(proj, stateDir, 'pstack-architect');
+    dispatchRoleOk(proj, stateDir, 'pstack-comment-sicko');
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+
+    const allowRel = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } }, stateDir);
+    assert.equal(allowRel.decision, 'allow');
+    const stopOk = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
+    assert.deepEqual(stopOk, {});
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v1.7.0 漏洞 2 红队：封杀纯单测/内联脚本/套壳/--skip、Android 物理证据校验、audit-qa-report 联动与 schema:4 防伪', () => {
+  const sb = makeSandbox('studio-gate-v17-v2-');
+  const proj = join(sb, 'demo-dual-verify');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+    mkdirSync(join(proj, 'android'), { recursive: true });
+    writeFileSync(join(proj, 'android', 'app-release.apk'), 'APK_BIN', 'utf8');
+    writeFileSync(
+      join(proj, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'demo-dual-verify',
+          scripts: {
+            test: 'node --test',
+            'verify:fake-wrap': 'cargo test -p demo-android',
+            'verify:accept': 'node scripts/e2e-robot.mjs',
+            'robot:android': 'node scripts/robot-android.mjs',
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'scripts', 'robot-android-no-device.mjs'),
+      `import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+const out = resolve(process.cwd(), '.audit/evidence/qa-android-nodev.json');
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, JSON.stringify({
+  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'android', exitCode: 0, passed: 2, failed: 0,
+  telemetry: { totalBackendReqs: 5, resolvedCount: 5, unresolvedCount: 0 },
+  runtimeEvidence: { processLaunched: true, adbDevice: 'mock' },
+  cases: [{ name: 'boot', status: 'PASS', ok: true, durationMs: 50 }],
+  metrics: { launchMs: 50 }
+}), 'utf8');
+console.log('STUDIO_QA_REPORT=.audit/evidence/qa-android-nodev.json');
+`,
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'scripts', 'robot-fake-unit-report.mjs'),
+      `import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+const out = resolve(process.cwd(), '.audit/evidence/qa-fake-unit.json');
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, JSON.stringify({
+  ok: true, status: 'PASS', platform: 'desktop',
+  steps: [{ name: 'unit-check', command: 'cargo test --workspace', status: 'PASS', ok: true }]
+}), 'utf8');
+console.log('STUDIO_QA_REPORT=.audit/evidence/qa-fake-unit.json');
+`,
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'scripts', 'robot-no-report.mjs'),
+      'console.log("NO_JSON_REPORT_WRITTEN");\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'scripts', 'robot-android.mjs'),
+      makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/qa-android-real.json', deviceId: 'R5CT1234ABC' }),
+      'utf8',
+    );
+    initGitRepo(proj);
+
+    const cargoApk = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'android',
+        platformExplicit: true,
+        scope: 'platform',
+        artifactPath: join(proj, 'android', 'app-release.apk'),
+        commandArgs: ['cargo', 'test', '-p', 'demo-android'],
+      }),
+    );
+    assert.equal(cargoApk.ok, false);
+    assert.equal(cargoApk.error, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
+
+    for (const inlineArgs of [
+      ['node', '-e', 'console.log("OK")'],
+      ['python', '-c', 'print("OK")'],
+      ['powershell', '-Command', 'Write-Output OK'],
+      ['bash', '-c', 'echo OK'],
+    ]) {
+      const r = classifyVerifyCommand(inlineArgs.join(' '), inlineArgs, proj);
+      assert.equal(r.ok, false, `inline must be rejected: ${inlineArgs.join(' ')}`);
+      assert.equal(r.code, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
+      assert.equal(r.subcode, 'INLINE_EVAL_REJECTED');
+    }
+
+    const wrappedCargo = classifyVerifyCommand('npm run verify:fake-wrap', ['npm', 'run', 'verify:fake-wrap'], proj);
+    assert.equal(wrappedCargo.ok, false);
+    assert.equal(wrappedCargo.code, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
+
+    for (const skipCmd of [
+      'node scripts/e2e-robot.mjs --skip login',
+      'node scripts/e2e-robot.mjs --ignore slow',
+      'pytest tests/e2e_robot.py -k "not slow"',
+      './gradlew connectedDebugAndroidTest -x test',
+    ]) {
+      const r = classifyVerifyCommand(skipCmd, [], proj);
+      assert.equal(r.ok, false, `skip filter must be rejected: ${skipCmd}`);
+      assert.equal(r.code, 'CLI_SKIP_FILTER_REJECTED');
+    }
+    const ignoredFlagOk = classifyVerifyCommand('node scripts/e2e-robot.mjs --ignored', [], proj);
+    assert.equal(ignoredFlagOk.ok, true);
+    const cargoIgnored = classifyVerifyCommand('cargo test -- --ignored', [], proj);
+    assert.equal(cargoIgnored.code, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
+
+    const noDeviceAndroid = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'android',
+        platformExplicit: true,
+        scope: 'platform',
+        commandArgs: ['node', 'scripts/robot-android-no-device.mjs'],
+      }),
+    );
+    assert.equal(noDeviceAndroid.ok, false);
+    assert.equal(noDeviceAndroid.error, 'ANDROID_RUNTIME_EVIDENCE_MISSING');
+
+    const fakeUnitReport = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'desktop',
+        platformExplicit: true,
+        scope: 'platform',
+        commandArgs: ['node', 'scripts/robot-fake-unit-report.mjs'],
+      }),
+    );
+    assert.equal(fakeUnitReport.ok, false);
+    assert.equal(fakeUnitReport.error, 'QA_REPORT_AUDIT_FAILED');
+    const stAfterFake = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.equal(stAfterFake.lastRuntimeVerifyFailed, true);
+
+    const noReportFull = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'desktop',
+        platformExplicit: true,
+        scope: 'platform',
+        artifactPath: join(proj, 'src-tauri', 'target', 'release', 'demo-app.exe'),
+        commandArgs: ['node', 'scripts/robot-no-report.mjs'],
+      }),
+    );
+    assert.equal(noReportFull.ok, false);
+    assert.equal(noReportFull.error, 'MISSING_STRUCTURED_QA_REPORT');
+
+    const legacyReceipt = {
+      schema: 3,
+      ok: true,
+      scope: 'full-accept',
+      platform: 'full-accept',
+      coveredPlatforms: ['desktop', 'android'],
+      projectDir: proj,
+      command: 'node scripts/e2e-robot.mjs',
+      exitCode: 0,
+      verifiedAtMs: Date.now(),
+    };
+    legacyReceipt.integritySig = signReceiptPayload(legacyReceipt);
+    writeFileSync(join(proj, '.audit', 'runtime-verify-full-accept.json'), JSON.stringify(legacyReceipt, null, 2), 'utf8');
+    const denyLegacy = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } }, stateDir);
+    assert.equal(denyLegacy.decision, 'deny');
+    assert.match(denyLegacy.reason, /RECEIPT_UNAUDITED_OR_LEGACY/);
+
+    const realAndroid = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'android',
+        platformExplicit: true,
+        scope: 'full-accept',
+        commandArgs: ['node', 'scripts/robot-android.mjs'],
+      }),
+    );
+    assert.equal(realAndroid.ok, true, JSON.stringify(realAndroid));
+    assert.equal(realAndroid.receipt.schema, 4);
+    assert.equal(realAndroid.receipt.qaAudit?.ok, true);
+    assert.equal(realAndroid.receipt.qaAudit?.violationCount, 0);
+    assert.equal(realAndroid.receipt.androidRuntimeEvidenceOk, true);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v1.7.0 漏洞 3 & 4 红队：全构建发版脚本、装机部署、多行跨变量桌面投放精准拦截，外拷进仓与纯文档零误杀', () => {
+  const sb = makeSandbox('studio-gate-v17-v34-');
+  const proj = join(sb, 'demo-delivery-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+
+    for (const relOrInstallCmd of [
+      'powershell -File build.ps1',
+      'powershell -NoProfile -ExecutionPolicy Bypass -File ".\\scripts\\build.ps1"',
+      '& ".\\scripts\\package_windows.ps1"',
+      'python scripts/release.py',
+      'iscc installer.iss',
+      '& "C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe" app.iss',
+      'makensis installer.nsi',
+      'msiexec /i demo-app.msi /qn',
+      'adb install -r android/app-release.apk',
+      'demo-setup.exe /VERYSILENT',
+      'Start-Process -FilePath .\\dist\\demo-setup.exe -ArgumentList "/S"',
+      'Copy-Item target/release/demo-app.exe "C:\\Program Files\\DemoApp\\demo-app.exe"',
+      'Copy-Item target/release/demo-app.exe "C:\\external-apps\\demo\\demo-app.exe"',
+    ]) {
+      const r = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: relOrInstallCmd } } }, stateDir);
+      assert.equal(r.decision, 'deny', `must deny unverified release/install: ${relOrInstallCmd}`);
+    }
+
+    assert.equal(
+      runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'powershell -File build.ps1 --test' } } }, stateDir).decision,
+      'allow',
+    );
+
+    assert.equal(isLiveInstallOrDeployCommand('Copy-Item "C:\\external-sdk\\bin\\helper.dll" .\\libs\\helper.dll', proj).hit, false);
+    assert.equal(
+      isLiveInstallOrDeployCommand(`Copy-Item "C:\\external-sdk\\bin\\helper.dll" "${join(proj, 'libs', 'helper.dll')}"`, proj).hit,
+      false,
+    );
+    assert.equal(
+      runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item "C:\\external-sdk\\bin\\helper.dll" .\\libs\\helper.dll' } } }, stateDir).decision,
+      'allow',
+    );
+    assert.equal(
+      runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item target/release/demo-app.exe "$env:TEMP\\demo-app.exe"' } } }, stateDir).decision,
+      'allow',
+    );
+
+    const multiLinePsDesktop = [
+      "$desktop = [Environment]::GetFolderPath('Desktop')",
+      "$win = Get-ChildItem target/release -Filter '*-setup.exe' | Select-Object -First 1",
+      '$dst = Join-Path $desktop $win.Name',
+      'Copy-Item $win.FullName $dst',
+    ].join('\n');
+    assert.equal(isDesktopDeliveryCommand(multiLinePsDesktop), true);
+    const denyMultiDesktop = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: multiLinePsDesktop } } },
+      stateDir,
+    );
+    assert.equal(denyMultiDesktop.decision, 'deny');
+
+    const ioCopyDesktop = '[System.IO.File]::Copy("dist/demo-bundle.zip", "$env:USERPROFILE\\Desktop\\demo-bundle.zip", $true)';
+    assert.equal(isDesktopDeliveryCommand(ioCopyDesktop), true);
+    assert.equal(
+      runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: ioCopyDesktop } } }, stateDir).decision,
+      'deny',
+    );
+
+    const multiLineDocDesktop = [
+      "$desktop = [Environment]::GetFolderPath('Desktop')",
+      "Copy-Item dist/manual.html (Join-Path $desktop 'manual.html')",
+    ].join('\n');
+    assert.equal(isDesktopDeliveryCommand(multiLineDocDesktop), false);
+    assert.equal(
+      runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: multiLineDocDesktop } } }, stateDir).decision,
+      'allow',
+    );
+
+    const psCallBypassGuard = evaluateStudioGuard({
+      cwd: proj,
+      toolCall: { name: 'run_command', args: { CommandLine: '& "git" push --force' } },
+    });
+    assert.equal(psCallBypassGuard.decision, 'deny');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v1.7.0 漏洞 8 红队：熔断期死锁装机/git tag/git push/gh release、放行只读 tag，并严防旧回执洗白', () => {
+  const sb = makeSandbox('studio-gate-v17-v8-');
+  const proj = join(sb, 'demo-cb-hardened');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+
+    const preTripRobot = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        scope: 'full-accept',
+        commandArgs: ['node', 'scripts/e2e-robot.mjs'],
+      }),
+    );
+    assert.equal(preTripRobot.ok, true);
+
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn main() { println!("cb-v8"); }\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
+
+    for (let i = 0; i < 3; i++) {
+      assert.equal(runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir).decision, 'continue');
+    }
+    assert.deepEqual(runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir), {});
+    const cbFile = join(proj, '.audit', 'gate-circuit-breaker.json');
+    assert.equal(existsSync(cbFile), true);
+
+    for (const blockedDuringCb of [
+      'adb install -r app-release.apk',
+      'demo-setup.exe /VERYSILENT',
+      'git tag v1.7.0',
+      'git tag -a v1.7.0 -m "release"',
+      'git push origin main',
+      'gh release create v1.7.0',
+    ]) {
+      const r = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: blockedDuringCb } } }, stateDir);
+      assert.equal(r.decision, 'deny', `circuit breaker must block: ${blockedDuringCb}`);
+      assert.match(r.reason, /熔断红灯未解除/);
+    }
+
+    for (const readonlyTag of ['git tag', 'git tag -l', 'git tag --list', 'gh release list']) {
+      const r = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: readonlyTag } } }, stateDir);
+      assert.equal(r.decision, 'allow', `circuit breaker must allow read-only: ${readonlyTag}`);
+    }
+
+    writeEngineGreenDocs(proj, 'task-cb-wash');
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+
+    const staleReceiptBeforeTrip = JSON.parse(readFileSync(join(proj, '.audit', 'runtime-verify-full-accept.json'), 'utf8'));
+    const stNow = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    staleReceiptBeforeTrip.verifiedAtMs = stNow.circuitBreaker.trippedAt - 5000;
+    staleReceiptBeforeTrip.treeDigest = null;
+    staleReceiptBeforeTrip.integritySig = signReceiptPayload(staleReceiptBeforeTrip);
+    writeFileSync(join(proj, '.audit', 'runtime-verify-full-accept.json'), JSON.stringify(staleReceiptBeforeTrip, null, 2), 'utf8');
+
+    const blockWash = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
+    assert.equal(blockWash.decision, 'continue');
+    assert.match(blockWash.reason, /熔断防洗白锁|RECEIPT_STALE/);
+    assert.equal(existsSync(cbFile), true);
+
+    const postTripRobot = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        scope: 'full-accept',
+        commandArgs: ['node', 'scripts/e2e-robot.mjs'],
+      }),
+    );
+    assert.equal(postTripRobot.ok, true, JSON.stringify(postTripRobot));
+    assert.equal(postTripRobot.receipt.schema, 4);
+    assert.ok(postTripRobot.receipt.verifiedAtMs > stNow.circuitBreaker.trippedAt);
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+
+    const stopCleared = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
+    assert.deepEqual(stopCleared, {});
+    assert.equal(existsSync(cbFile), false);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('P0-1 & P0-2 渗透回归：深递归 HMAC 防篡改 qaAudit、旧报告重放封杀、Android --note 伪造、未来时间戳与报告哈希锁定', () => {
+  const sb = makeSandbox('studio-gate-p0-12-');
+  const proj = join(sb, 'demo-p0-12');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+
+    const okRun = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        scope: 'full-accept',
+        commandArgs: ['node', 'scripts/e2e-robot.mjs'],
+      }),
+    );
+    assert.equal(okRun.ok, true, JSON.stringify(okRun));
+    assert.equal(okRun.receipt.schema, 4);
+    assert.ok(okRun.receipt.qaReportSha256s && Object.keys(okRun.receipt.qaReportSha256s).length > 0);
+    assert.equal(verifyReceiptSignature(okRun.receipt), true);
+
+    const tamperedQaAudit = JSON.parse(JSON.stringify(okRun.receipt));
+    tamperedQaAudit.qaAudit.violationCount = 9;
+    assert.equal(verifyReceiptSignature(tamperedQaAudit), false, 'P0-1: nested qaAudit.violationCount tampering must break HMAC');
+
+    const tamperedShaMap = JSON.parse(JSON.stringify(okRun.receipt));
+    const firstKey = Object.keys(tamperedShaMap.qaReportSha256s)[0];
+    tamperedShaMap.qaReportSha256s[firstKey] = '0'.repeat(64);
+    assert.equal(verifyReceiptSignature(tamperedShaMap), false, 'P0-1: nested qaReportSha256s tampering must break HMAC');
+
+    const reportAbs = okRun.receipt.qaReportPaths[0];
+    const origReportText = readFileSync(reportAbs, 'utf8');
+    writeFileSync(reportAbs, origReportText + '\n ', 'utf8');
+    const denyTamperedReport = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } },
+      stateDir,
+    );
+    assert.equal(denyTamperedReport.decision, 'deny');
+    assert.match(denyTamperedReport.reason, /QA_REPORT_SHA_MISMATCH/);
+    writeFileSync(reportAbs, origReportText, 'utf8');
+
+    const futureReceipt = JSON.parse(JSON.stringify(okRun.receipt));
+    futureReceipt.verifiedAtMs = Date.now() + 5 * 60 * 1000;
+    futureReceipt.integritySig = signReceiptPayload(futureReceipt);
+    writeFileSync(join(proj, '.audit', 'runtime-verify-full-accept.json'), JSON.stringify(futureReceipt, null, 2), 'utf8');
+    const denyFuture = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } },
+      stateDir,
+    );
+    assert.equal(denyFuture.decision, 'deny');
+    assert.match(denyFuture.reason, /RECEIPT_FUTURE_TIMESTAMP/);
+
+    const oldReportRel = '.audit/evidence/old-cached-report.json';
+    const oldReportAbs = join(proj, oldReportRel);
+    writeFileSync(oldReportAbs, origReportText, 'utf8');
+    const pastSec = (Date.now() - 5000) / 1000;
+    utimesSync(oldReportAbs, pastSec, pastSec);
+    writeFileSync(
+      join(proj, 'scripts', 'replay-only-robot.mjs'),
+      `console.log('STUDIO_QA_REPORT=${oldReportRel}');\nconsole.log('REPLAY_DONE');\n`,
+      'utf8',
+    );
+    const replayAttempt = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'desktop',
+        platformExplicit: true,
+        scope: 'platform',
+        reportPaths: [oldReportRel],
+        commandArgs: ['node', 'scripts/replay-only-robot.mjs'],
+      }),
+    );
+    assert.equal(replayAttempt.ok, false);
+    assert.equal(replayAttempt.error, 'MISSING_STRUCTURED_QA_REPORT');
+
+    writeFileSync(
+      join(proj, 'scripts', 'android-note-spoof.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-spoof-android.json' }),
+      'utf8',
+    );
+    const noteSpoof = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'android',
+        platformExplicit: true,
+        scope: 'platform',
+        commandArgs: ['node', 'scripts/android-note-spoof.mjs', '--note', 'adb shell am instrument'],
+      }),
+    );
+    assert.equal(noteSpoof.ok, false);
+    assert.equal(noteSpoof.error, 'ANDROID_RUNTIME_EVIDENCE_MISSING');
+
+    const tamperEvidenceWrite = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'write_file', args: { Path: join(proj, '.audit', 'evidence', 'forged.json') } } },
+      stateDir,
+    );
+    assert.equal(tamperEvidenceWrite.decision, 'deny');
+    assert.match(tamperEvidenceWrite.reason, /防篡改/);
+
+    const tamperEvidenceShell = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'sc .audit/evidence/forged.json "{}"' } } },
+      stateDir,
+    );
+    assert.equal(tamperEvidenceShell.decision, 'deny');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('P0-3 & P0-4 渗透回归：递归剥壳、全局参数跳读、--grep 放行、pnpm exec playwright 放行与 bash 单测套壳必拦', () => {
+  const sb = makeSandbox('studio-gate-p0-34-');
+  const proj = join(sb, 'demo-p0-34');
+  try {
+    mkdirSync(join(proj, 'scripts'), { recursive: true });
+    writeFileSync(join(proj, 'package.json'), '{"name":"demo-p0-34","scripts":{"test":"node --test"}}\n', 'utf8');
+    writeFileSync(join(proj, 'scripts', 'e2e-robot.mjs'), 'console.log("real");\n', 'utf8');
+    writeFileSync(join(proj, 'scripts', 'u.sh'), '#!/usr/bin/env bash\nset -e\ncargo test --workspace\n', 'utf8');
+    writeFileSync(join(proj, 'scripts', 'py-doc-only.py'), '"""\nonly docstring comment\n"""\n', 'utf8');
+    writeFileSync(join(proj, 'scripts', 'empty.bat'), '@echo off\n:: just a bat comment\nREM another comment\n', 'utf8');
+
+    for (const unitBypass of [
+      'npx node --test',
+      'pnpm exec node -e "1"',
+      'pnpm --filter app exec vitest run',
+      'npm exec vitest',
+      'cargo +nightly test -p robot-core',
+      'cargo --manifest-path Cargo.toml test',
+      'go -C sub test ./...',
+      'flutter -d win test',
+      'node -r ./p.js --test',
+      'node -r ./p.js -e "1"',
+      'powershell -enc SQBFAFgA',
+      'pwsh -EncodedCommand SQBFAFgA',
+    ]) {
+      const r = classifyVerifyCommand(unitBypass, [], proj);
+      assert.equal(r.ok, false, `must reject unit/inline bypass: ${unitBypass}`);
+      assert.equal(r.code, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY', `expected UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY for ${unitBypass}, got ${r.code}`);
+    }
+
+    assert.equal(classifyVerifyCommand('true', [], proj).code, 'WEAK_COMMAND_REJECTED');
+
+    for (const skipBypass of [
+      'pytest tests/e2e_robot.py --deselect tests/e2e_robot.py::test_a',
+      'npx playwright test --grep-invert flaky',
+      'node scripts/e2e-robot.mjs --ignore-glob "*.slow"',
+      'node scripts/e2e-robot.mjs -skip auth',
+      'pytest tests/e2e_robot.py -m "not slow"',
+      './gradlew build -x :app:testDebugUnitTest',
+      './gradlew test -x connectedDebugAndroidTest',
+    ]) {
+      const r = classifyVerifyCommand(skipBypass, [], proj);
+      assert.equal(r.ok, false, `must reject skip filter: ${skipBypass}`);
+      assert.equal(r.code, 'CLI_SKIP_FILTER_REJECTED', `expected CLI_SKIP_FILTER_REJECTED for ${skipBypass}, got ${r.code}`);
+    }
+
+    assert.deepEqual(classifyVerifyCommand('npx playwright test --grep login', [], proj), { ok: true });
+    assert.deepEqual(classifyVerifyCommand('pnpm exec playwright test --grep login', [], proj), { ok: true });
+
+    assert.equal(validateRobotSuiteEntry(proj, 'pnpm exec playwright test').ok, true);
+    assert.equal(validateRobotSuiteEntry(proj, 'yarn exec playwright test').ok, true);
+    assert.equal(validateRobotSuiteEntry(proj, 'ls playwright test').ok, false);
+    assert.equal(validateRobotSuiteEntry(proj, 'pwd ; ls scripts/e2e-robot.mjs').ok, false);
+
+    const shWrap = validateRobotSuiteEntry(proj, 'bash scripts/u.sh');
+    assert.equal(shWrap.ok, false);
+    assert.equal(shWrap.code, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
+
+    assert.equal(validateRobotSuiteEntry(proj, 'python scripts/py-doc-only.py').code, 'EMPTY_ROBOT_SCRIPT');
+    assert.equal(validateRobotSuiteEntry(proj, 'scripts/empty.bat').code, 'EMPTY_ROBOT_SCRIPT');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('P0-5 & P1-1 渗透回归：多行变量/Join-Path/cpi/robocopy/Start-Process/Compress-Archive、纯 HTML 不误杀、gh -R 与损坏熔断 Fail-Closed', () => {
+  const sb = makeSandbox('studio-gate-p05-p11-');
+  const proj = join(sb, 'demo-p05-p11');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+
+    for (const liveCmd of [
+      'Start-Process msiexec -ArgumentList "/i demo.msi /qn"',
+      'saps adb -ArgumentList "install -r app.apk"',
+      'robocopy target\\release "C:\\Program Files\\Demo" /E',
+      'xcopy dist "C:\\Program Files\\Demo" /E /I',
+      'cpi target/release/a.exe "C:\\Program Files\\Demo\\a.exe"',
+      'mi target/release/a.exe "C:\\Program Files\\Demo\\a.exe"',
+      'Copy-Item -Path target/release/a.exe "C:\\Program Files\\Demo\\a.exe"',
+      '$exe = "target/release/a.exe"\n$dst = "C:\\Program Files\\Demo\\a.exe"\nCopy-Item $exe $dst',
+      '$d = "C:\\Program Files\\Demo"\n$dst = Join-Path $d "a.exe"\nCopy-Item target/release/a.exe $dst',
+      'Copy-Item target/release/a.exe (Join-Path "C:\\Program Files\\Demo" "a.exe")',
+      'EXE=target/release/a.exe\nDST="/opt/demo/a.exe"\ncp "$EXE" "$DST"',
+    ]) {
+      const hit = isLiveInstallOrDeployCommand(liveCmd, proj);
+      assert.equal(hit.hit, true, `must detect live install/deploy: ${liveCmd}`);
+    }
+
+    for (const desktopCmd of [
+      'Copy-Item target\\release "$env:USERPROFILE\\Desktop\\app" -Recurse',
+      'Compress-Archive -Path target/release/a.exe -DestinationPath "$env:USERPROFILE\\Desktop\\a.zip"',
+      'cpi target/release/a.exe "$env:USERPROFILE\\Desktop\\a.exe"',
+    ]) {
+      assert.equal(isDesktopDeliveryCommand(desktopCmd), true, `must detect desktop delivery: ${desktopCmd}`);
+    }
+
+    for (const benignHtmlCmd of [
+      '[System.IO.File]::Copy("dist/manual.html", "$env:USERPROFILE\\Desktop\\manual.html", $true)',
+      'Copy-Item dist/v1.7.0/manual.html "$env:USERPROFILE\\Desktop\\manual.html"',
+      '$desktop = [Environment]::GetFolderPath(\'Desktop\')\nCopy-Item dist/v1.7.0/manual.html (Join-Path $desktop "manual.html")',
+    ]) {
+      assert.equal(isDesktopDeliveryCommand(benignHtmlCmd), false, `must not false-positive HTML doc copy: ${benignHtmlCmd}`);
+    }
+
+    assert.equal(GATE_SHELL_WRITE_RE.source, GUARD_SHELL_WRITE_RE.source, 'delivery-gate and universal-guard write regex must stay in sync');
+    for (const psAliasTamper of [
+      'ri .audit/gate-circuit-breaker.json',
+      'sc .audit/verify-pass-t1.json "{}"',
+      'ac .audit/verify-pass-t1.json "x"',
+      'clc .audit/runtime-verify-full-accept.json',
+      'cpi tmp.json .audit/verify-pass-t1.json',
+      'mi tmp.json .audit/verify-pass-t1.json',
+      'rni .audit/gate-circuit-breaker.json old.json',
+    ]) {
+      assert.equal(
+        runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: psAliasTamper } } }, stateDir).decision,
+        'deny',
+        `delivery-gate must block PS alias tamper: ${psAliasTamper}`,
+      );
+      assert.equal(
+        evaluateStudioGuard({ cwd: proj, toolCall: { name: 'run_command', args: { CommandLine: psAliasTamper } } }).decision,
+        'deny',
+        `universal-guard must block PS alias tamper: ${psAliasTamper}`,
+      );
+    }
+
+    writeFileSync(join(proj, '.audit', 'gate-circuit-breaker.json'), '{broken-json', 'utf8');
+    const denyGhRepoCreate = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'gh -R owner/repo release create v1.7.0' } } },
+      stateDir,
+    );
+    assert.equal(denyGhRepoCreate.decision, 'deny');
+    assert.match(denyGhRepoCreate.reason, /熔断红灯未解除/);
+
+    const allowGhRepoList = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'gh -R owner/repo release list' } } },
+      stateDir,
+    );
+    assert.equal(allowGhRepoList.decision, 'allow');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('P0-WinSpawn 回归：Windows Node v24 下 --run-verified 安全执行 npm run verify:accept 及 .cmd 并显式暴露 SPAWN_ERROR', () => {
+  const sb = makeSandbox('studio-gate-win-spawn-');
+  const proj = join(sb, 'demo space app');
+  const stateDir = join(sb, 'states');
+  try {
+    mkdirSync(join(proj, 'scripts'), { recursive: true });
+    mkdirSync(join(proj, '.agents', 'skills', 'verify-demo'), { recursive: true });
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    writeFileSync(
+      join(proj, 'scripts', 'e2e-robot.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-npm-accept.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'demo-space-app',
+          scripts: {
+            test: 'node --test',
+            'verify:accept': 'node scripts/e2e-robot.mjs',
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, '.agents', 'studio-project.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          projectName: 'demo-space-app',
+          techStack: ['Node.js / JavaScript'],
+          platforms: ['Desktop'],
+          commands: {
+            test: ['npm test'],
+            robot: { desktop: ['npm run verify:accept'] },
+            fullAccept: ['npm run verify:accept'],
+          },
+          verifySkill: { name: 'verify-demo', skillMdRel: '.agents/skills/verify-demo/SKILL.md' },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    initGitRepo(proj);
+
+    const npmCli = runVerifiedCli(
+      ['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'npm', 'run', 'verify:accept'],
+      stateDir,
+    );
+    assert.equal(npmCli.status, 0, `npm run verify:accept must succeed on Windows Node v24:\nSTDOUT:\n${npmCli.stdout}\nSTDERR:\n${npmCli.stderr}`);
+    const parsedNpm = JSON.parse(npmCli.stdout);
+    assert.equal(parsedNpm.ok, true);
+    assert.equal(parsedNpm.receipt.schema, 4);
+    assert.equal(parsedNpm.receipt.qaAudit?.ok, true);
+    assert.equal(parsedNpm.receipt.qaAudit?.violationCount, 0);
+    assert.equal(verifyReceiptSignature(parsedNpm.receipt), true);
+
+    if (process.platform === 'win32') {
+      writeFileSync(
+        join(proj, 'scripts', 'robot-desktop.cmd'),
+        '@echo off\r\nnode scripts\\e2e-robot.mjs --out .audit/evidence/qa-cmd-accept.json\r\n',
+        'utf8',
+      );
+      const cmdRes = runVerifiedCli(
+        ['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'scripts\\robot-desktop.cmd'],
+        stateDir,
+      );
+      assert.equal(cmdRes.status, 0, `direct .cmd robot must not hit EINVAL:\n${cmdRes.stdout}\n${cmdRes.stderr}`);
+      const parsedCmd = JSON.parse(cmdRes.stdout);
+      assert.equal(parsedCmd.ok, true);
+      assert.equal(parsedCmd.receipt.schema, 4);
+
+      const receiptFile = join(proj, '.audit', 'runtime-verify-full-accept-desktop.json');
+      for (const badPayload of [
+        'x"&echo INJECTED&rem',
+        '%COMSPEC%',
+        'a&echo INJECTED',
+        'a|echo INJECTED',
+        'a>x',
+        'a\r\nb',
+      ]) {
+        rmSync(receiptFile, { force: true });
+        const injRes = runVerifiedCli(
+          ['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'npm', 'run', 'verify:accept', '--', '--tag', badPayload],
+          stateDir,
+        );
+        assert.equal(injRes.status, 2, `BatBadBut payload must fail-closed with exit 2: ${JSON.stringify(badPayload)}`);
+        const parsedInj = JSON.parse(injRes.stdout);
+        assert.equal(parsedInj.ok, false);
+        assert.equal(parsedInj.error, 'UNSAFE_WIN_CMD_ARG');
+        assert.match(String(injRes.stderr || ''), /UNSAFE_WIN_CMD_ARG/);
+        assert.doesNotMatch(`${injRes.stdout}\n${injRes.stderr}`, /INJECTED/);
+        assert.equal(existsSync(receiptFile), false);
+      }
+    }
+
+    const badSpawn = runVerifiedCli(
+      ['--scope', 'platform', '--platform', 'desktop', '--project', proj, '--', 'nonexistent-robot-bin-xyz-9999', '--run'],
+      stateDir,
+    );
+    assert.notEqual(badSpawn.status, 0);
+    const parsedBad = JSON.parse(badSpawn.stdout);
+    assert.equal(parsedBad.ok, false);
+    assert.match(String(parsedBad.receipt?.error || ''), /^SPAWN_ERROR_/);
+    assert.match(String(parsedBad.receipt?.stderrTail || ''), /\[SPAWN_ERROR\]/);
+    assert.match(String(badSpawn.stderr || ''), /\[SPAWN_ERROR\]/);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('P0-FatalOutput 回归：合法 QA 报告内红队预期非零 exitCode 不误杀，报告外或 stderr 真实致命输出仍 100% 拦死', () => {
+  const sb = makeSandbox('studio-gate-fatal-out-');
+  const proj = join(sb, 'demo-fatal-out');
+  const stateDir = join(sb, 'states');
+  try {
+    mkdirSync(join(proj, 'scripts'), { recursive: true });
+    mkdirSync(join(proj, '.agents', 'skills', 'verify-demo'), { recursive: true });
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+
+    writeFileSync(
+      join(proj, 'scripts', 'e2e-robot.mjs'),
+      `import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+const mode = process.argv[2] || 'clean';
+const reportRel = '.audit/evidence/qa-redteam-report.json';
+const reportAbs = resolve(process.cwd(), reportRel);
+const report = {
+  schema: 1,
+  ok: true,
+  status: 'PASS',
+  verdict: 'PASS',
+  platform: 'desktop',
+  finishedAt: new Date().toISOString(),
+  runNonce: Math.random().toString(16).slice(2),
+  exitCode: 0,
+  passed: 3,
+  failed: 0,
+  durationMs: 260,
+  telemetry: { totalBackendReqs: 10, resolvedCount: 10, unresolvedCount: 0 },
+  runtimeEvidence: { processLaunched: true, windowVisible: true },
+  cases: [
+    { name: 'normal-flow', status: 'PASS', ok: true, durationMs: 80 },
+    { name: 'redteam-c4-expected-block', status: 'PASS', ok: true, expectedBlock: { exitCode: 2 }, durationMs: 90 },
+    { name: 'redteam-c5-expected-block', status: 'PASS', ok: true, expectedBlock: { exitCode: 1 }, durationMs: 90 },
+  ],
+  metrics: { launchMs: 80, worstTop3Ms: [90, 90, 80] },
+  anomalies: [],
+};
+const serialized = JSON.stringify(report, null, 2);
+if (mode !== 'no-report-fatal') {
+  mkdirSync(dirname(reportAbs), { recursive: true });
+  writeFileSync(reportAbs, serialized + '\\n', 'utf8');
+  console.log('STUDIO_QA_REPORT=' + reportRel);
+  console.log(serialized);
+}
+if (mode === 'stderr-fatal') {
+  console.error('UnhandledPromiseRejection: boom');
+} else if (mode === 'stdout-outside-fatal') {
+  console.log('background worker crashed with exitCode=1');
+} else if (mode === 'no-report-fatal') {
+  console.log('child exited with exitCode=1');
+}
+`,
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'demo-fatal-out',
+          scripts: {
+            test: 'node --test',
+            'verify:accept': 'node scripts/e2e-robot.mjs',
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, '.agents', 'studio-project.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          projectName: 'demo-fatal-out',
+          techStack: ['Node.js / JavaScript'],
+          platforms: ['Desktop'],
+          commands: {
+            test: ['npm test'],
+            robot: { desktop: ['node scripts/e2e-robot.mjs'] },
+            fullAccept: ['node scripts/e2e-robot.mjs'],
+          },
+          verifySkill: { name: 'verify-demo', skillMdRel: '.agents/skills/verify-demo/SKILL.md' },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    initGitRepo(proj);
+
+    const cleanRes = runVerifiedCli(
+      ['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', 'scripts/e2e-robot.mjs', 'clean'],
+      stateDir,
+    );
+    assert.equal(cleanRes.status, 0, `expected green with red-team JSON in stdout:\n${cleanRes.stdout}\n${cleanRes.stderr}`);
+    const parsedClean = JSON.parse(cleanRes.stdout);
+    assert.equal(parsedClean.ok, true);
+    assert.equal(parsedClean.receipt.schema, 4);
+    assert.equal(parsedClean.receipt.fatalOutputHit, false);
+    assert.equal(parsedClean.receipt.qaAudit?.ok, true);
+    assert.equal(parsedClean.receipt.qaAudit?.violationCount, 0);
+    assert.equal(verifyReceiptSignature(parsedClean.receipt), true);
+
+    for (const badMode of ['stderr-fatal', 'stdout-outside-fatal', 'no-report-fatal']) {
+      const badRes = runVerifiedCli(
+        ['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', 'scripts/e2e-robot.mjs', badMode],
+        stateDir,
+      );
+      assert.notEqual(badRes.status, 0, `${badMode} must be rejected`);
+      const parsedBad = JSON.parse(badRes.stdout);
+      assert.equal(parsedBad.ok, false);
+      assert.equal(parsedBad.receipt.fatalOutputHit, true, `${badMode} must mark fatalOutputHit=true`);
+      assert.equal(parsedBad.receipt.error, 'FATAL_ERROR_IN_OUTPUT', `${badMode} must record FATAL_ERROR_IN_OUTPUT`);
+    }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v1.7.0 发版死锁回归：同机器人双登 all 与 desktop 签发 full-accept 放行 gh release create，且多端下绝不伪覆 android', () => {
+  const sb = makeSandbox('studio-gate-dual-reg-');
+  const singleProj = join(sb, 'demo-single-dual-reg');
+  const multiProj = join(sb, 'demo-multi-dual-reg');
+  const stateDir = join(sb, 'states');
+  try {
+    mkdirSync(join(singleProj, 'scripts'), { recursive: true });
+    mkdirSync(join(singleProj, 'src-tauri', 'target', 'release'), { recursive: true });
+    mkdirSync(join(singleProj, '.agents', 'skills', 'verify-single'), { recursive: true });
+    mkdirSync(join(singleProj, '.audit'), { recursive: true });
+    writeFileSync(join(singleProj, 'src-tauri', 'tauri.conf.json'), '{"productName":"single-app"}\n', 'utf8');
+    writeFileSync(join(singleProj, 'src-tauri', 'target', 'release', 'single-app.exe'), 'BIN', 'utf8');
+    writeFileSync(
+      join(singleProj, 'scripts', 'e2e-robot.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-single.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(singleProj, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'demo-single-dual-reg',
+          scripts: {
+            test: 'node --test',
+            'verify:accept': 'node scripts/e2e-robot.mjs',
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(singleProj, '.agents', 'studio-project.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          projectName: 'demo-single-dual-reg',
+          techStack: ['Node.js / JavaScript'],
+          platforms: ['Desktop'],
+          commands: {
+            test: ['npm test'],
+            robot: {
+              all: ['npm run verify:accept'],
+              desktop: ['npm run verify:accept'],
+            },
+            fullAccept: ['npm run verify:accept'],
+          },
+          verifySkill: { name: 'verify-single', skillMdRel: '.agents/skills/verify-single/SKILL.md' },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    initGitRepo(singleProj);
+    writeEngineGreenDocs(singleProj, 'task-single-rel');
+
+    const singleRun = runVerifiedCli(
+      ['--scope', 'full-accept', '--project', singleProj, '--', 'npm', 'run', 'verify:accept'],
+      stateDir,
+    );
+    assert.equal(singleRun.status, 0, `${singleRun.stdout}\n${singleRun.stderr}`);
+    assert.equal(existsSync(join(singleProj, '.audit', 'runtime-verify-full-accept.json')), true);
+    const singleReceipt = JSON.parse(readFileSync(join(singleProj, '.audit', 'runtime-verify-full-accept.json'), 'utf8'));
+    assert.equal(singleReceipt.platform, 'full-accept');
+    assert.deepEqual(singleReceipt.coveredPlatforms, ['desktop']);
+
+    const allowGhRel = runGate(
+      'pre-tool',
+      { workspacePaths: [singleProj], toolCall: { name: 'run_command', args: { CommandLine: 'gh release create v1.7.0' } } },
+      stateDir,
+    );
+    assert.equal(allowGhRel.decision, 'allow', `gh release create should allow: ${allowGhRel.reason}`);
+
+    const allowDesktopCopy = runGate(
+      'pre-tool',
+      {
+        workspacePaths: [singleProj],
+        toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item src-tauri/target/release/single-app.exe $env:USERPROFILE\\Desktop\\single-app.exe' } },
+      },
+      stateDir,
+    );
+    assert.equal(allowDesktopCopy.decision, 'allow', `desktop delivery should allow: ${allowDesktopCopy.reason}`);
+
+    mkdirSync(join(multiProj, 'scripts'), { recursive: true });
+    mkdirSync(join(multiProj, 'src-tauri'), { recursive: true });
+    mkdirSync(join(multiProj, 'android'), { recursive: true });
+    mkdirSync(join(multiProj, '.agents', 'skills', 'verify-multi'), { recursive: true });
+    mkdirSync(join(multiProj, '.audit'), { recursive: true });
+    writeFileSync(join(multiProj, 'src-tauri', 'tauri.conf.json'), '{"productName":"multi-app"}\n', 'utf8');
+    writeFileSync(join(multiProj, 'android', 'build.gradle'), 'plugins {}\n', 'utf8');
+    writeFileSync(
+      join(multiProj, 'scripts', 'e2e-robot.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-multi-desktop.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(multiProj, 'scripts', 'android-e2e-robot.mjs'),
+      makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/qa-multi-android.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(multiProj, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'demo-multi-dual-reg',
+          scripts: {
+            test: 'node --test',
+            'verify:accept': 'node scripts/e2e-robot.mjs',
+            'robot:android': 'node scripts/android-e2e-robot.mjs',
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(multiProj, '.agents', 'studio-project.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          projectName: 'demo-multi-dual-reg',
+          techStack: ['Tauri', 'Android'],
+          platforms: ['Desktop', 'Android'],
+          commands: {
+            test: ['npm test'],
+            robot: {
+              all: ['npm run verify:accept'],
+              desktop: ['npm run verify:accept'],
+              android: ['node scripts/android-e2e-robot.mjs'],
+            },
+          },
+          verifySkill: { name: 'verify-multi', skillMdRel: '.agents/skills/verify-multi/SKILL.md' },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    initGitRepo(multiProj);
+
+    const multiDeskRun = runVerifiedCli(
+      ['--scope', 'full-accept', '--platform', 'all', '--project', multiProj, '--', 'npm', 'run', 'verify:accept'],
+      stateDir,
+    );
+    assert.equal(multiDeskRun.status, 0, `${multiDeskRun.stdout}\n${multiDeskRun.stderr}`);
+    const multiDeskReceipt = JSON.parse(readFileSync(join(multiProj, '.audit', 'runtime-verify-full-accept.json'), 'utf8'));
+    assert.deepEqual(multiDeskReceipt.coveredPlatforms, ['desktop']);
+
+    const denyMultiRelBeforeAndroid = runGate(
+      'pre-tool',
+      { workspacePaths: [multiProj], toolCall: { name: 'run_command', args: { CommandLine: 'gh release create v1.7.0' } } },
+      stateDir,
+    );
+    assert.equal(denyMultiRelBeforeAndroid.decision, 'deny');
+    assert.match(denyMultiRelBeforeAndroid.reason, /full-accept-android|android/i);
+
+    const multiAndroidRun = runVerifiedCli(
+      ['--scope', 'full-accept', '--project', multiProj, '--', 'node', 'scripts/android-e2e-robot.mjs'],
+      stateDir,
+    );
+    assert.equal(multiAndroidRun.status, 0, `${multiAndroidRun.stdout}\n${multiAndroidRun.stderr}`);
+    assert.equal(existsSync(join(multiProj, '.audit', 'runtime-verify-full-accept-android.json')), true);
+
+    const allowMultiRelAfterBoth = runGate(
+      'pre-tool',
+      { workspacePaths: [multiProj], toolCall: { name: 'run_command', args: { CommandLine: 'gh release create v1.7.0' } } },
+      stateDir,
+    );
+    assert.equal(allowMultiRelAfterBoth.decision, 'allow', `release after both platforms should allow: ${allowMultiRelAfterBoth.reason}`);
+
+    const isoProj = join(sb, 'demo-multi-isolation-abc');
+    mkdirSync(join(isoProj, 'scripts'), { recursive: true });
+    mkdirSync(join(isoProj, 'src-tauri'), { recursive: true });
+    mkdirSync(join(isoProj, 'server'), { recursive: true });
+    mkdirSync(join(isoProj, '.agents', 'skills', 'verify-iso'), { recursive: true });
+    mkdirSync(join(isoProj, '.audit'), { recursive: true });
+    writeFileSync(join(isoProj, 'src-tauri', 'tauri.conf.json'), '{"productName":"iso-app"}\n', 'utf8');
+    writeFileSync(join(isoProj, 'server', 'api-server.bin'), 'SERVER_BIN', 'utf8');
+    writeFileSync(
+      join(isoProj, 'scripts', 'robot-desktop.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-iso-desktop.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(isoProj, 'scripts', 'robot-server.mjs'),
+      makeCompliantRobotScript({ platform: 'server', reportRel: '.audit/evidence/qa-iso-server.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(isoProj, 'scripts', 'verify-all.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-iso-all.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(isoProj, '.agents', 'studio-project.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          projectName: 'demo-multi-isolation-abc',
+          techStack: ['Tauri', 'Express'],
+          platforms: ['Desktop', 'Server'],
+          commands: {
+            robot: {
+              all: ['node scripts/verify-all.mjs'],
+              desktop: ['node scripts/robot-desktop.mjs'],
+              server: ['node scripts/robot-server.mjs'],
+            },
+          },
+          verifySkill: { name: 'verify-iso', skillMdRel: '.agents/skills/verify-iso/SKILL.md' },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    initGitRepo(isoProj);
+
+    const vulnA = runVerifiedCli(
+      [
+        '--scope',
+        'full-accept',
+        '--platform',
+        'all',
+        '--artifact',
+        join(isoProj, 'server', 'api-server.bin'),
+        '--project',
+        isoProj,
+        '--',
+        'node',
+        'scripts/robot-desktop.mjs',
+      ],
+      stateDir,
+    );
+    assert.equal(vulnA.status, 2);
+    assert.equal(JSON.parse(vulnA.stdout).error, 'PLATFORM_SUITE_MISMATCH');
+
+    const vulnAGeneral = runVerifiedCli(
+      [
+        '--scope',
+        'full-accept',
+        '--platform',
+        'all',
+        '--artifact',
+        join(isoProj, 'server', 'api-server.bin'),
+        '--project',
+        isoProj,
+        '--',
+        'node',
+        'scripts/verify-all.mjs',
+      ],
+      stateDir,
+    );
+    assert.equal(vulnAGeneral.status, 2);
+    assert.equal(JSON.parse(vulnAGeneral.stdout).error, 'PLATFORM_SUITE_MISMATCH');
+
+    const vulnB = runVerifiedCli(
+      ['--scope', 'full-accept', '--platform', 'all', '--project', isoProj, '--', 'node', 'scripts/robot-desktop.mjs'],
+      stateDir,
+    );
+    assert.equal(vulnB.status, 2);
+    assert.equal(JSON.parse(vulnB.stdout).error, 'PLATFORM_SUITE_MISMATCH');
+
+    const vulnBGeneralToServer = runVerifiedCli(
+      ['--scope', 'full-accept', '--platform', 'server', '--project', isoProj, '--', 'node', 'scripts/verify-all.mjs'],
+      stateDir,
+    );
+    assert.equal(vulnBGeneralToServer.status, 2);
+    assert.equal(JSON.parse(vulnBGeneralToServer.stdout).error, 'PLATFORM_SUITE_MISMATCH');
+
+    const vulnC = runVerifiedCli(
+      ['--scope', 'full-accept', '--project', isoProj, '--', 'node', 'scripts/verify-all.mjs'],
+      stateDir,
+    );
+    assert.equal(vulnC.status, 0, `${vulnC.stdout}\n${vulnC.stderr}`);
+    const vulnCReceipt = JSON.parse(readFileSync(join(isoProj, '.audit', 'runtime-verify-full-accept.json'), 'utf8'));
+    assert.deepEqual(vulnCReceipt.coveredPlatforms, []);
+
+    const denyReleaseOnlyVerifyAll = runGate(
+      'pre-tool',
+      { workspacePaths: [isoProj], toolCall: { name: 'run_command', args: { CommandLine: 'gh release create v1.7.0' } } },
+      stateDir,
+    );
+    assert.equal(denyReleaseOnlyVerifyAll.decision, 'deny');
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

@@ -361,7 +361,7 @@ function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript }) {
   const existingPost = Array.isArray(settings.hooks.PostToolUse) ? settings.hooks.PostToolUse : [];
   const filteredPost = existingPost.filter((entry) => !isStudioHookEntry(entry));
   filteredPost.push({
-    matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task',
+    matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|SendMessage',
     hooks: [{ type: 'command', command: `node "${hostGateScript}" --event post-tool --host claude`, timeout: 8 }],
   });
   settings.hooks.PostToolUse = filteredPost;
@@ -1216,7 +1216,7 @@ if (isMainEntry(import.meta.url)) {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.help) {
       console.log([
-        '猛人大师研发工坊 · 全平台多软件一键安装器 (v1.6.0)',
+        '猛人大师研发工坊 · 全平台多软件一键安装器 (v1.7.0)',
         '用法: node scripts/install-universal.mjs [选项]',
         '  --action  install | status | uninstall | export-web (默认: install)',
         `  --target  auto | all | ${SUPPORTED_TARGETS.join(',')} (默认: auto 自动识别本机已装软件)`,

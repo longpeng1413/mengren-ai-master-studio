@@ -12,13 +12,13 @@ function isTauriWorkspace(dir) {
 }
 
 const PROTECTED_GATE_EVIDENCE_RE =
-  /(?:verify-pass-|verify-latest-|delivery-qualified-|runtime-verify-|gate-circuit-breaker\.json|studio-gate-states)/i;
+  /(?:verify-pass-|verify-latest-|delivery-qualified-|runtime-verify-|gate-circuit-breaker\.json|studio-gate-states|\.audit[\\/]evidence[\\/][^\\/\s"']+\.json)/i;
 const PROTECTED_HOOK_CONFIG_RE =
   /(?:\.gemini[\\/]config[\\/](?:hooks\.json|tools[\\/]studio-)|\.claude[\\/](?:settings\.json|tools[\\/]studio-)|\.cursor[\\/](?:hooks\.json|tools[\\/]studio-))/i;
 const PROTECTED_PROJECT_PROFILE_DELETE_RE =
-  /(?:Remove-Item|\brm\b|\bdel\b|\berase\b|unlink(?:Sync)?|rmSync|os\.(?:remove|unlink))[^\r\n]*studio-project\.json/i;
-const SHELL_EXPLICIT_WRITE_RE =
-  /(?:Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content|Rename-Item|Move-Item|Copy-Item|\brm\b|\bdel\b|\berase\b|\bmv\b|\bcp\b|\btee\b|writeFileSync|appendFileSync|unlinkSync|rmSync|\bfs(?:\.promises)?\.(?:writeFile|appendFile|unlink|rm|rename|copyFile|createWriteStream)\b|\b(?:writeFile|appendFile|unlink|rm|rename|copyFile|createWriteStream)\s*\(|truncate|sed\s+-i|open\s*\([^)\r\n]*['"][wax+][bt+]*['"]|\.write_(?:text|bytes)\s*\(|os\.(?:remove|unlink)\s*\(|shutil\.rmtree\s*\(|\[(?:System\.)?IO\.File\]::(?:WriteAllText|WriteAllBytes|AppendAllText|Delete)\b)/i;
+  /(?:Remove-Item|(?:^|[\s;|&(])ri\s+(?!=)|\brm\b|\bdel\b|\berase\b|unlink(?:Sync)?|rmSync|os\.(?:remove|unlink))[^\r\n]*studio-project\.json/i;
+export const SHELL_EXPLICIT_WRITE_RE =
+  /(?:Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content|Rename-Item|Move-Item|Copy-Item|(?:^|[\s;|&(])(?:ri|sc|ac|clc|cpi|mi|rni)\s+(?!=)|\brm\b|\bdel\b|\berase\b|\bmv\b|\bcp\b|\btee\b|writeFileSync|appendFileSync|unlinkSync|rmSync|\bfs(?:\.promises)?\.(?:writeFile|appendFile|unlink|rm|rename|copyFile|createWriteStream)\b|\b(?:writeFile|appendFile|unlink|rm|rename|copyFile|createWriteStream)\s*\(|truncate|sed\s+-i|open\s*\([^)\r\n]*['"][wax+][bt+]*['"]|\.write_(?:text|bytes)\s*\(|os\.(?:remove|unlink)\s*\(|shutil\.rmtree\s*\(|\[(?:System\.)?IO\.File\]::(?:WriteAllText|WriteAllBytes|AppendAllText|Delete)\b)/i;
 const SHELL_REDIRECT_RE = /(?<![=\-!<>])(?:>{1,2}|>\|)(?!=|\s*&)\s*["']?[^\s&|;]+/;
 const UNQUOTED_SHELL_META_RE = /[|&;`]|\$\(/;
 
@@ -159,13 +159,18 @@ function splitShellSegments(cmd) {
 
 function extractSegmentHead(seg) {
   let rest = String(seg || '').trim();
-  while (/^[A-Za-z_]\w*=\S+\s+/.test(rest)) {
-    rest = rest.replace(/^[A-Za-z_]\w*=\S+\s+/, '');
+  while (/^[A-Za-z_]\w*=\S+\s+/.test(rest) || /^[&.]\s+/.test(rest)) {
+    if (/^[A-Za-z_]\w*=\S+\s+/.test(rest)) {
+      rest = rest.replace(/^[A-Za-z_]\w*=\S+\s+/, '');
+    } else {
+      rest = rest.replace(/^[&.]\s+/, '');
+    }
   }
-  const headMatch = rest.match(/^["']?([^\s"']+)["']?(?:\s+(.*))?$/s);
+  const headMatch = rest.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+(.*))?$/s);
   if (!headMatch) return { firstWord: '', argsRest: '', rest };
-  const firstWord = basename(headMatch[1]).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
-  return { firstWord, argsRest: headMatch[2] || '', rest };
+  const rawHead = headMatch[1] ?? headMatch[2] ?? headMatch[3] ?? '';
+  const firstWord = basename(rawHead).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+  return { firstWord, argsRest: headMatch[4] || '', rest };
 }
 
 const POSIX_SUBSHELL_PREFIX_RE =
@@ -281,7 +286,9 @@ export function evaluateStudioGuard(payload) {
 
   for (const seg of unwrapSubshellCommands(cmd)) {
     const head = extractSegmentHead(seg);
-    const unquotedSeg = stripQuotedText(seg);
+    const unquotedSeg = head.firstWord
+      ? `${head.firstWord} ${stripQuotedText(head.argsRest)}`.trim()
+      : stripQuotedText(seg);
     const isSafeGit =
       head.firstWord === 'git' &&
       (() => {

@@ -1,10 +1,24 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  BUILT_IN_PRIVATE_DIR_NAMES,
+  COLLAB_LOG_HEADER,
+  DECISIONS_TSV_HEADER,
+  ROBOT_SCAN_SAFE_DIRS,
+  detectProjectRealPlatforms,
+  isExcludedOrPrivatePath,
+  resolveProjectRobotReadiness,
+  scanRobotScriptsInDir,
+} from './studio-delivery-gate-hook.mjs';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
-const GEMINI_CONFIG_DIR = resolve(THIS_DIR, '..');
+const NORMALIZED_THIS_DIR = THIS_DIR.replace(/\\/g, '/').toLowerCase();
+const IS_GEMINI_TOOLS_DIR = NORMALIZED_THIS_DIR.endsWith('/.gemini/config/tools');
+const GEMINI_DIR = IS_GEMINI_TOOLS_DIR ? resolve(THIS_DIR, '..', '..') : join(homedir(), '.gemini');
+const GEMINI_CONFIG_DIR = IS_GEMINI_TOOLS_DIR ? resolve(THIS_DIR, '..') : join(GEMINI_DIR, 'config');
 const FORMAL_ENGINE_PATH = join(
   GEMINI_CONFIG_DIR,
   'plugins',
@@ -15,8 +29,10 @@ const FORMAL_ENGINE_PATH = join(
   'studio-engine.mjs',
 );
 
-const STUDIO_VERSION_LABEL = 'v1.6.0';
-const STUDIO_BASELINE_ID = '6c509b05fac6';
+const STUDIO_VERSION_LABEL = 'v1.7.0';
+const DEFAULT_STUDIO_BASELINE_ID = '932153373f14';
+const MANAGED_START = '<!-- STUDIO_MANAGED_SECTION:START -->';
+const MANAGED_END = '<!-- STUDIO_MANAGED_SECTION:END -->';
 const FORBIDDEN_PATH_RE = /(?:^|[\\/])(?:private|private-signing|secrets|\.ssh|\.gnupg)(?:$|[\\/])/i;
 const IGNORED_SCAN_DIRS = new Set([
   '.git',
@@ -41,9 +57,64 @@ const IGNORED_SCAN_DIRS = new Set([
   'private',
   'private-signing',
   'secrets',
+  '.ssh',
+  '.gnupg',
 ]);
-const ROBOT_SCRIPT_RE =
-  /^(?:(?:e2e-robot|full-e2e|accept-robot)(?:-(?:desktop|android|mobile|web|server|windows|all|full))?|verify-(?:accept|full|all|robot|desktop|android|windows|web|server)(?:-[a-z0-9-]+)?|robot-[a-z0-9-]+)\.(?:mjs|js|ts|py|sh|ps1)$/i;
+
+function findRepoBaselineShortId(startDir) {
+  let cur = resolve(startDir);
+  for (let depth = 0; depth < 5; depth++) {
+    try {
+      const entries = readdirSync(cur, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name.match(/^01-核心毕业插件-([0-9a-f]{12})$/i))
+        .filter(Boolean)
+        .map((m) => m[1].toLowerCase())
+        .sort()
+        .reverse();
+      if (entries.length > 0) return entries[0];
+    } catch (err) {
+      if (!err || !['ENOENT', 'EACCES', 'EPERM'].includes(err.code)) throw err;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+export function resolveCurrentStudioBaselineId() {
+  const fromEnv = String(process.env.STUDIO_BASELINE_ID || '').trim();
+  if (fromEnv) return fromEnv;
+
+  if (!IS_GEMINI_TOOLS_DIR) {
+    const repoId = findRepoBaselineShortId(THIS_DIR);
+    if (repoId) return repoId;
+  }
+
+  const installStatePath = join(GEMINI_DIR, 'antigravity', 'studio-portable-install.json');
+  if (existsSync(installStatePath)) {
+    try {
+      const doc = JSON.parse(readFileSync(installStatePath, 'utf8'));
+      const id =
+        (typeof doc?.pluginShortId === 'string' && doc.pluginShortId.trim()) ||
+        (typeof doc?.baselineId === 'string' && doc.baselineId.trim()) ||
+        (typeof doc?.pluginTreeSha256 === 'string' && doc.pluginTreeSha256.trim().slice(0, 12)) ||
+        '';
+      if (id) return id;
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        process.stderr.write(
+          `[studio-project-bootstrap] warn: failed to read ${installStatePath}: ${err instanceof Error ? err.message : String(err)}\n`,
+        );
+      }
+    }
+  }
+
+  const repoIdFallback = findRepoBaselineShortId(THIS_DIR);
+  if (repoIdFallback) return repoIdFallback;
+  return DEFAULT_STUDIO_BASELINE_ID;
+}
 
 function assertNotForbiddenPath(p) {
   if (FORBIDDEN_PATH_RE.test(String(p || ''))) {
@@ -51,19 +122,72 @@ function assertNotForbiddenPath(p) {
   }
 }
 
-function safeReadText(p, maxBytes = 65536) {
+function readExistingProfile(root) {
+  const p = join(root, '.agents', 'studio-project.json');
+  let lst;
+  try {
+    lst = lstatSync(p);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw new Error(`CORRUPT_STUDIO_PROJECT_JSON:${p}`);
+  }
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw new Error(`FORBIDDEN_SENSITIVE_PATH_ACCESS:${p}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(p, 'utf8'));
+  } catch {
+    throw new Error(`CORRUPT_STUDIO_PROJECT_JSON:${p}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`CORRUPT_STUDIO_PROJECT_JSON:${p}`);
+  }
+  return parsed;
+}
+
+function isSafeSubDir(root, relOrAbs, excludedSensitivePaths = []) {
+  if (isExcludedOrPrivatePath(root, relOrAbs, excludedSensitivePaths)) return false;
+  const abs = resolve(root, relOrAbs);
+  try {
+    const lst = lstatSync(abs);
+    return !lst.isSymbolicLink() && lst.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function isSafeSubFile(root, relOrAbs, excludedSensitivePaths = []) {
+  if (isExcludedOrPrivatePath(root, relOrAbs, excludedSensitivePaths)) return false;
+  const abs = resolve(root, relOrAbs);
+  try {
+    const lst = lstatSync(abs);
+    return !lst.isSymbolicLink() && lst.isFile();
+  } catch {
+    return false;
+  }
+}
+
+function safeReadText(p, maxBytes = 65536, root = '', excludedSensitivePaths = []) {
   assertNotForbiddenPath(p);
+  if (root && isExcludedOrPrivatePath(root, p, excludedSensitivePaths)) return '';
   if (!existsSync(p)) return '';
-  const st = statSync(p);
-  if (!st.isFile()) return '';
+  const lst = lstatSync(p);
+  if (lst.isSymbolicLink() || !lst.isFile()) return '';
   return readFileSync(p, 'utf8').slice(0, maxBytes);
 }
 
-function safeListTop(dir) {
+function safeListTop(dir, excludedSensitivePaths = []) {
   assertNotForbiddenPath(dir);
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
-    .filter((ent) => !IGNORED_SCAN_DIRS.has(ent.name) && !FORBIDDEN_PATH_RE.test(ent.name))
+    .filter((ent) => {
+      if (ent.isSymbolicLink()) return false;
+      if (IGNORED_SCAN_DIRS.has(ent.name) || BUILT_IN_PRIVATE_DIR_NAMES.has(ent.name.toLowerCase())) return false;
+      if (FORBIDDEN_PATH_RE.test(ent.name)) return false;
+      if (isExcludedOrPrivatePath(dir, ent.name, excludedSensitivePaths)) return false;
+      return true;
+    })
     .map((ent) => ({ name: ent.name, isDir: ent.isDirectory() }));
 }
 
@@ -163,15 +287,16 @@ function globPathToRegex(pattern) {
   return new RegExp(`^${body}(?:/.*)?$`);
 }
 
-function expandWorkspacePattern(root, rawPattern) {
+function expandWorkspacePattern(root, rawPattern, excludedSensitivePaths = []) {
   const norm = normalizeRelPosix(rawPattern);
   if (!norm || norm.split('/').some((seg) => seg === '..' || IGNORED_SCAN_DIRS.has(seg))) return [];
-  if (FORBIDDEN_PATH_RE.test(norm)) return [];
+  if (FORBIDDEN_PATH_RE.test(norm) || isExcludedOrPrivatePath(root, norm, excludedSensitivePaths)) return [];
 
   if (!norm.includes('*')) {
     const abs = join(root, ...norm.split('/'));
     assertNotForbiddenPath(abs);
-    if (existsSync(abs) && statSync(abs).isDirectory()) return [norm];
+    if (isExcludedOrPrivatePath(root, abs, excludedSensitivePaths)) return [];
+    if (existsSync(abs) && !lstatSync(abs).isSymbolicLink() && statSync(abs).isDirectory()) return [norm];
     return [];
   }
 
@@ -182,23 +307,27 @@ function expandWorkspacePattern(root, rawPattern) {
     const hasWildcard = seg.includes('*');
     const segRe = hasWildcard ? globSegmentToRegex(seg) : null;
     for (const cur of frontier) {
-      if (!existsSync(cur.abs) || !statSync(cur.abs).isDirectory()) continue;
+      if (!existsSync(cur.abs) || lstatSync(cur.abs).isSymbolicLink() || !statSync(cur.abs).isDirectory()) continue;
       if (!hasWildcard) {
         if (IGNORED_SCAN_DIRS.has(seg) || FORBIDDEN_PATH_RE.test(seg)) continue;
+        const childRel = cur.rel ? `${cur.rel}/${seg}` : seg;
+        if (isExcludedOrPrivatePath(root, childRel, excludedSensitivePaths)) continue;
         const childAbs = join(cur.abs, seg);
         assertNotForbiddenPath(childAbs);
-        if (existsSync(childAbs) && statSync(childAbs).isDirectory()) {
-          next.push({ abs: childAbs, rel: cur.rel ? `${cur.rel}/${seg}` : seg });
+        if (existsSync(childAbs) && !lstatSync(childAbs).isSymbolicLink() && statSync(childAbs).isDirectory()) {
+          next.push({ abs: childAbs, rel: childRel });
         }
         continue;
       }
       for (const ent of readdirSync(cur.abs, { withFileTypes: true })) {
-        if (!ent.isDirectory()) continue;
+        if (ent.isSymbolicLink() || !ent.isDirectory()) continue;
         if (IGNORED_SCAN_DIRS.has(ent.name) || FORBIDDEN_PATH_RE.test(ent.name)) continue;
         if (!segRe.test(ent.name)) continue;
+        const childRel = cur.rel ? `${cur.rel}/${ent.name}` : ent.name;
+        if (isExcludedOrPrivatePath(root, childRel, excludedSensitivePaths)) continue;
         const childAbs = join(cur.abs, ent.name);
         assertNotForbiddenPath(childAbs);
-        next.push({ abs: childAbs, rel: cur.rel ? `${cur.rel}/${ent.name}` : ent.name });
+        next.push({ abs: childAbs, rel: childRel });
       }
     }
     frontier = next;
@@ -210,11 +339,11 @@ function expandWorkspacePattern(root, rawPattern) {
   return chosen.map((item) => item.rel);
 }
 
-export function parseCargoWorkspaceMembers(root) {
+export function parseCargoWorkspaceMembers(root, excludedSensitivePaths = []) {
   const absRoot = resolve(root);
   assertNotForbiddenPath(absRoot);
   const cargoPath = join(absRoot, 'Cargo.toml');
-  const content = safeReadText(cargoPath, 131072);
+  const content = safeReadText(cargoPath, 131072, absRoot, excludedSensitivePaths);
   if (!content) return [];
 
   const lines = content.split(/\r?\n/);
@@ -266,7 +395,7 @@ export function parseCargoWorkspaceMembers(root) {
 
   const expanded = new Set();
   for (const pattern of rawMembers) {
-    for (const rel of expandWorkspacePattern(absRoot, pattern)) {
+    for (const rel of expandWorkspacePattern(absRoot, pattern, excludedSensitivePaths)) {
       expanded.add(rel);
     }
   }
@@ -294,20 +423,21 @@ function detectGitInfo(root) {
   return { isGit: true, branch, head, dirtyTrackedCount: dirtyLines.length };
 }
 
-function detectExistingVerifySkills(root) {
+function detectExistingVerifySkills(root, excludedSensitivePaths = []) {
+  const skillsDirRel = '.agents/skills';
+  if (!isSafeSubDir(root, skillsDirRel, excludedSensitivePaths)) return [];
   const skillsDir = join(root, '.agents', 'skills');
-  if (!existsSync(skillsDir)) return [];
   const found = [];
-  for (const ent of readdirSync(skillsDir, { withFileTypes: true })) {
-    if (ent.isDirectory() && ent.name.startsWith('verify-') && existsSync(join(skillsDir, ent.name, 'SKILL.md'))) {
-      found.push({
-        name: ent.name,
-        skillMdRel: `.agents/skills/${ent.name}/SKILL.md`,
-        featureMapRel: existsSync(join(skillsDir, ent.name, 'features', 'README.md'))
-          ? `.agents/skills/${ent.name}/features/README.md`
-          : null,
-      });
-    }
+  for (const ent of readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (ent.isSymbolicLink() || !ent.isDirectory() || !ent.name.startsWith('verify-')) continue;
+    const skillMdRel = `.agents/skills/${ent.name}/SKILL.md`;
+    if (!isSafeSubFile(root, skillMdRel, excludedSensitivePaths)) continue;
+    const featRel = `.agents/skills/${ent.name}/features/README.md`;
+    found.push({
+      name: ent.name,
+      skillMdRel,
+      featureMapRel: isSafeSubFile(root, featRel, excludedSensitivePaths) ? featRel : null,
+    });
   }
   return found;
 }
@@ -317,9 +447,19 @@ export function inspectProject(projectDir, overrides = {}) {
   assertNotForbiddenPath(root);
   if (!existsSync(root)) throw new Error(`PROJECT_DIR_NOT_FOUND:${root}`);
 
-  const topAll = readdirSync(root, { withFileTypes: true }).filter((e) => !FORBIDDEN_PATH_RE.test(e.name));
+  const prevProfile = readExistingProfile(root);
+  const excludedSensitivePaths = [
+    ...new Set([
+      ...(Array.isArray(prevProfile?.excludedSensitivePaths) ? prevProfile.excludedSensitivePaths : []),
+      ...(Array.isArray(overrides.excludedSensitivePaths) ? overrides.excludedSensitivePaths : []),
+    ]),
+  ];
+
+  const topAll = readdirSync(root, { withFileTypes: true }).filter(
+    (e) => !e.isSymbolicLink() && !FORBIDDEN_PATH_RE.test(e.name) && !isExcludedOrPrivatePath(root, e.name, excludedSensitivePaths),
+  );
   const topNames = new Set(topAll.map((x) => x.name));
-  const top = safeListTop(root);
+  const top = safeListTop(root, excludedSensitivePaths);
   const dirName = basename(root);
   const slug = overrides.slug || makeSlug(dirName);
   const displayName = overrides.displayName || dirName;
@@ -360,7 +500,7 @@ export function inspectProject(projectDir, overrides = {}) {
 
   if (topNames.has('package.json')) {
     try {
-      const pkg = JSON.parse(safeReadText(join(root, 'package.json')));
+      const pkg = JSON.parse(safeReadText(join(root, 'package.json'), 65536, root, excludedSensitivePaths));
       techStack.push('Node.js / JavaScript');
       if (
         pkg.devDependencies?.typescript ||
@@ -399,22 +539,19 @@ export function inspectProject(projectDir, overrides = {}) {
   }
 
   for (const relScript of ['release.sh', 'scripts/release.sh', 'scripts/release.ps1', 'scripts/deploy.sh', 'scripts/deploy-prod.sh']) {
-    if (existsSync(join(root, relScript))) releaseCommands.push(relScript);
+    if (isSafeSubFile(root, relScript, excludedSensitivePaths)) {
+      releaseCommands.push(relScript);
+    }
   }
-  const scriptsDir = join(root, 'scripts');
-  if (existsSync(scriptsDir)) {
-    try {
-      const scriptEntries = readdirSync(scriptsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-      for (const ent of scriptEntries) {
-        if (!ent.isFile()) continue;
-        if (ROBOT_SCRIPT_RE.test(ent.name)) {
-          pushFullAcceptByPlat(`scripts/${ent.name}`);
-        }
-      }
-    } catch {}
+  const discoveredRobots = [];
+  for (const dirName of ROBOT_SCAN_SAFE_DIRS) {
+    scanRobotScriptsInDir(root, dirName, excludedSensitivePaths, discoveredRobots, 0);
+  }
+  for (const relFile of discoveredRobots) {
+    pushFullAcceptByPlat(relFile);
   }
 
-  const workspaceMembers = topNames.has('Cargo.toml') ? parseCargoWorkspaceMembers(root) : [];
+  const workspaceMembers = topNames.has('Cargo.toml') ? parseCargoWorkspaceMembers(root, excludedSensitivePaths) : [];
   if (topNames.has('Cargo.toml')) {
     if (workspaceMembers.length > 0) {
       techStack.push('Rust (Cargo Workspace)');
@@ -458,14 +595,12 @@ export function inspectProject(projectDir, overrides = {}) {
     if (existsSync(join(root, 'app', 'src-tauri', 'src', 'lib.rs'))) entrypoints.push('app/src-tauri/src/lib.rs');
   }
 
-  const hasAppsWindows =
-    existsSync(join(root, 'apps', 'windows')) && statSync(join(root, 'apps', 'windows')).isDirectory();
+  const hasAppsWindows = isSafeSubDir(root, 'apps/windows', excludedSensitivePaths);
   if (hasAppsWindows) {
     platforms.push('Windows');
   }
 
-  const hasAppsAndroid =
-    existsSync(join(root, 'apps', 'android')) && statSync(join(root, 'apps', 'android')).isDirectory();
+  const hasAppsAndroid = isSafeSubDir(root, 'apps/android', excludedSensitivePaths);
   const androidGradleCandidates = [
     'apps/android/build.gradle.kts',
     'apps/android/build.gradle',
@@ -476,12 +611,12 @@ export function inspectProject(projectDir, overrides = {}) {
     'android/app/build.gradle.kts',
     'android/app/build.gradle',
   ];
-  const matchedAndroidGradle = androidGradleCandidates.find((rel) => existsSync(join(root, ...rel.split('/'))));
+  const matchedAndroidGradle = androidGradleCandidates.find((rel) => isSafeSubFile(root, rel, excludedSensitivePaths));
   if (hasAppsAndroid || matchedAndroidGradle) {
     platforms.push('Android');
     techStack.push('Android');
     if (matchedAndroidGradle) entrypoints.push(matchedAndroidGradle);
-    else if (existsSync(join(root, 'apps', 'android', 'app'))) entrypoints.push('apps/android/app');
+    else if (isSafeSubDir(root, 'apps/android/app', excludedSensitivePaths)) entrypoints.push('apps/android/app');
   }
 
   if (topNames.has('requirements.txt') || topNames.has('pyproject.toml') || topNames.has('main.py')) {
@@ -516,15 +651,20 @@ export function inspectProject(projectDir, overrides = {}) {
     if (topNames.has('pom.xml')) testCommands.push('mvn test');
     else {
       testCommands.push('./gradlew test');
-      const rootGradle = safeReadText(join(root, topNames.has('build.gradle.kts') ? 'build.gradle.kts' : 'build.gradle'));
-      if (/com\.android\./i.test(rootGradle) || existsSync(join(root, 'app', 'src', 'main', 'AndroidManifest.xml'))) {
+      const rootGradle = safeReadText(
+        join(root, topNames.has('build.gradle.kts') ? 'build.gradle.kts' : 'build.gradle'),
+        65536,
+        root,
+        excludedSensitivePaths,
+      );
+      if (/com\.android\./i.test(rootGradle) || isSafeSubFile(root, 'app/src/main/AndroidManifest.xml', excludedSensitivePaths)) {
         platforms.push('Android');
         techStack.push('Android');
       }
     }
   }
 
-  if (topNames.has('manifest.json') && existsSync(join(root, 'src'))) {
+  if (topNames.has('manifest.json') && isSafeSubDir(root, 'src', excludedSensitivePaths)) {
     techStack.push('Browser / Obsidian Plugin');
     entrypoints.push('manifest.json');
   }
@@ -533,7 +673,11 @@ export function inspectProject(projectDir, overrides = {}) {
     platforms.push(process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux');
   }
 
-  if (topAll.some((e) => e.isDirectory() && /^(?:private|private-signing|secrets)$/i.test(e.name))) {
+  if (
+    readdirSync(root, { withFileTypes: true }).some(
+      (e) => e.isDirectory() && /^(?:private|private-signing|secrets)$/i.test(e.name),
+    )
+  ) {
     sensitiveBoundaries.push('检测到敏感子目录（private / private-signing / secrets），严禁在未授权扫描、快照或外部共享中读取或导出');
   }
 
@@ -542,7 +686,7 @@ export function inspectProject(projectDir, overrides = {}) {
   }
 
   const ruleFiles = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'].filter((f) => topNames.has(f));
-  const existingVerifySkills = detectExistingVerifySkills(root);
+  const existingVerifySkills = detectExistingVerifySkills(root, excludedSensitivePaths);
   const git = detectGitInfo(root);
 
   return {
@@ -553,6 +697,7 @@ export function inspectProject(projectDir, overrides = {}) {
     techStack: overrides.techStack || [...new Set(techStack)],
     platforms: overrides.platforms || [...new Set(platforms)],
     workspaceMembers: overrides.workspaceMembers || workspaceMembers,
+    excludedSensitivePaths,
     git,
     existingRuleFiles: ruleFiles,
     moduleMap: overrides.moduleMap || moduleMap,
@@ -576,6 +721,151 @@ export function inspectProject(projectDir, overrides = {}) {
   };
 }
 
+function mergeUniqueStrings(...lists) {
+  const out = [];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const s = typeof item === 'string' ? item.trim() : '';
+      if (s && !out.includes(s)) out.push(s);
+    }
+  }
+  return out;
+}
+
+function classifyRobotEntryPlatform(entry) {
+  const s = String(entry || '').toLowerCase();
+  const hits = [];
+  if (/(?:android|mobile|apk|adb)/.test(s)) hits.push('android');
+  if (/(?:desktop|windows|tauri|electron|win32)/.test(s)) hits.push('desktop');
+  if (/(?:\bweb\b|browser)/.test(s)) hits.push('web');
+  if (/(?:\bserver\b|backend)/.test(s)) hits.push('server');
+  return hits.length === 1 ? hits[0] : 'all';
+}
+
+function normalizeRobotCommandsObject(rawRobot) {
+  const out = { all: [], desktop: [], android: [], web: [], server: [] };
+  if (!rawRobot) return out;
+  const pushItem = (val, bucket = null) => {
+    const arr = typeof val === 'string' ? [val] : Array.isArray(val) ? val : [];
+    for (const item of arr) {
+      const s = typeof item === 'string' ? item.trim() : '';
+      if (!s) continue;
+      const target = bucket || classifyRobotEntryPlatform(s);
+      if (!Array.isArray(out[target])) out[target] = [];
+      if (!out[target].includes(s)) out[target].push(s);
+    }
+  };
+  if (typeof rawRobot === 'string' || Array.isArray(rawRobot)) {
+    pushItem(rawRobot, null);
+    return out;
+  }
+  if (typeof rawRobot === 'object') {
+    const alias = { all: 'all', general: 'all', desktop: 'desktop', windows: 'desktop', android: 'android', mobile: 'android', web: 'web', server: 'server' };
+    for (const [k, v] of Object.entries(rawRobot)) {
+      const lk = String(k || '').trim().toLowerCase();
+      if (!lk) continue;
+      const target = alias[lk] || lk;
+      pushItem(v, target);
+    }
+  }
+  return out;
+}
+
+function mergeProjectCommands(prevCmds, nextCmds) {
+  const prev = prevCmds && typeof prevCmds === 'object' ? prevCmds : {};
+  const next = nextCmds && typeof nextCmds === 'object' ? nextCmds : {};
+  const merged = { ...prev };
+
+  for (const key of ['build', 'candidateBuild', 'release', 'test', 'verify']) {
+    merged[key] = mergeUniqueStrings(prev[key], next[key]);
+  }
+
+  const prevByPlat = prev.fullAcceptByPlatform && typeof prev.fullAcceptByPlatform === 'object' ? prev.fullAcceptByPlatform : {};
+  const nextByPlat = next.fullAcceptByPlatform && typeof next.fullAcceptByPlatform === 'object' ? next.fullAcceptByPlatform : {};
+  const prevRobot = normalizeRobotCommandsObject(prev.robot);
+  const nextRobot = normalizeRobotCommandsObject(next.robot);
+
+  const mergedByPlat = { desktop: [], android: [], web: [], server: [] };
+  const mergedRobot = { all: [], desktop: [], android: [], web: [], server: [] };
+  const allPlatKeys = [
+    ...new Set([
+      'desktop',
+      'android',
+      'web',
+      'server',
+      ...Object.keys(prevByPlat),
+      ...Object.keys(nextByPlat),
+      ...Object.keys(prevRobot).filter((k) => k !== 'all'),
+      ...Object.keys(nextRobot).filter((k) => k !== 'all'),
+    ]),
+  ];
+
+  const platEntrySet = new Set();
+  for (const plat of allPlatKeys) {
+    const combined = mergeUniqueStrings(prevByPlat[plat], prevRobot[plat], nextByPlat[plat], nextRobot[plat]);
+    mergedByPlat[plat] = combined;
+    mergedRobot[plat] = [...combined];
+    for (const e of combined) platEntrySet.add(e);
+  }
+
+  const prevFullAccept = mergeUniqueStrings(prev.fullAccept, next.fullAccept);
+  const generalPool = mergeUniqueStrings(prevRobot.all, nextRobot.all);
+  for (const entry of prevFullAccept) {
+    if (platEntrySet.has(entry)) continue;
+    const plat = classifyRobotEntryPlatform(entry);
+    if (plat === 'all') {
+      if (!generalPool.includes(entry)) generalPool.push(entry);
+    } else {
+      if (!mergedByPlat[plat].includes(entry)) mergedByPlat[plat].push(entry);
+      if (!mergedRobot[plat].includes(entry)) mergedRobot[plat].push(entry);
+      platEntrySet.add(entry);
+    }
+  }
+  mergedRobot.all = generalPool;
+  merged.fullAcceptByPlatform = mergedByPlat;
+  merged.robot = mergedRobot;
+  merged.fullAccept = mergeUniqueStrings(
+    prevFullAccept,
+    mergedRobot.all,
+    ...allPlatKeys.map((k) => mergedRobot[k]),
+  );
+
+  return merged;
+}
+
+function upsertManagedSection(filePath, managedBody, fullFallbackDoc, root = '', excludedSensitivePaths = []) {
+  if (root && isExcludedOrPrivatePath(root, filePath, excludedSensitivePaths)) {
+    throw new Error(`FORBIDDEN_SENSITIVE_PATH_ACCESS:${filePath}`);
+  }
+  const wrapped = `${MANAGED_START}\n${managedBody.trim()}\n${MANAGED_END}`;
+  let lst = null;
+  try {
+    lst = lstatSync(filePath);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
+  if (lst && lst.isSymbolicLink()) {
+    throw new Error(`FORBIDDEN_SENSITIVE_PATH_ACCESS:${filePath}`);
+  }
+  if (!lst) {
+    writeFileSync(filePath, fullFallbackDoc, 'utf8');
+    return 'created';
+  }
+  const existing = readFileSync(filePath, 'utf8');
+  const startIdx = existing.indexOf(MANAGED_START);
+  const endIdx = existing.indexOf(MANAGED_END);
+  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+    const before = existing.slice(0, startIdx);
+    const after = existing.slice(endIdx + MANAGED_END.length);
+    writeFileSync(filePath, `${before}${wrapped}${after}`, 'utf8');
+    return 'updated_managed';
+  }
+  const sep = existing.endsWith('\n') ? '\n' : '\n\n';
+  writeFileSync(filePath, `${existing}${sep}${wrapped}\n`, 'utf8');
+  return 'appended_managed';
+}
+
 function ensureGitLocalExclude(root) {
   const gitDir = join(root, '.git');
   if (!existsSync(gitDir) || !statSync(gitDir).isDirectory()) return { updated: false, reason: 'NOT_GIT_DIR' };
@@ -595,9 +885,13 @@ function ensureGitLocalExclude(root) {
 }
 
 export function bootstrapProject(projectDir, overrides = {}) {
+  const rootAbs = resolve(projectDir);
+  assertNotForbiddenPath(rootAbs);
+  const prevProfile = readExistingProfile(rootAbs);
   const info = inspectProject(projectDir, overrides);
   const root = info.rootDir;
   const actions = [];
+  const currentBaseline = resolveCurrentStudioBaselineId();
 
   mkdirSync(join(root, '.agents', 'rules'), { recursive: true });
   mkdirSync(join(root, '.audit'), { recursive: true });
@@ -605,48 +899,81 @@ export function bootstrapProject(projectDir, overrides = {}) {
   const excludeRes = ensureGitLocalExclude(root);
   if (excludeRes.updated) actions.push(`git-info-exclude:+${excludeRes.added.join(',')}`);
 
-  const primaryVerifySkill =
-    info.existingVerifySkills.length > 0
+  const mergedProjectName = overrides.displayName || prevProfile?.projectName || info.projectName;
+  const mergedSlug = overrides.slug || prevProfile?.slug || info.slug;
+  const mergedCommands = prevProfile ? mergeProjectCommands(prevProfile.commands, info.commands) : info.commands;
+  const mergedSensitiveBoundaries = mergeUniqueStrings(prevProfile?.sensitiveBoundaries, info.sensitiveBoundaries);
+  const mergedReleaseBoundaries = mergeUniqueStrings(prevProfile?.releaseBoundaries, info.releaseBoundaries);
+  const mergedExcludedSensitivePaths = mergeUniqueStrings(
+    prevProfile?.excludedSensitivePaths,
+    info.excludedSensitivePaths,
+    overrides.excludedSensitivePaths,
+  );
+  const mergedAllowedIgnoredTests =
+    overrides.allowedIgnoredTests !== undefined
+      ? overrides.allowedIgnoredTests
+      : Array.isArray(prevProfile?.allowedIgnoredTests)
+        ? prevProfile.allowedIgnoredTests
+        : [];
+
+  const prevSkillRel = prevProfile?.verifySkill?.skillMdRel;
+  const prevSkillExists = Boolean(prevSkillRel && isSafeSubFile(root, prevSkillRel, mergedExcludedSensitivePaths));
+  const primaryVerifySkill = prevSkillExists
+    ? prevProfile.verifySkill
+    : info.existingVerifySkills.length > 0
       ? info.existingVerifySkills[0]
-      : {
-          name: `verify-${info.slug}`,
-          skillMdRel: `.agents/skills/verify-${info.slug}/SKILL.md`,
-          featureMapRel: `.agents/skills/verify-${info.slug}/features/README.md`,
-        };
+      : prevSkillRel
+        ? prevProfile.verifySkill
+        : {
+            name: `verify-${mergedSlug}`,
+            skillMdRel: `.agents/skills/verify-${mergedSlug}/SKILL.md`,
+            featureMapRel: `.agents/skills/verify-${mergedSlug}/features/README.md`,
+          };
 
-  if (info.existingVerifySkills.length === 0) {
-    const skillDir = join(root, '.agents', 'skills', primaryVerifySkill.name);
-    const featDir = join(skillDir, 'features');
-    mkdirSync(featDir, { recursive: true });
+  const skillDir = join(root, '.agents', 'skills', primaryVerifySkill.name);
+  const featDir = join(skillDir, 'features');
+  mkdirSync(featDir, { recursive: true });
 
-    const testLines = info.commands.test.length
-      ? info.commands.test.map((c) => `- \`${c}\``).join('\n')
-      : '- 按本项目技术栈执行对应自动化测试命令';
-    const verifyLines = info.commands.verify.length
-      ? info.commands.verify.map((c) => `- \`${c}\``).join('\n')
-      : '- 驱动真实用户入口并读回可观察结果';
-    const fullAcceptLines = info.commands.fullAccept.length
-      ? info.commands.fullAccept.map((c) => `- \`${c}\``).join('\n')
-      : '- ⚠ 尚未配置全功能验收机器人：任何软件项目都必须设计并维护全功能验收机器人（如 `npm run verify:accept` / `scripts/e2e-robot.mjs`），在发布测试版后由 AI 自动全量跑通、自查自修至 100% 全绿后方可发正式版';
-    const robotPlatEntries = Object.entries(info.commands.robot || {})
-      .filter(([, list]) => Array.isArray(list) && list.length > 0)
-      .map(([plat, list]) => `- **${plat}**：${list.map((c) => `\`${c}\``).join('、')}`);
-    const robotPlatLines = robotPlatEntries.length
-      ? `\n### 检测机器人按端入口\n${robotPlatEntries.join('\n')}\n`
-      : '';
-    const buildLines = info.commands.build.length
-      ? info.commands.build.map((c) => `- \`${c}\``).join('\n')
-      : '- 本项目为脚本/轻量工程，无需单独二进制构建';
-    const boundaryLines = info.sensitiveBoundaries.length
-      ? info.sensitiveBoundaries.map((b) => `- ${b}`).join('\n')
-      : '- 严禁修改正式用户数据、泄露密钥/凭证或未经授权覆盖正式发布产物';
+  const testLines = mergedCommands.test.length
+    ? mergedCommands.test.map((c) => `- \`${c}\``).join('\n')
+    : '- 按本项目技术栈执行对应自动化测试命令';
+  const verifyLines = mergedCommands.verify.length
+    ? mergedCommands.verify.map((c) => `- \`${c}\``).join('\n')
+    : '- 驱动真实用户入口并读回可观察结果';
+  const fullAcceptLines = mergedCommands.fullAccept.length
+    ? mergedCommands.fullAccept.map((c) => `- \`${c}\``).join('\n')
+    : '- ⚠ 尚未配置全功能验收机器人（MISSING_FULL_ACCEPT_ROBOT）：打包/发版/装机/投桌面已物理锁死，必须先设计并登记全功能验收机器人（如 `npm run verify:accept` / `scripts/e2e-robot.mjs`）';
+  const robotPlatEntries = Object.entries(mergedCommands.robot || {})
+    .filter(([, list]) => Array.isArray(list) && list.length > 0)
+    .map(([plat, list]) => `- **${plat}**：${list.map((c) => `\`${c}\``).join('、')}`);
+  const robotPlatLines = robotPlatEntries.length
+    ? `\n### 检测机器人按端入口\n${robotPlatEntries.join('\n')}\n`
+    : '';
+  const buildLines = mergedCommands.build.length
+    ? mergedCommands.build.map((c) => `- \`${c}\``).join('\n')
+    : '- 本项目为脚本/轻量工程，无需单独二进制构建';
+  const boundaryLines = mergedSensitiveBoundaries.length
+    ? mergedSensitiveBoundaries.map((b) => `- ${b}`).join('\n')
+    : '- 严禁修改正式用户数据、泄露密钥/凭证或未经授权覆盖正式发布产物';
 
-    const skillMd = `---
+  const managedSkillBlock = `### 全功能检测机器人三层架构与标准 JSON 证据契约（${STUDIO_VERSION_LABEL} / ${currentBaseline}）
+- **L1 核心单测 + CLI 真跑**：覆盖核心库/Workspace 单元测试与真实 CLI/协议端到端调用；合法重型 \`#[ignore]\` 测试必须在 \`.agents/studio-project.json\` 的 \`allowedIgnoredTests\` 中显式登记白名单与原因，禁止无登记跳过。
+- **L2 桌面进程与 UI 探针**：真实拉起桌面进程与界面窗口，执行核心交互链路、状态读回、延迟观测与干净退出核查，严禁用纯静态编译或 mock 顶替。
+- **L3 Android adb 帧率与零崩溃探针**：通过真实 \`adb\` 设备/模拟器完成安装、启动、关键页面操作，采集帧率/丢帧（\`gfxinfo\`）、启动与切换耗时及 \`logcat\` 零崩溃/零 ANR 证据。
+- **标准 JSON 证据契约**：各层机器人统一输出结构化 JSON 报告至 \`.audit/\`，必须包含 \`schema\`、\`platform\`、\`startedAt\`/\`finishedAt\`、\`cases[]\`（逐过程操作轨迹与断言值）、\`metrics\`（含最差 Top 3 极值）、\`anomalies[]\` 与 \`verdict\`。
+
+### 反假绿 3.0（兼容 2.0）铁律与 Fail-Closed 缺机器人硬锁
+- **Fail-Closed 硬锁（\`MISSING_FULL_ACCEPT_ROBOT\`）**：凡缺少有效全功能检测机器人或登记脚本缺失/空壳，正式发版、本机/真机装机、桌面交付与 \`Stop\` 终审一律物理拦死。
+- **严禁纯单测冒充真机（\`UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY\`）**：禁止用 \`cargo test\`、\`node --test\`、\`node -e\`、\`vitest/jest\`、\`gradlew testUnitTest\`、普通 \`pytest\` 或 \`--skip\` 参数顶替真机验收。
+- **严禁 \`allow*Mask\` 豁免后门与 \`count > 0\` 浅断言**：禁止在验证脚本或测试代码中通过 \`allow*Mask\`、静默降级或仅查 \`count > 0\` 放行真实失败。
+- **产出 JSON 必须经 \`studio-engine.mjs audit-qa-report\` 0 违规通过**：凡验收机器人产出的 JSON 报告，必须由 \`--run-verified\` 自动送入 \`studio-engine.mjs audit-qa-report\` 取得 0 违规结果并签发 \`schema: 4\` 防伪回执。`;
+
+  const fullSkillMd = `---
 name: ${primaryVerifySkill.name}
-description: ${info.projectName} 项目专属真实验证入口、门禁与功能地图技能。凡在本项目修改代码、规则、配置或打包流程后，交付前必须激活本技能执行真实运行取证。
+description: ${mergedProjectName} 项目专属真实验证入口、门禁与功能地图技能。凡在本项目修改代码、规则、配置或打包流程后，交付前必须激活本技能执行真实运行取证。
 ---
 
-# ${info.projectName} · 项目专属验证技能 (\`${primaryVerifySkill.name}\`)
+# ${mergedProjectName} · 项目专属验证技能 (\`${primaryVerifySkill.name}\`)
 
 ## 1. Doctor（开工前只读诊断）
 - 核对项目路径、Git 状态（\`git status --short\`，尊重未提交改动与并发窗口）及运行依赖是否齐备。
@@ -662,11 +989,9 @@ ${verifyLines}
 ### 全功能验收机器人（测试版产出后、发正式版前必跑）
 ${fullAcceptLines}
 ${robotPlatLines}
-### 全功能检测机器人三层架构与标准 JSON 证据契约
-- **L1 核心单测 + CLI 真跑**：覆盖核心库/Workspace 单元测试与真实 CLI/协议端到端调用；合法重型 \`#[ignore]\` 测试必须在 \`.agents/studio-project.json\` 的 \`allowedIgnoredTests\` 中显式登记白名单与原因，禁止无登记跳过。
-- **L2 桌面进程与 UI 探针**：真实拉起桌面进程与界面窗口，执行核心交互链路、状态读回、延迟观测与干净退出核查，严禁用纯静态编译或 mock 顶替。
-- **L3 Android adb 帧率与零崩溃探针**：通过真实 \`adb\` 设备/模拟器完成安装、启动、关键页面操作，采集帧率/丢帧（\`gfxinfo\`）、启动与切换耗时及 \`logcat\` 零崩溃/零 ANR 证据。
-- **标准 JSON 证据契约**：各层机器人统一输出结构化 JSON 报告至 \`.audit/\`，必须包含 \`schema\`、\`platform\`、\`startedAt\`/\`finishedAt\`、\`cases[]\`（逐过程操作轨迹与断言值）、\`metrics\`（含最差 Top 3 极值）、\`anomalies[]\` 与 \`verdict\`。
+${MANAGED_START}
+${managedSkillBlock}
+${MANAGED_END}
 
 ### 构建/打包入口
 ${buildLines}
@@ -676,51 +1001,58 @@ ${buildLines}
   \`node "${FORMAL_ENGINE_PATH}" intake|audit-verify-skill|freeze-and-verify|audit-qa-report|sync-regressions|backfill-lesson|verify-delivery\`
 - 所有首败红灯、冻结校验、验证通过与历史错误回归统一沉淀在项目独立目录 \`.audit/\`，严禁与其他项目混用。
 
-### 反假绿 2.0 铁律
-- **严禁 \`allow*Mask\` 豁免后门**：禁止在验证脚本或测试代码中通过 \`allow*Mask\`、静默降级或宽容掩码放行真实失败与异常状态。
-- **严禁只查 \`count > 0\` 浅断言**：禁止仅靠 \`count > 0\`、\`length > 0\` 或 \`status === 200\` 充当功能通过证据，必须校验核心业务字段、状态迁移结果与边界不变量。
-- **产出 JSON 必须经 \`studio-engine.mjs audit-qa-report\` 0 违规通过**：凡验收机器人产出的 JSON 报告，必须送入 \`studio-engine.mjs audit-qa-report\` 执行确定性机检并取得 0 违规结果，发现异常、超时或强杀立即判红灯并废止旧绿灯。
-
 ## 4. 数据安全与敏感边界
 ${boundaryLines}
 
 ## 5. 功能地图索引
 - 详见 [\`features/README.md\`](./features/README.md)。
 `;
-    writeFileSync(join(skillDir, 'SKILL.md'), skillMd, 'utf8');
+  const skillMdPath = join(root, primaryVerifySkill.skillMdRel);
+  mkdirSync(dirname(skillMdPath), { recursive: true });
+  const skillAction = upsertManagedSection(skillMdPath, managedSkillBlock, fullSkillMd, root, mergedExcludedSensitivePaths);
+  actions.push(`${skillAction}:${primaryVerifySkill.skillMdRel}`);
 
+  const featureMapPath = join(featDir, 'README.md');
+  if (!existsSync(featureMapPath)) {
     const workspaceMapLine = info.workspaceMembers.length
       ? `\n- **Workspace 成员**：${info.workspaceMembers.map((m) => `\`${m}\``).join('、')}`
       : '';
-    const featureMapMd = `# ${info.projectName} · 架构与用户视角功能地图
+    const featureMapMd = `# ${mergedProjectName} · 架构与用户视角功能地图
 
 - **真实项目目录**：\`${root}\`
 - **主要技术栈**：${info.techStack.join(' / ') || '通用项目'}
 - **适用平台**：${info.platforms.join(' / ')}
 - **核心入口**：${info.entrypoints.map((e) => `\`${e}\``).join('、') || '见目录地图'}
 - **模块地图**：${info.moduleMap.map((m) => `\`${m}\``).join('、') || '见项目根目录'}${workspaceMapLine}
-- **项目专属规则**：${info.existingRuleFiles.map((f) => `\`${f}\``).join('、') || '`AGENTS.md`'}
+- **项目专属规则**：${info.existingRuleFiles.length ? info.existingRuleFiles.map((f) => `\`${f}\``).join('、') : '`AGENTS.md`'}
 
 ## 验收与防污染红线
 ${boundaryLines}
 `;
-    writeFileSync(join(featDir, 'README.md'), featureMapMd, 'utf8');
-    actions.push(`created:${primaryVerifySkill.skillMdRel}`);
-  } else {
-    actions.push(`reused:${primaryVerifySkill.skillMdRel}`);
+    writeFileSync(featureMapPath, featureMapMd, 'utf8');
+    actions.push(`created:.agents/skills/${primaryVerifySkill.name}/features/README.md`);
   }
 
   const governanceRulePath = join(root, '.agents', 'rules', 'studio-governance.md');
-  const ruleText = `# ${info.projectName} · 大师研发体系项目承接规则
+  const managedGovBlock = `## 受管标准治理条款（${STUDIO_VERSION_LABEL} / ${currentBaseline}）
+- **Fail-Closed 缺机器人硬锁（\`MISSING_FULL_ACCEPT_ROBOT\`）**：缺少有效全功能检测机器人时，正式构建/发版、本机/真机装机、桌面交付与 \`Stop\` 终审一律物理拦截。
+- **反假绿 3.0 与 \`schema: 4\` 联动审计**：严禁用纯单元测试（\`cargo test\` / \`node --test\` / \`node -e\` / \`--skip\`）顶替真机验收；机器人必须产出结构化 JSON 报告并经 \`studio-engine.mjs audit-qa-report\` 0 违规通过。
+- **私密目录永久零触碰**：内置私密目录与 \`excludedSensitivePaths\` 永久跳过，严禁扫描或读取。`;
+
+  const fullGovText = `# ${mergedProjectName} · 大师研发体系项目承接规则
 
 1. **继承全局宪章 + 独立业务边界**：本项目自动继承全局 \`mengren-master-studio\`（${STUDIO_VERSION_LABEL}）全自动研发治理引擎，但所有业务规则、历史错误与回归测试严格隔离在本项目内，严禁与其他项目串味。
 2. **跨模型/新窗口接手必读顺序**：开工前依次读取 ${info.existingRuleFiles.length ? info.existingRuleFiles.map((f) => `\`${f}\``).join(' → ') + ' → ' : '`AGENTS.md` → '}\`.agents/studio-project.json\` → \`${primaryVerifySkill.skillMdRel}\` → \`.audit/lessons-regression-index.json\` → \`.audit/checkpoints/latest.json\`（若有未完结任务优先经 \`studio-engine.mjs resume\` 校验代次锁并先核验外部结果后续跑；已完结不误续；损坏须显式核对，不继承旧窗口权限、令牌或敏感内容，绝不让老板重复讲背景）。
 3. **强制闭环、全功能验收机器人与反假绿硬锁**：非纯问答任务必须通过全局引擎 \`studio-engine.mjs\` 完成「验收合同 \`intake\` → 验证技能静态审计 \`audit-verify-skill\` → 首败留证 → 最小根因修复 → 回归固化 → 冻结复验 \`freeze-and-verify\` → 反假绿报告审计 \`audit-qa-report\` → 反事实经验沉淀 \`backfill-lesson\` → 交付终审 \`verify-delivery\`」；任何软件项目都必须设计并维护「全功能验收机器人」，发布测试版后必须由 AI 跑通全功能验收机器人至 100% 全绿并经总管亲自核验最差 Top 3 极值与逐过程轨迹（查出问题自动修彻底重跑，放水事故双单连坐，严禁让老板在中间测试反馈），只有全部通过后才可发布正式版；连续 2 次同类失败立即触发两败拆前提。
 4. **本项目专属数据与发布红线**：
-${(info.sensitiveBoundaries.length ? info.sensitiveBoundaries : ['遵守本项目既有 AGENTS.md / CLAUDE.md 的数据、密钥与发布边界，未经授权严禁改动生产环境或覆盖正式版本']).map((b) => `   - ${b}`).join('\n')}
+${(mergedSensitiveBoundaries.length ? mergedSensitiveBoundaries : ['遵守本项目既有 AGENTS.md / CLAUDE.md 的数据、密钥与发布边界，未经授权严禁改动生产环境或覆盖正式版本']).map((b) => `   - ${b}`).join('\n')}
+
+${MANAGED_START}
+${managedGovBlock}
+${MANAGED_END}
 `;
-  writeFileSync(governanceRulePath, ruleText, 'utf8');
-  actions.push('written:.agents/rules/studio-governance.md');
+  const govAction = upsertManagedSection(governanceRulePath, managedGovBlock, fullGovText, root, mergedExcludedSensitivePaths);
+  actions.push(`${govAction}:.agents/rules/studio-governance.md`);
 
   const lessonsPath = join(root, '.audit', 'lessons-regression-index.json');
   if (!existsSync(lessonsPath)) {
@@ -730,75 +1062,101 @@ ${(info.sensitiveBoundaries.length ? info.sensitiveBoundaries : ['遵守本项�
     actions.push('preserved:.audit/lessons-regression-index.json');
   }
 
+  const auditDirPath = join(root, '.audit');
+  const auditDirStat = lstatSync(auditDirPath);
+  if (auditDirStat.isSymbolicLink() || !auditDirStat.isDirectory()) {
+    throw new Error(`FORBIDDEN_SENSITIVE_PATH_ACCESS:${auditDirPath}`);
+  }
+  for (const [relLedger, template] of [
+    ['.audit/agent_collab_log.md', COLLAB_LOG_HEADER],
+    ['.audit/decisions.tsv', DECISIONS_TSV_HEADER],
+  ]) {
+    if (isExcludedOrPrivatePath(root, relLedger, mergedExcludedSensitivePaths)) continue;
+    const ledgerAbs = join(root, relLedger);
+    let lst = null;
+    try {
+      lst = lstatSync(ledgerAbs);
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') throw err;
+    }
+    if (lst) {
+      if (lst.isSymbolicLink() || !lst.isFile()) {
+        throw new Error(`FORBIDDEN_SENSITIVE_PATH_ACCESS:${ledgerAbs}`);
+      }
+      actions.push(`preserved:${relLedger}`);
+    } else {
+      writeFileSync(ledgerAbs, template, 'utf8');
+      actions.push(`initialized:${relLedger}`);
+    }
+  }
+
   const agentsMdPath = join(root, 'AGENTS.md');
   if (!existsSync(agentsMdPath) && !overrides.skipCreateAgentsMd) {
     const refDoc = info.existingRuleFiles.includes('CLAUDE.md')
       ? '请先完整阅读 `CLAUDE.md` 与 `README.md`，再读取 `.agents/studio-project.json` 与 `.agents/rules/studio-governance.md`。'
       : '请先阅读 `README.md`、`.agents/studio-project.json`、`.agents/rules/studio-governance.md` 与本项目验证技能。';
-    const agentsMd = `# ${info.projectName} · 通用 AI 研发入口（Antigravity / Codex / Claude Code 兼容）
+    const agentsMd = `# ${mergedProjectName} · 通用 AI 研发入口（Antigravity / Codex / Claude Code 兼容）
 
 ${refDoc}
 
 ## 核心命令与验证入口
-- **构建**：${info.commands.build.map((c) => `\`${c}\``).join('；') || '见项目文档'}
-- **测试**：${info.commands.test.map((c) => `\`${c}\``).join('；') || '见项目文档'}
-- **门禁/核查**：${info.commands.verify.map((c) => `\`${c}\``).join('；') || '见验证技能'}
+- **构建**：${mergedCommands.build.map((c) => `\`${c}\``).join('；') || '见项目文档'}
+- **测试**：${mergedCommands.test.map((c) => `\`${c}\``).join('；') || '见项目文档'}
+- **门禁/核查**：${mergedCommands.verify.map((c) => `\`${c}\``).join('；') || '见验证技能'}
 - **验证技能**：\`${primaryVerifySkill.skillMdRel}\`
 - **错误经验索引**：\`.audit/lessons-regression-index.json\`
 - **跨窗断点位置**：\`.audit/checkpoints/latest.json\`
 
 ## 项目级边界
-${(info.sensitiveBoundaries.length ? info.sensitiveBoundaries : ['不泄露密钥/隐私数据，不未经授权修改正式版本或覆盖用户数据']).map((b) => `- ${b}`).join('\n')}
+${(mergedSensitiveBoundaries.length ? mergedSensitiveBoundaries : ['不泄露密钥/隐私数据，不未经授权修改正式版本或覆盖用户数据']).map((b) => `- ${b}`).join('\n')}
 `;
     writeFileSync(agentsMdPath, agentsMd, 'utf8');
     actions.push('created:AGENTS.md');
   }
 
-  const profilePath = join(root, '.agents', 'studio-project.json');
-  let existingAllowedIgnoredTests = [];
-  if (existsSync(profilePath)) {
-    try {
-      const prev = JSON.parse(readFileSync(profilePath, 'utf8'));
-      if (Array.isArray(prev?.allowedIgnoredTests)) {
-        existingAllowedIgnoredTests = prev.allowedIgnoredTests;
-      }
-    } catch {}
-  }
-
+  const nowIso = new Date().toISOString();
   const profileDoc = {
-    schema: 1,
-    studioVersion: STUDIO_BASELINE_ID,
-    initializedAt: new Date().toISOString(),
-    projectName: info.projectName,
-    slug: info.slug,
+    ...(prevProfile && typeof prevProfile === 'object' ? prevProfile : {}),
+    schema: prevProfile?.schema || 1,
+    studioVersion: currentBaseline,
+    initializedAt: prevProfile?.initializedAt || nowIso,
+    ...(prevProfile || overrides.mode === 'upgrade' ? { upgradedAt: nowIso } : {}),
+    projectName: mergedProjectName,
+    slug: mergedSlug,
     rootDir: root,
-    techStack: info.techStack,
-    platforms: info.platforms,
-    workspaceMembers: info.workspaceMembers,
-    allowedIgnoredTests: overrides.allowedIgnoredTests || existingAllowedIgnoredTests,
+    techStack: mergeUniqueStrings(prevProfile?.techStack, info.techStack),
+    platforms: mergeUniqueStrings(prevProfile?.platforms, info.platforms),
+    workspaceMembers: info.workspaceMembers.length > 0 ? info.workspaceMembers : (Array.isArray(prevProfile?.workspaceMembers) ? prevProfile.workspaceMembers : []),
+    allowedIgnoredTests: mergedAllowedIgnoredTests,
+    excludedSensitivePaths: mergedExcludedSensitivePaths,
     moduleMap: info.moduleMap,
-    entrypoints: info.entrypoints,
-    commands: info.commands,
+    entrypoints: mergeUniqueStrings(prevProfile?.entrypoints, info.entrypoints),
+    commands: mergedCommands,
     ruleEntries: {
+      ...(prevProfile?.ruleEntries && typeof prevProfile.ruleEntries === 'object' ? prevProfile.ruleEntries : {}),
       universalAgentsMd: existsSync(agentsMdPath) ? 'AGENTS.md' : null,
       claudeMd: existsSync(join(root, 'CLAUDE.md')) ? 'CLAUDE.md' : null,
       governanceRule: '.agents/rules/studio-governance.md',
     },
     verifySkill: primaryVerifySkill,
     auditLedgers: {
+      ...(prevProfile?.auditLedgers && typeof prevProfile.auditLedgers === 'object' ? prevProfile.auditLedgers : {}),
       auditDir: '.audit',
       lessonsIndex: '.audit/lessons-regression-index.json',
       latestCheckpoint: '.audit/checkpoints/latest.json',
+      collabLog: '.audit/agent_collab_log.md',
+      decisionsTsv: '.audit/decisions.tsv',
       regressionManifest: existsSync(join(root, 'tests', 'regression-manifest.json'))
         ? 'tests/regression-manifest.json'
-        : null,
+        : prevProfile?.auditLedgers?.regressionManifest || null,
     },
-    sensitiveBoundaries: info.sensitiveBoundaries,
-    releaseBoundaries: info.releaseBoundaries,
+    sensitiveBoundaries: mergedSensitiveBoundaries,
+    releaseBoundaries: mergedReleaseBoundaries,
     multiWindowPolicy: {
       coordinatorLock: 'studio-engine.mjs acquire-lease / release-lease',
       checkpointResume: 'studio-engine.mjs checkpoint / resume',
       preserveConcurrentEdits: true,
+      ...(prevProfile?.multiWindowPolicy && typeof prevProfile.multiWindowPolicy === 'object' ? prevProfile.multiWindowPolicy : {}),
     },
     toolCompatibility: {
       antigravity: 'active_via_global_plugin_and_dot_agents',
@@ -806,12 +1164,26 @@ ${(info.sensitiveBoundaries.length ? info.sensitiveBoundaries : ['不泄露密�
       claudeCode: existsSync(join(root, 'CLAUDE.md'))
         ? 'compatible_via_CLAUDE_md_and_AGENTS_md'
         : 'compatible_via_AGENTS_md_and_local_cli_commands',
+      ...(prevProfile?.toolCompatibility && typeof prevProfile.toolCompatibility === 'object' ? prevProfile.toolCompatibility : {}),
     },
   };
   writeFileSync(join(root, '.agents', 'studio-project.json'), JSON.stringify(profileDoc, null, 2) + '\n', 'utf8');
-  actions.push('written:.agents/studio-project.json');
+  actions.push(prevProfile ? 'upgraded:.agents/studio-project.json' : 'written:.agents/studio-project.json');
 
-  return { ok: true, projectName: info.projectName, slug: info.slug, rootDir: root, actions, profile: profileDoc };
+  return {
+    ok: true,
+    upgraded: Boolean(prevProfile || overrides.mode === 'upgrade'),
+    projectName: mergedProjectName,
+    slug: mergedSlug,
+    rootDir: root,
+    studioVersion: currentBaseline,
+    actions,
+    profile: profileDoc,
+  };
+}
+
+export function upgradeProject(projectDir, overrides = {}) {
+  return bootstrapProject(projectDir, { ...overrides, mode: 'upgrade' });
 }
 
 export function verifyProjectSetup(projectDir) {
@@ -821,6 +1193,7 @@ export function verifyProjectSetup(projectDir) {
   const govPath = join(root, '.agents', 'rules', 'studio-governance.md');
   const lessonsPath = join(root, '.audit', 'lessons-regression-index.json');
   const issues = [];
+  const warnings = [];
   if (!existsSync(profilePath)) issues.push('MISSING_STUDIO_PROJECT_JSON');
   if (!existsSync(govPath)) issues.push('MISSING_STUDIO_GOVERNANCE_RULE');
   if (!existsSync(lessonsPath)) issues.push('MISSING_LESSONS_INDEX');
@@ -849,7 +1222,34 @@ export function verifyProjectSetup(projectDir) {
       issues.push('INVALID_LESSONS_INDEX_JSON');
     }
   }
-  return { ok: issues.length === 0, rootDir: root, issues, profile };
+
+  const collabLogPath = join(root, '.audit', 'agent_collab_log.md');
+  const decisionsTsvPath = join(root, '.audit', 'decisions.tsv');
+  if (!existsSync(collabLogPath)) warnings.push('MISSING_COLLAB_LOG');
+  if (!existsSync(decisionsTsvPath)) warnings.push('MISSING_DECISIONS_TSV');
+
+  const currentBaseline = resolveCurrentStudioBaselineId();
+  const outdatedBaseline = Boolean(profile && profile.studioVersion !== currentBaseline);
+  if (outdatedBaseline) warnings.push('STUDIO_BASELINE_OUTDATED');
+
+  const realPlatforms = detectProjectRealPlatforms(root, profile);
+  const robotReadiness = resolveProjectRobotReadiness(root, profile, [], realPlatforms);
+  if (robotReadiness.status === 'MISSING_ROBOT') {
+    warnings.push('MISSING_FULL_ACCEPT_ROBOT');
+  }
+  const gateStatus = robotReadiness.status === 'MISSING_ROBOT' ? 'ROBOT_REQUIRED_BEFORE_RELEASE' : 'READY';
+
+  return {
+    ok: issues.length === 0,
+    rootDir: root,
+    issues,
+    warnings,
+    gateStatus,
+    robotReadiness,
+    outdatedBaseline,
+    currentBaseline,
+    profile,
+  };
 }
 
 function isMainEntry(metaUrl) {
@@ -875,12 +1275,14 @@ if (isMainEntry(import.meta.url)) {
       console.log(JSON.stringify(inspectProject(target), null, 2));
     } else if (mode === '--init') {
       console.log(JSON.stringify(bootstrapProject(target), null, 2));
+    } else if (mode === '--upgrade') {
+      console.log(JSON.stringify(upgradeProject(target), null, 2));
     } else if (mode === '--verify') {
       const res = verifyProjectSetup(target);
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) process.exit(1);
     } else {
-      console.error('Usage: node studio-project-bootstrap.mjs <--check|--init|--verify> <projectDir>');
+      console.error('Usage: node studio-project-bootstrap.mjs <--check|--init|--upgrade|--verify> <projectDir>');
       process.exit(2);
     }
   } catch (err) {

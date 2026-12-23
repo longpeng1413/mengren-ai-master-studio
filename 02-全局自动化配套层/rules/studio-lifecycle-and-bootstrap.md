@@ -1,6 +1,6 @@
-# 老板极简派活、新项目自动初始化与跨模型统一制度（v1.6.0）
+# 老板极简派活、新项目自动初始化与跨模型统一制度（v1.7.0）
 
-本规则与全局插件 `mengren-master-studio`（v1.6.0）协同生效，适用于任意自研项目与任意模型切换场景：
+本规则与全局插件 `mengren-master-studio`（v1.7.0）协同生效，适用于任意自研项目与任意模型切换场景：
 
 1. **老板极简派活模式（默认全自动闭环 + 六位一体实名播报）**：
    - 老板只需用自然语言说明业务目标；AI 研发总管必须统筹五岗大师（总管 + 首席架构师 `pstack-architect` + 主力研发 `pstack-builder` + 毒舌代码洁癖 `pstack-comment-sicko` + 破坏狂质检 `pstack-qa-monkey`）与第 6 项确定性治理引擎（`studio-engine.mjs`）六位一体协同，自主走完理解目标 → 盘点项目与影响面 → 架构评审 → 最小根因修复 → 注释除草 → 独立质检与真实入口运行验证 → 回归固化 → 反事实经验沉淀 → 整单交付。
@@ -43,9 +43,10 @@
        - 连续 3 次相同门禁打回后第 4 次触发防死循环熔断交还人类，但**绝不清零任何脏态**，同步落盘带防伪签名的 `.audit/gate-circuit-breaker.json`（受防篡改保护）；
        - 熔断解除前 `PreToolUse` 持续封锁桌面拷包与正式发版，且下次 `SessionStart` 置顶红字告警，直至真正全绿通过 `Stop` 终审自动解除。
      - **反“挑软柿子”全集冷态铁律**：涉及切换、列表、多窗口、多周期、批量功能或卡顿排查时，严禁只挑 3～4 个已热缓存项敷衍报 OK；必须实测冷态全集、加载遮罩状态、多端所有受影响端最终可执行产物（非黑屏/非白屏）及零报错。
-     - **v1.5.0 / v1.6.0 反假绿 2.0 确定性审计、原生多端大仓治理与放水双单连坐闭环**：
-       - 验证脚本与技能接入须经 `studio-engine.mjs audit-verify-skill` 静态扫描反假绿 2.0 风险（拦截盲目负向网络断言、静默前置跳过、早退采样、放水豁免开关如 `allowColdMask`/`allowFailure`/`bypassGate`、恒真/死分支断言与浅层存在性弱断言）；
-       - QA 质检交付报告必须强制包含反假绿自证三栏（最差 Top 3 极值 + 探针自检 + 逐过程轨迹），并由 `studio-engine.mjs audit-qa-report` 及 `verify-delivery` 自动机械拦截探针失明、前置跳过、黑盒无轨迹、尾部停滞、早退采样、视口欠充/半屏残图（`filledRatio < 0.90` / `leftBlankRatio > 0.15`）及异常遮罩放水豁免；
+     - **v1.5.0 → v1.7.0 反假绿 3.0 确定性审计、零绕过 8 大硬锁、原生多端大仓治理与放水双单连坐闭环**：
+       - **Fail-Closed 强制全功能检测机器人（`MISSING_FULL_ACCEPT_ROBOT`）**：任何应用项目未配备真实可用的全功能检测机器人（空配置、缺脚本、空壳脚本或套壳单测）时，打包、正式发版、装机部署（`adb install` / `winget` / `msiexec`）与投桌面物理锁死；
+       - **反假绿 3.0 + `schema: 4` 深排序 HMAC 防伪回执**：全面封杀以 `cargo test` / `pytest` / `node -e` / `--skip` 跳测冒充真机/全功能验收回执，强制校验 Android 真机物理证据与 `studio-engine.mjs audit-qa-report` 零违规（拦截纯单测假 QA 报告 `UNIT_ONLY_FAKE_QA_REPORT`、CLI 跳测 `CLI_SKIP_FILTER_IN_ACCEPTANCE`、半屏残图与 `allowColdMask`/`allowFailure`/`bypassGate` 豁免后门），并由 `studio-engine.mjs audit-verify-skill` 静态扫描恒真/死分支断言与浅层存在性弱断言；
+       - **跨行变量投放、发版脚本、装机部署与熔断全维硬锁**：精准拦截 PowerShell 多行变量/别名拷包投桌面、无机器人发版脚本与真机安装命令，放行纯文档/离线 HTML 手册与外拷进仓零误杀；熔断红灯期物理死锁装机、`git tag`、`git push` 与 `gh release` 且严防旧回执洗白，同步支持 `studio-project-bootstrap.mjs --upgrade` 深度无损升级旧项目基线；
        - 原生多端（Rust Cargo Workspace / Windows 桌面 / Android / C++）大仓全面支持嵌套缓存自动忽略、多 crate 扫描、`allowedIgnoredTests` 显式白名单、工程级需求绑定清单（`.audit/requirement-bindings-<taskId>.json`）、括号保真拆单与 `intake --defer` 分期交付，且多端并发验收回执精确按显式 `--out` 与平台隔离防连坐；
        - **总管二次独立核验红线**：转报 QA `PASS` 给老板前，研发总管必须亲自复核 `studio-engine.mjs audit-qa-report` 绿灯并目检最差 Top 3 极值与逐过程轨迹，严禁做“传声筒式盲信”；
        - **放水事故连坐双修闭环**：凡出现「真实异常但脚本报 PASS」，必须同步立单 A（修产品真根因）+ 单 B（修脚本放水漏洞并补破坏性反事实单测经 `backfill-lesson` 落盘），双单全绿方准放行。

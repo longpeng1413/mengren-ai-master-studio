@@ -2,6 +2,32 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v1.7.0] - 2026-12-23（零绕过 8 大硬锁 + 反假绿 3.0 封杀纯单测假回执与假 QA 报告 + `schema: 4` 深排序防伪回执 + 语音脑暴快速对齐 & 钩子全自动群聊直播/常驻决策账本 + 全盘项目体检与无损升级器 + 本仓全功能检测机器人 + Windows Node v24 跨平台子进程根治，核心基线 `932153373f14`）
+
+### 核心升级（核心插件 30 文件纯 LF 冻结重签 · 官方回归 57/57 全绿 + 27 组物理铁门红队测试 + 6 套件全仓 `npm test` 闭环）
+- **核心插件升级（30 文件，纯 LF，其中 28 个核心文件逐字节一致，2 个路径自适应文件）**：
+  - 整树 SHA-256：`932153373f14fdcbb80c15fe5a3d0696ea4cf2b76f3e662d8343860e02ac5a7f`（短指纹 `932153373f14`）
+  - 核心引擎 `studio-engine.mjs` SHA-256：`35d42965513eed5b273c44e1f73c652d28d29c15613353b69f97639acafddad5`（短指纹 `35d42965513e`，`19000+ 行`）
+  - 官方核心回归矩阵由 50 项升级至 **57 项（57/57 全绿）**：在 `tests/anti-fake-green.test.mjs` 新增 **7 项 v1.7.0 反假绿 3.0、零绕过与 Windows Node v24 跨平台子进程红队回归（Red-Team 1～7）**（0 fail / 0 skipped / 0 todo）。
+  - **Windows Node v24 `spawnCommandCrossPlatform` P0 根治**：在 `studio-engine.mjs` 中统一通过跨平台子进程封装彻底消除 Windows Node v24 对 `.cmd`/`.bat` 入口（如 `npm`）无 `shell` 调用时的 `EINVAL` 报错并补齐 `Red-Team 7` 永久回归测试。
+- **1. 根治 8 大零绕过核心漏洞（物理三联铁门 + 确定性引擎双端联动死锁）**：
+  - **漏洞 1 · Fail-Closed 强制全功能检测机器人（`MISSING_FULL_ACCEPT_ROBOT` / `DELIVERY_MISSING_FULL_ACCEPT_ROBOT`）**：任何应用项目出现空机器人配置、登记脚本缺失、空壳脚本或用单测套壳时，打包、正式发版、本机/真机装机、投桌面与 `Stop` 终审一律物理阻断；引擎 `audit-verify-skill` 与 `verify-delivery` 同步双端拦截；
+  - **漏洞 2 · 反假绿 3.0 全面封杀纯单测冒充真机回执与假 QA 报告**：`--run-verified` 与 `studio-engine.mjs` 强拒 `cargo test`、`node --test`、`node -e`、`vitest/jest`、`gradlew testUnitTest`、普通 `pytest`、bash 单测套壳与 CLI `--skip` 跳测过滤器（`UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY` / `UNIT_ONLY_FAKE_QA_REPORT` / `CLI_SKIP_FILTER_IN_ACCEPTANCE` / `VERIFY_CLI_SKIP_FILTER_REJECTED`），强制核验 Android 真机物理证据并自动将报告送入 `studio-engine.mjs audit-qa-report` 取得 0 违规通过；
+  - **漏洞 3 · 全构建/发版脚本与本机/真机装机部署物理拦截**：完整覆盖多端构建发版脚本与 `adb install` / `winget` / `msiexec` 等装机部署命令，未过真机器人前物理硬拦，同时对外拷进仓与纯文档零误杀；
+  - **漏洞 4 · 多行跨变量与别名桌面投放精准拦截**：精准解析 PowerShell 多行变量、`Join-Path`、`cpi`、`robocopy`、`Start-Process`、`Compress-Archive` 等将可执行包投放到桌面的绕过写法，放行纯文档与离线 HTML 实战手册副本更新零误杀；
+  - **漏洞 5 · `schema: 4` 深排序递归 HMAC 防伪回执与报告哈希锁定**：对嵌套对象（含 `qaAudit`）实施深递归排序签名防篡改，封杀旧报告重放、未来时间戳、Android `--note` 伪造，以及递归外壳与全局参数跳读；
+  - **漏洞 6 & 7 · 历史项目基线滞后告警 + 受管块深度无损升级（`--upgrade`）**：`SessionStart` 对滞后基线与缺机器人项目置顶红灯提醒（默认只读零写入）；`studio-project-bootstrap.mjs --upgrade` 无损原地刷新 `STUDIO_MANAGED_SECTION` 受管条款，100% 保留手写规则、`sensitiveBoundaries` / `releaseBoundaries` / `excludedSensitivePaths` / `allowedIgnoredTests` 与自定义平台键，永久跳过私密目录与符号链接/Junction，遇到损坏的 `studio-project.json` Fail-Closed 拒绝覆写；
+  - **漏洞 8 · 熔断红灯全维死锁防洗白**：触发 `.audit/gate-circuit-breaker.json` 熔断（含损坏熔断文件 Fail-Closed 保护）后，持续封锁装机部署、`git tag`、`git push`、`gh release create`（放行只读 `git tag -l`），并严防拿旧回执洗白解锁。
+- **2. 新增全盘项目体检与深度无损升级器（`scripts/audit-projects.mjs`）**：
+  - 新增 `npm run audit:projects`（只读全盘体检）与 `npm run upgrade:projects`（深度无损一键升级），支持 `--dry-run` / `--depth <1..3>` / `--json` / `--home`，并在 `install.mjs` 与 `update.mjs` 新增 `--upgrade-projects <dir>` 联动升级；
+  - 智能区分活跃源码项目、纯文档仓与快照导出外壳，自动报告滞后基线、缺机器人发版锁死状态与可疑历史回执（旧 `schema < 4`、跳测命令、未过 `audit-qa-report`、缺 Android 真机证据），永久零触碰 `private/`、自定义 `excludedSensitivePaths` 与符号链接/Junction。
+- **3. 新增本仓官方全功能检测机器人（`scripts/full-accept-robot.mjs` / `npm run verify:accept`）**：
+  - 覆盖 7 大真进程闭环用例（C1 核心插件 30 文件纯 LF 哈希与开源隐私校验、C2 离线/在线手册单源一致、C3 隔离沙箱完整安装 + 57/57 官方回归 + 无损回滚、C4 物理三联铁门红队攻防、C5 确定性引擎反假绿 3.0 实测、C6 全盘项目体检与无损升级实测、C7 群聊直播/决策账本初始化、钩子脱敏写入与升级保真探针），真实产出可经 `studio-engine.mjs audit-qa-report` 0 违规校验的结构化 JSON 报告；
+  - `scripts/verify-install.mjs` 交付门禁自检扩至 **15 项**，`tests/delivery-gate-hook.test.mjs` 扩至 **27 组**红队渗透测试，新增 `tests/audit-projects.test.mjs` 与 `tests/collab-audit-ledger.test.mjs` 纳入 `npm test` **6 套件**全量门禁，全仓文档、离线/在线交互手册与桌面 HTML 同步重签。
+- **4. 新增语音脑暴快速对齐 + 钩子全自动群聊直播 & 常驻决策账本融合能力**：
+  - **语音脑暴快速对齐（复用现有五岗，不造重复角色）**：面对 Antigravity `Voice Mode / F5` 口述听写或模糊复杂构想，先由 `pstack-clarify` 用 3 句大白话复述「目标 / 改哪里 / 怎么验」，有歧义每次只问 1 个关键拍板题（附推荐项）对齐后再建单开工（L0/L1 小活直通，不啰嗦）；
+  - **全自动群聊实时直播 + 常驻决策账本**：`PostToolUse` / `Stop` 全局钩子与 `install-universal.mjs` 新增对 `send_message` / `SendMessage` / `swarm` / `run_workflow` 的自动采集（彻底脱敏密钥、路径并防公式注入，零污染未初始化仓且不漂移 Git 指纹），实时写入 `.audit/agent_collab_log.md`（右侧分屏打开即可零打扰监工）与 `.audit/decisions.tsv`（6 列决策审计快照）；`log-decision.mjs` 同步支持 `--mode collab` / `--mode decision` / 传统模式，`bootstrap --init` / `--upgrade` 幂等创建并 100% 保留已有记录。
+
 ## [v1.6.0] - 2026-12-23（原生多端 Cargo Workspace 大仓治理 + 工程级需求绑定 + 括号保真与 DEFERRED 分期交付 + 反假绿 2.0 + 并发回执防连坐，核心基线 `6c509b05fac6`）
 
 ### 核心升级（核心插件 30 文件纯 LF 冻结重签 · 官方回归 50/50 全绿 + 20 组物理铁门红队测试 + 原生 Workspace 引导回归）

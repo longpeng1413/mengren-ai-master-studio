@@ -131,7 +131,7 @@ test('All 10 AI hosts install, idempotency, existing-config preservation, and Ju
     assert.ok(
       claudeSettings.hooks.PostToolUse.some(
         (h) =>
-          h.matcher === 'Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task' &&
+          h.matcher === 'Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|SendMessage' &&
           h.hooks[0].command.includes('--host claude') &&
           h.hooks[0].command.includes(claudeGateScript),
       ),

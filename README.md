@@ -1,6 +1,6 @@
 # 土豆姐 AI 大师研发体系 · 跨电脑一键部署与开源方法论（`mengren-ai-master-studio`）
 
-> **当前正式版本**：**`v1.6.0`**（核心插件冻结基线 **`v1.6.0 / 6c509b05fac6`** · 核心引擎 `studio-engine.mjs` 指纹 `10494a894171`（`18000+ 行`）· **30 文件** · **50/50** 官方防作弊回归 + **原生 Rust Cargo Workspace / 多端大仓治理与工程级需求绑定** + **括号保真拆单与 `DEFERRED` 分期交付** + **反假绿 2.0（封杀半屏残图与放水豁免开关）** + **跨平台并发回执防连坐与三层检测机器人规范** + **实战照妖镜** + **五岗物理分权硬锁 & 六位一体实名播报** + **全平台 10 类 AI 软件一键同步**）
+> **当前正式版本**：**`v1.7.0`**（核心插件冻结基线 **`v1.7.0 / 932153373f14`** · 核心引擎 `studio-engine.mjs` 指纹 `35d42965513e`（`19000+ 行`）· **30 文件** · **57/57** 官方防作弊回归 + **零绕过 8 大硬锁（Fail-Closed `MISSING_FULL_ACCEPT_ROBOT` 强制全功能检测机器人 / 跨行变量投桌面 / 装机发版 / 熔断全维死锁）** + **反假绿 3.0（封杀纯单测假回执、假 QA 报告与 CLI `--skip` 跳测）** + **`schema: 4` 深排序 HMAC 防伪回执** + **语音脑暴快速对齐与钩子全自动群聊直播/常驻决策账本** + **全盘项目一键体检与无损升级器（`audit:projects` / `upgrade:projects`）** + **本仓全功能检测机器人（`verify:accept`）** + **原生 Rust Cargo Workspace / 多端大仓治理与反假绿 2.0** + **实战照妖镜 & 五岗物理分权硬锁** + **全平台 10 类 AI 软件一键同步**）
 >
 > **🌐 免下载在线直看交互手册**：👉 [**https://longpeng1413.github.io/mengren-ai-master-studio/**](https://longpeng1413.github.io/mengren-ai-master-studio/)（GitHub Pages 托管，与本仓库离线 HTML 逐字节单源同步，电脑/手机点开即看 16 大一键复制口令与「🔍 实战照妖镜」！）
 >
@@ -34,7 +34,7 @@ node scripts/install.mjs --with-recommended-rules --yes
 
 1. 点击本页右上角绿色按钮 **`Code` → `Download ZIP`**（或 `git clone` 下来）；
 2. 解压到本地普通文件夹，双击 **`一键安装.bat`**；
-3. 脚本自动完成：**验核心插件 30 文件指纹（`6c509b05fac6`） → 备份本机原配置 → 自动适配本机用户名路径 → 安全合并 `hooks.json` → 实跑 50/50 官方防作弊、原生多端与反假绿 2.0 回归测试**（全程约 2～3 分钟，任何异常自动回滚）；
+3. 脚本自动完成：**验核心插件 30 文件指纹（`932153373f14`） → 备份本机原配置 → 自动适配本机用户名路径 → 安全合并 `hooks.json` → 实跑 57/57 官方防作弊、原生多端与反假绿 3.0 回归测试 + 15 项物理铁门攻防自检**（全程约 2～3 分钟，任何异常自动回滚）；
 4. **彻底关闭并重新打开 Antigravity** 即可生效！
 
 ### 方式 3：一份源码，一键同步到电脑里的全部 AI 软件（v1.2.0 新增）
@@ -57,10 +57,21 @@ node scripts/install.mjs --with-recommended-rules --yes
   node scripts/install-universal.mjs --action export-web
   ```
 
-### 后续一键拉取 GitHub 更新 / 给旧项目批量接入
+### 后续一键拉取 GitHub 更新 / 全盘项目体检与深度无损升级（v1.7.0 新增）
 
-- **Windows 一键更新并重装**：双击 **`一键更新并重装.bat`**（或命令行 `node scripts/update.mjs --with-recommended-rules --yes`）
-- **给已有旧项目批量接入（零修改业务代码）**：
+- **Windows 一键更新并重装**：双击 **`一键更新并重装.bat`**（或命令行 `node scripts/update.mjs --with-recommended-rules --yes`；可附带 `--upgrade-projects "<你的开发总目录>"` 同步升级全部旧项目）
+- **全盘项目一键体检 & 深度无损升级（只读扫描滞后基线、缺机器人发版锁死与可疑历史回执，100% 保留自定义边界、零触碰私密目录与链接）**：
+  ```bash
+  # 只读全盘体检（绝不写盘：区分活跃源码仓 / 纯文档仓 / 快照外壳）
+  npm run audit:projects -- "<你的开发总目录>"
+
+  # 确认后深度无损一键升级至最新基线（保留手写规则、私密边界与白名单）
+  npm run upgrade:projects -- "<你的开发总目录>"
+
+  # 运行本仓官方全功能检测机器人（7 大真进程闭环用例 + audit-qa-report 0 违规）
+  npm run verify:accept
+  ```
+- **给已有旧项目批量初始化（零修改业务代码）**：
   ```bash
   # 先只读预览发现哪些项目
   node scripts/bootstrap-batch.mjs --dry-run "<你的开发总目录>"
@@ -82,8 +93,8 @@ node scripts/install.mjs --with-recommended-rules --yes
 | **3** | **主力研发大师（`pstack-builder`）** | 专岗子智能体 | 先减后加、修根因不贴创可贴、零杂草注释，用小步可验证单元稳妥写代码 |
 | **4** | **真机混乱猴子（`pstack-qa-monkey`）** | 专岗子智能体 | 代表最挑剔的真实用户，按功能地图实机狂点、边界挤压、查日志截屏取证；**v1.5.0 升级机器人自检优先（发现放水即报 `QA_SCRIPT_DEFECT`）与反假绿自证三栏（探针活性铁证 + 最差 Top 3 极值原貌 + 前置条件命中率）** |
 | **5** | **代码除草园丁（`pstack-comment-sicko`）** | 专岗子智能体 | 交付前清剿废话注释、历史日记和死代码，抓出试图掩盖坏设计的借口并推动根治 |
-| **6** | **确定性治理引擎（`studio-engine.mjs`）** | **代码级硬门禁（最核心）** | 不靠 AI 口头自觉，用 **18000+ 行**确定性代码铁面检查合同条款（支持括号保真拆单与 `DEFERRED` 分期交付）、首败红灯、源码冻结指纹（递归跳过嵌套构建缓存）、私密禁区与防链接绕入、原生 Rust Cargo Workspace 多 crate 与工程级需求绑定清单、反事实复发拦截（大仓聚焦沙箱）、打包哈希，以及 **v1.5.0 / v1.6.0 反假绿 2.0（`audit-qa-report` 拦截半屏残图与豁免后门 + `audit-verify-skill` 静态扫描恒真/放水开关）** |
-| **7** | **五岗物理分权 + 防绕过三联铁门（`studio-delivery-gate-hook.mjs`，v1.6.0 升级）** | **宿主生命周期强制锁** | 挂载 `PreToolUse` + `PostToolUse` + `Stop` 钩子：按 `L0`～`L4` 变更分级物理强锁五岗真派单（防总管一人包办自批，子智能体 Stop 自动豁免不死锁）、构建两阶段防死锁、后台挂起双态防抢跑、`kill`/超时单调作废旧绿灯、**跨平台并发验收显式 `--out` 与平台隔离防连坐**、原生 Cargo Workspace / `.ps1` / `.py` 全功能验收机器人硬锁与熔断红灯不漂白 |
+| **6** | **确定性治理引擎（`studio-engine.mjs`）** | **代码级硬门禁（最核心）** | 不靠 AI 口头自觉，用 **19000+ 行**确定性代码铁面检查合同条款（括号保真拆单与 `DEFERRED` 分期交付）、首败红灯、源码冻结指纹（递归跳过嵌套构建缓存）、私密禁区与防链接绕入、原生 Rust Cargo Workspace 多 crate 与工程级需求绑定清单、反事实复发拦截（大仓聚焦沙箱）、打包哈希，以及 **v1.5.0 → v1.7.0 反假绿 3.0（封杀纯单测假 QA 报告 `UNIT_ONLY_FAKE_QA_REPORT`、CLI `--skip` 跳测、缺机器人 `MISSING_FULL_ACCEPT_ROBOT`、半屏残图与放水豁免后门）** |
+| **7** | **零绕过 8 大硬锁 + 五岗物理分权三联铁门（`studio-delivery-gate-hook.mjs`，v1.7.0 升级）** | **宿主生命周期强制锁** | 挂载 `PreToolUse` + `PostToolUse` + `Stop` 钩子：**Fail-Closed 强制全功能检测机器人（缺机器人物理锁死发版/装机/投桌面）**、**封杀纯单测/`node -e`/`--skip` 冒充真机回执并签发 `schema: 4` 深排序 HMAC 防伪回执**、**精准拦截多行跨变量桌面拷包与 `adb install`/`winget`/`msiexec` 装机部署**、**熔断红灯期死锁装机/`git tag`/`git push`/`gh release`**；延续 `L0`～`L4` 五岗真派单、两阶段构建不死锁、跨平台并发 `--out`/平台隔离防连坐与原生 `.ps1`/`.py` 机器人执行 |
 
 ### 内置 12 个专业技能速查
 
@@ -111,12 +122,12 @@ node scripts/install.mjs --with-recommended-rules --yes
 1. **第 1 层 · 门口自动打卡与安检门（Hooks 真脚本，AI 关不掉）**
    - `SessionStart`（`studio-session-start-hook.mjs`）：每次开新窗口还没开口，自动注入当前项目画像、验证入口、错题数与最新断点（`.audit/checkpoints/latest.json`），新项目自动提醒初始化；
    - `PreToolUse`（`studio-pre-tool-guard.mjs`）：AI 执行终端命令前先过安检，硬拦截 `git push --force`、危险删库等破坏操作。
-2. **第 2 层 · 铁面无私的确定性治理引擎（`studio-engine.mjs`，18000+ 行确定性代码）**
+2. **第 2 层 · 铁面无私的确定性治理引擎（`studio-engine.mjs`，19000+ 行确定性代码）**
    - **括号保真拆单、合同修订与 `DEFERRED` 分期交付（`intake` / `--amend` / `--defer`）**：保护中英文括号内容不被切碎；中途追加新限制立即作废旧合格记录；多阶段任务支持 `intake --defer` 显式申报分期项并拒收“全量延后零交付”；
    - **修前必抓首败红灯**：杜绝没复现就瞎改代码；
    - **源码铅封防漂移 + 嵌套缓存跳过 + 私密防绕入（`freeze-and-verify`）**：自动跳过嵌套 `.gradle`/`.cxx`/`.next`/`.turbo`/`.pytest_cache` 缓存，段级真实路径检查死锁私密目录及父目录符号链接/Windows Junction 绕入；验完后哪怕再改 1 个字节源码，旧合格当场作废；严拒 `SKIP`/`TODO`/未登记 `#[ignore]`/仅语法检查；
    - **多语言原生大仓与工程级需求绑定验收（`verify-delivery` / `verify-bundle`）**：原生支持 Node、Rust **Cargo Workspace 多 crate（`-p`/`--manifest-path` + `allowedIgnoredTests` 显式白名单）**、Flutter (`flutter test`)、Python (`pytest` / `unittest`)，支持 `.audit/requirement-bindings-<taskId>.json` 工程级需求绑定清单与大仓聚焦沙箱复制；打包产物强制空目录解压逐文件核验 SHA-256；
-   - **反假绿 2.0 确定性审计器 + 静态防放水扫描（v1.5.0 → v1.6.0 升级：`audit-qa-report` / `audit-verify-skill`）**：`verify-delivery` 自动核验 QA JSON 报告，机械拦截观测探针失明（`TELEMETRY_BLIND`）、前置条件静默跳过（`PRECONDITION_SKIP_FAKE_GREEN`）、黑盒无轨迹（`BLACKBOX_AGGREGATE_ONLY`）、后半段停滞（`STALLED_OR_TAIL_DEAD`）、早退短窗（`SAMPLING_WINDOW_TOO_SHORT`），以及 **v1.6.0 新增半屏残图/视口欠充（`filledRatio < 0.90` / `leftBlankRatio > 0.15`）与 `allowColdMask`/`allowFailure`/`bypassGate` 放水豁免开关封杀**；`audit-verify-skill` 同步静态拦截放水豁免开关、恒真/死分支断言与浅层存在性弱断言；
+   - **反假绿 3.0 确定性审计器 + 零绕过全功能检测机器人硬锁（v1.5.0 → v1.6.0 → v1.7.0 升级：`audit-qa-report` / `audit-verify-skill` / `verify-delivery`）**：`verify-delivery` 自动核验 QA JSON 报告，机械拦截观测探针失明（`TELEMETRY_BLIND`）、前置条件静默跳过（`PRECONDITION_SKIP_FAKE_GREEN`）、黑盒无轨迹（`BLACKBOX_AGGREGATE_ONLY`）、后半段停滞（`STALLED_OR_TAIL_DEAD`）、早退短窗（`SAMPLING_WINDOW_TOO_SHORT`）、v1.6.0 半屏残图/视口欠充（`filledRatio < 0.90` / `leftBlankRatio > 0.15`）与 `allowColdMask`/`allowFailure`/`bypassGate` 豁免开关封杀，并在 **v1.7.0 新增封杀纯单测假 QA 报告（`UNIT_ONLY_FAKE_QA_REPORT`）、CLI `--skip` 跳测过滤（`CLI_SKIP_FILTER_IN_ACCEPTANCE` / `VERIFY_CLI_SKIP_FILTER_REJECTED`）与缺机器人 Fail-Closed 硬锁（`MISSING_FULL_ACCEPT_ROBOT` / `DELIVERY_MISSING_FULL_ACCEPT_ROBOT`）**；`audit-verify-skill` 同步静态拦截放水豁免开关、恒真/死分支断言与浅层存在性弱断言；
    - **总管二次独立核验红线 + 放水事故双单连坐闭环（v1.5.0 新增）**：转报 QA `PASS` 前总管必须核实 `audit-qa-report` 绿灯并目检最差 Top 3 极值与逐过程轨迹，严禁“传声筒式盲信”；凡出现“真实异常但脚本报 PASS”，同步立单 A（修产品真根因）+ 单 B（修脚本放水漏洞并补反事实单测经 `backfill-lesson` 落盘），双单全绿方准放行；
    - **反事实经验入库（`backfill-lesson`）**：沙箱故意放回旧错代码重跑，只有真的亮红灯拦截才准写入错题本；同类连败 2 次触发「两败拆前提」；
    - **跨窗断点安全接力**：统一读写 `.audit/checkpoints/latest.json`，已完结不误续、损坏明示告警，且绝不跨窗继承资金/发布高危权限或令牌。
@@ -143,15 +154,30 @@ node scripts/install.mjs --with-recommended-rules --yes
 | **`/browser`** | **操控网页浏览器** | 需要真实打开网页去点按钮、查动态页面或填表 |
 | **`/learn`** | **永久记住新规矩** | 刚纠正了 AI 的毛病或定下新习惯，想让以后所有窗口都永远记住 |
 
+---
+
+### 🎙️ 语音指挥 + 后台群聊实时监工（Antigravity 原生闭环）
+
+日常完全不用敲长篇大论，直接配合 Antigravity 原生语音输入与多智能体面板，零打扰看清后台五岗怎么协同：
+
+1. **语音脑暴先对齐再开工（复用五岗，绝不另造重复角色）**：
+   - 在 Antigravity 直接开启 **`Voice Mode`（或按 `F5`）** 用口语说想法。面对长段语音听写、疑似同音错字或复杂模糊构想，研发总管自动走 `pstack-clarify` 语音脑暴快速对齐：**先用 3 句大白话复述「目标 / 改哪里 / 怎么验」→ 有歧义每次只抛 1 个关键拍板题（附推荐项）→ 对齐后才调 `studio-engine.mjs intake` 正式开工**；
+   - 边界清晰的 **L0/L1 小活直接跳过啰嗦访谈、直通开工**；全流程 100% 复用既有五岗大师编制，绝不额外堆砌重复角色。
+2. **后台群聊实时监工四件套（零打扰围观）**：
+   - **`/agents` 面板**：一眼看到后台正在干活的架构师、研发大师、混乱猴子与除草园丁卡片状态；
+   - **`/swarm` / `/teamwork`**：复杂大工程或并行压测时拉起多路子智能体分头攻坚；
+   - **编辑器右侧分屏打开 `.audit/agent_collab_log.md`**：全局 `PostToolUse` / `Stop` 钩子自动把五岗派单、分歧裁决与验证结论实时脱敏追加成 Markdown 群聊表格，像看群聊直播一样零打扰监工；
+   - **常驻 6 列决策审计快照 `.audit/decisions.tsv`**：同步自动记录 `timestamp | agent | task | decision | verification_cmd | result`，自动脱敏密钥/路径、防公式注入、零污染未初始化仓且绝不漂移 Git 指纹（过夜长任务继续保留 `.audit/<task-slug>.tsv`）。
+
 > **强烈推荐打开全新升级的一站式交互速查手册（在线直看 & 离线双击完全同步）**：
 > - **在线免下载直看**：[**https://longpeng1413.github.io/mengren-ai-master-studio/**](https://longpeng1413.github.io/mengren-ai-master-studio/)
 > - **本地离线双击**：[`04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html`](04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html)
 >
-> 所有内容全部直接展开可见，内含 **顶部关键词实时搜索、老板 3 秒上手问答、9 大斜杠命令一键复制、16 大分类筛选派活口令库（含第 16 条「实战照妖镜」偷懒与反假绿质问纠偏口令 + 盲审/先挑刺/漂移巡检/安全回滚/DeepSeek&ChatGPT 外援顶班）、五岗 + 确定性治理引擎 + 12 技能全景、9 大防假通过硬锁（含 v1.5.0 反假绿审计 + v1.6.0 原生多端大仓/反假绿 2.0/并发防连坐）、全新「🔍 实战照妖镜（L0～L4 分级速查 + 9 项红绿体检 + 左绿右红真实对话示范 + 10 秒排障 4 步法）」、30 秒验货法与 30 分钟 5 步传授大纲**！
+> 所有内容全部直接展开可见，内含 **顶部关键词实时搜索、老板 3 秒上手问答、9 大斜杠命令一键复制、16 大分类筛选派活口令库（含第 16 条「实战照妖镜」偷懒与反假绿质问纠偏口令 + 盲审/先挑刺/漂移巡检/安全回滚/DeepSeek&ChatGPT 外援顶班）、五岗 + 确定性治理引擎 + 12 技能全景、10 大防假通过硬锁（含 v1.5.0 反假绿审计 + v1.6.0 原生多端大仓/反假绿 2.0 + v1.7.0 8 大零绕过硬锁/反假绿 3.0/全盘体检无损升级）、全新「🔍 实战照妖镜（L0～L4 分级速查 + 9 项红绿体检 + 左绿右红真实对话示范 + 10 秒排障 4 步法）」、30 秒验货法与 30 分钟 5 步传授大纲**！
 
-### v1.6.0 原生多端大仓 + 反假绿 2.0 升级（叠加 v1.5.0 / v1.4.1 / v1.4.0）后，怎么一眼看出 AI 或测试脚本有没有放水？
+### v1.7.0 零绕过 8 大硬锁 + 反假绿 3.0 + 全盘体检无损升级（叠加 v1.6.0 / v1.5.0 / v1.4.1 / v1.4.0）后，怎么一眼看出 AI 或测试脚本有没有放水？
 
-- **日常使用零改变，多端工程直接原生起飞**：你依然只在 **1 个窗口说大白话**。核心引擎与物理钩子（基线 **`v1.6.0 / 6c509b05fac6`**，沿用 `v1.4.0` 五岗物理分权硬锁、`v1.4.1` 实战照妖镜与 `v1.5.0` 反假绿确定性审计器）强制执行：**① 五岗物理分权硬锁（`L0`～`L4` 分级）**——凡实质改码（`L2+`）、多文件（`L3+`）或跨模块/核心治理大改（`L4`），总管无法自编自批，必须真正派单给架构师、除草园丁和混乱猴子（缺岗直接物理打回）；**② 六位一体实名播报**——总管必须按 1～6 号逐一实名交代干了啥、查出啥、过了啥门禁；**③ 反假绿 2.0 与自证三栏（v1.5.0 → v1.6.0）**——QA 脚本先自检防放水（`QA_SCRIPT_DEFECT`），真机/E2E 报告须过 `studio-engine.mjs audit-qa-report` 零违规校验（封杀半屏残图与 `allowColdMask`/`allowFailure`/`bypassGate` 豁免后门）并曝光「探针活性铁证 + 最差 Top 3 极值原貌 + 前置条件命中率」，总管执行二次独立核验严禁盲信，遇放水事故同步立单 A+B 连坐双修；**④ 原生多端大仓与并发防连坐（v1.6.0 新增）**——纯 Rust Cargo Workspace / Windows / Android 工程自动接入多 crate 扫描、工程级需求绑定、`DEFERRED` 分期交付、原生三层检测机器人与按显式 `--out`/平台隔离的并发回执签发，一端失败绝不误杀并行通过的另一端！
+- **日常使用零改变，绕过漏洞物理清零**：你依然只在 **1 个窗口说大白话**。核心引擎与物理钩子（基线 **`v1.7.0 / 932153373f14`**，沿用 `v1.4.0` 五岗物理分权硬锁、`v1.4.1` 实战照妖镜、`v1.5.0` 反假绿审计器与 `v1.6.0` 原生多端 Cargo Workspace 治理与反假绿 2.0）强制执行：**① Fail-Closed 强制全功能检测机器人（`MISSING_FULL_ACCEPT_ROBOT`）**——凡应用项目没配真机器人（或空壳/套壳单测），打包、正式发版、本机/真机装机与投桌面全部物理锁死；**② 反假绿 3.0 + `schema: 4` 深排序 HMAC 防伪回执**——彻底封杀 `cargo test` / `node -e` / `--skip` 冒充真机验证与纯单测假 QA 报告（`UNIT_ONLY_FAKE_QA_REPORT`），强制校验 Android 真机物理证据并联动 `studio-engine.mjs audit-qa-report` 0 违规通过；**③ 多行跨变量桌面投放、装机部署与熔断红灯全维硬锁**——精准拦截 PowerShell 多行变量/别名拷包投桌面与 `adb install`/`winget`/`msiexec` 装机部署，放行纯文档与离线 HTML 手册零误杀；熔断红灯期物理死锁装机/`git tag`/`git push`/`gh release` 且严防旧回执洗白；**④ 全盘项目一键体检与深度无损升级（`npm run audit:projects` / `npm run upgrade:projects`）+ 本仓机器人（`npm run verify:accept`）+ 语音脑暴快速对齐与全自动群聊直播账本**——随时扫描整盘所有项目的滞后基线、缺机器人锁死状态与可疑历史回执并一键无损升级，零触碰私密目录与链接！
 - **沿用 v1.4.1「🔍 实战照妖镜」与强化版第 16 条一键纠偏口令**：只要发现 AI 通篇只说“我”、L3/L4 大改全程 0 专岗折叠卡、测试报告混入 `SKIP`/`TODO`、只报聚合区间藏起最差样本、跳过 `studio-engine.mjs` 或把未验半成品丢桌面让你充当测试员，立刻复制手册 **第 16 条质问纠偏口令** 发回当前窗口，强制补派专岗、出示 `audit-qa-report` 审计结果与最差 Top 3 轨迹并重跑全绿！
 - **沿用 v1.3.0 新增 5 大能力，想主动点名召唤时随口说这 4 句就行**（离线/在线手册第 12～15 条支持一键复制）：
   1. **方案先挑刺（反拍马屁）**：「先别急着同意也别夸我，拿最狠的反方视角帮我挑这个方案的暗坑、盲区和翻车风险」
@@ -175,14 +201,14 @@ node scripts/install.mjs --with-recommended-rules --yes
 | `AGENTS.md` | 本仓库开发与实时同步 GitHub 铁律（Antigravity / Codex / Claude Code 通用） |
 | `00-先读我-快速开始与目录导览.md` | 3 分钟快速上手说明与全仓导览 |
 | `一键安装.bat` / `一键同步全部AI软件.bat` / `一键更新并重装.bat` / `一键检查环境.bat` / `一键卸载与回滚.bat` | Windows 双击快捷入口 |
-| `scripts/` | 跨平台 `install.mjs` / `install-universal.mjs` / `update.mjs` / `verify-install.mjs` / `uninstall.mjs` / `bootstrap-batch.mjs` / **`sync-docs-manual.mjs`（GitHub Pages 手册单源同步与零漂移门禁）** |
+| `scripts/` | 跨平台 `install.mjs` / `install-universal.mjs` / `update.mjs` / `verify-install.mjs` / `uninstall.mjs` / `bootstrap-batch.mjs` / **`audit-projects.mjs`（全盘项目只读体检与无损升级器）** / **`full-accept-robot.mjs`（本仓全功能 7 项真进程验收机器人）** / **`sync-docs-manual.mjs`（GitHub Pages 手册单源同步与零漂移门禁）** |
 | `docs/` | GitHub Pages 静态托管发布目录（`index.html` + 0 字节 `.nojekyll`），由 `npm run sync:docs` 与离线权威 HTML 逐字节单源同步，支撑免下载在线直看 |
-| `01-核心毕业插件-6c509b05fac6/` | 原封不动保留独立复审与升级通过的 v1.6.0 核心插件 **30 文件**（纯 LF，整树 SHA-256 `6c509b05fac6...`，引擎 `10494a894171...` `18000+ 行`，含猛字官标、六位一体实名播报、原生 Cargo Workspace / 多端大仓治理、反假绿 2.0 确定性审计器与 **50 项**官方回归） |
-| `02-全局自动化配套层/` | 跨平台动态路径 `SessionStart` 钩子（含熔断告警与段级链接/Junction 阻断）、`GateStateV3` 五岗物理分权三联铁门（含并发 `--out`/平台隔离防连坐与原生 `.ps1`/`.py` 机器人支持）、全技术栈（含原生 Cargo Workspace）项目初始化工具与全局治理规则 |
+| `01-核心毕业插件-932153373f14/` | 原封不动保留独立复审与升级通过的 v1.7.0 核心插件 **30 文件**（纯 LF，整树 SHA-256 `932153373f14...`，引擎 `35d42965513e...` `19000+ 行`，含猛字官标、六位一体实名播报、语音脑暴快速对齐与全自动群聊直播/决策账本、原生 Cargo Workspace / 多端大仓治理、反假绿 3.0 确定性审计器与 **57 项**官方回归） |
+| `02-全局自动化配套层/` | 跨平台动态路径 `SessionStart` 钩子（含滞后基线/缺机器人/熔断红灯告警与段级链接/Junction 阻断）、`GateStateV3` 零绕过 8 大硬锁与五岗物理分权三联铁门（`schema: 4` 深排序防伪回执、并发防连坐与原生 `.ps1`/`.py` 机器人支持）、全技术栈（含原生 Cargo Workspace 与 `--upgrade` 无损升级）项目初始化工具与全局治理规则 |
 | `03-可选推荐全局体验规则/` | 脱敏版通用中文协作体验规则（绝不覆写用户已有 `GEMINI.md`） |
-| `04-安装指南与方法论传授手册/` | 新版离线一站式 HTML 速查手册（朱砂红猛字官标 + 实时搜索 + 9 大斜杠 + **16 大口令** + 五岗/引擎/12 技能全展开 + **9 大防假通过硬锁** + **🔍 实战照妖镜**）、部署教程、方法论讲义 |
+| `04-安装指南与方法论传授手册/` | 新版离线一站式 HTML 速查手册（朱砂红猛字官标 + 实时搜索 + 9 大斜杠 + **16 大口令** + 五岗/引擎/12 技能全展开 + **10 大防假通过硬锁** + **🔍 实战照妖镜**）、部署教程、方法论讲义 |
 | `05-校验清单与安全声明/` | 官方 **30 文件**权威 SHA-256 清单、全包文件校验表、隐私脱敏与已知使用边界声明 |
-| `tests/` | `portable-kit.test.mjs` / `universal-installer.test.mjs` / `delivery-gate-hook.test.mjs` / `bootstrap-native-workspace.test.mjs` 四套件全量沙箱与红队攻防自测（运行 `npm test` 即可验证） |
+| `tests/` | `portable-kit.test.mjs` / `universal-installer.test.mjs` / `delivery-gate-hook.test.mjs`（27 组红队）/ `bootstrap-native-workspace.test.mjs` / `audit-projects.test.mjs` / `collab-audit-ledger.test.mjs` **六套件**全量沙箱与红队攻防自测（运行 `npm test` 即可验证） |
 
 ---
 

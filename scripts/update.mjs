@@ -14,20 +14,24 @@ function runGit(args) {
   });
 }
 
-const UPDATE_ALLOWED_FLAGS = [
-  'target-home',
-  'home',
-  'skip-pull',
-  'with-recommended-rules',
-  'core-only',
-  'yes',
-  'sync-multi-ai',
-  'dry-run',
-  'skip-tests',
-];
+const UPDATE_CLI_CONFIG = {
+  allowedFlags: [
+    'target-home',
+    'home',
+    'skip-pull',
+    'with-recommended-rules',
+    'core-only',
+    'yes',
+    'sync-multi-ai',
+    'dry-run',
+    'skip-tests',
+    'upgrade-projects',
+  ],
+  valueFlags: ['target-home', 'home', 'upgrade-projects'],
+};
 
 async function main() {
-  const { flags, targetHome } = parseCliArgs(process.argv.slice(2), UPDATE_ALLOWED_FLAGS);
+  const { flags, targetHome } = parseCliArgs(process.argv.slice(2), UPDATE_CLI_CONFIG);
   const skipPull = Boolean(flags['skip-pull']);
 
   if (!skipPull) {
@@ -57,8 +61,10 @@ async function main() {
     syncMultiAi: Boolean(flags['sync-multi-ai']),
     dryRun: Boolean(flags['dry-run']),
     skipTests: Boolean(flags['skip-tests']),
+    upgradeProjectsDir: flags['upgrade-projects'] || null,
   });
   console.log(JSON.stringify({ updatedFromGit: !skipPull, ...installRes }, null, 2));
+  if (!installRes.ok) process.exit(1);
 }
 
 if (isMainEntry(import.meta.url)) {

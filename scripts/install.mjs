@@ -20,6 +20,9 @@ import {
 import { runVerification } from './verify-install.mjs';
 import { restoreFromBackup } from './uninstall.mjs';
 import { runUniversalInstaller } from './install-universal.mjs';
+import { auditAndUpgradeProjects } from './audit-projects.mjs';
+
+const NEXT_AUDIT_HINT = '运行 npm run audit:projects <工作区根目录> 可全盘体检项目基线与全功能检测机器人状态';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
@@ -110,6 +113,7 @@ export async function runInstall(options = {}) {
     syncMultiAi = false,
     dryRun = false,
     skipTests = false,
+    upgradeProjectsDir = null,
   } = options;
 
   const paths = resolveKitPaths({ kitRoot, targetHome });
@@ -129,11 +133,13 @@ export async function runInstall(options = {}) {
       },
       withRecommendedRules,
       willPreserveExistingGeminiMd: existsSync(paths.geminiMdPath),
+      ...(upgradeProjectsDir ? { upgradeProjectsDir: resolve(upgradeProjectsDir) } : { nextHint: NEXT_AUDIT_HINT }),
     };
   }
 
   process.stderr.write('[install 2/5] 自动备份目标电脑既有配置与插件...\n');
   const backup = backupCurrentEnvironment(paths);
+  let installResult = null;
 
   try {
     mkdirSync(paths.pluginsDir, { recursive: true });
@@ -237,7 +243,7 @@ export async function runInstall(options = {}) {
       });
     }
 
-    return {
+    installResult = {
       ok: true,
       homeDir: paths.homeDir,
       targetPluginDir: paths.targetPluginDir,
@@ -269,21 +275,51 @@ export async function runInstall(options = {}) {
     wrapped.rollbackResult = rollbackResult;
     throw wrapped;
   }
+
+  let projectUpgrade = null;
+  if (upgradeProjectsDir) {
+    process.stderr.write(`[install+] 正在同步无损升级工作区项目: ${resolve(upgradeProjectsDir)}...\n`);
+    try {
+      projectUpgrade = await auditAndUpgradeProjects({
+        scanRoots: [upgradeProjectsDir],
+        upgrade: true,
+        targetHome: paths.homeDir,
+        kitRoot,
+      });
+    } catch (err) {
+      projectUpgrade = {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        scanRoots: [resolve(upgradeProjectsDir)],
+        projects: [],
+      };
+    }
+  }
+
+  return {
+    ...installResult,
+    ok: !projectUpgrade || Boolean(projectUpgrade.ok),
+    ...(projectUpgrade ? { projectUpgrade } : { nextHint: NEXT_AUDIT_HINT }),
+  };
 }
 
-const INSTALL_ALLOWED_FLAGS = [
-  'target-home',
-  'home',
-  'with-recommended-rules',
-  'core-only',
-  'yes',
-  'sync-multi-ai',
-  'dry-run',
-  'skip-tests',
-];
+const INSTALL_CLI_CONFIG = {
+  allowedFlags: [
+    'target-home',
+    'home',
+    'with-recommended-rules',
+    'core-only',
+    'yes',
+    'sync-multi-ai',
+    'dry-run',
+    'skip-tests',
+    'upgrade-projects',
+  ],
+  valueFlags: ['target-home', 'home', 'upgrade-projects'],
+};
 
 async function main() {
-  const { flags, targetHome } = parseCliArgs(process.argv.slice(2), INSTALL_ALLOWED_FLAGS);
+  const { flags, targetHome } = parseCliArgs(process.argv.slice(2), INSTALL_CLI_CONFIG);
   const withRecommendedRules = await promptRecommendedRules(flags);
   const res = await runInstall({
     kitRoot: KIT_ROOT,
@@ -292,8 +328,10 @@ async function main() {
     syncMultiAi: Boolean(flags['sync-multi-ai']),
     dryRun: Boolean(flags['dry-run']),
     skipTests: Boolean(flags['skip-tests']),
+    upgradeProjectsDir: flags['upgrade-projects'] || null,
   });
   console.log(JSON.stringify(res, null, 2));
+  if (!res.ok) process.exit(1);
 }
 
 if (isMainEntry(import.meta.url)) {

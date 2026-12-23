@@ -1,6 +1,6 @@
-# 猛人大师研发工坊 (`mengren-master-studio` · v1.6.0)
+# 猛人大师研发工坊 (`mengren-master-studio` · v1.7.0)
 
-基于土豆姐（Lauren Tan / Poteto）开源的 `pstack` 工程方法论，专为「老板只管定品味与验收，AI 团队全自动高质量闭环交付」深度汉化与本土化定制的 Antigravity 核心插件包（支持原生 Rust Cargo Workspace / 多端大仓、工程级需求绑定、DEFERRED 分期交付与反假绿 2.0 确定性审计）。
+基于土豆姐（Lauren Tan / Poteto）开源的 `pstack` 工程方法论，专为「老板只管定品味与验收，AI 团队全自动高质量闭环交付」深度汉化与本土化定制的 Antigravity 核心插件包（支持原生 Rust Cargo Workspace / 多端大仓、工程级需求绑定、DEFERRED 分期交付、反假绿 3.0 拦截纯单测假 QA 报告与 CLI `--skip` 跳测过滤，以及 Fail-Closed 全功能检测机器人与真回执终审）。
 
 ## 五岗大师编制
 
@@ -9,7 +9,8 @@
 3. **主力研发大师（`pstack-builder` 智能体）**：遵循“先减后加、修根因不贴创可贴、零废话注释、小步可验证单元”编码。
 4. **真机质检与混乱猴子（`pstack-qa-monkey` 智能体 + 各项目 `.agents/skills/verify-*`）**：拉起真实软件按用户视角功能地图点击、深拉、狂切、查日志、测性能、截屏取证，并强制出具反假绿自证三栏（最差 Top 3 极值 + 探针自检 + 逐过程轨迹）由 `studio-engine.mjs audit-qa-report` 机械拦截假绿。
 5. **代码除草园丁（`pstack-comment-sicko` 智能体 + `pstack-correct` / `pstack-no-prose`）**：清理废话注释与死代码，支持**文档-代码漂移巡检（只报货不对板差异）**，并把反复踩的坑沉淀为带修法提示的 AST Lint 或契约测试。
-6. **反拍马屁需求锐化（`pstack-clarify`）**：禁空洞夸奖与滑跪道歉，任何新构想先挑暗坑、摆最狠反方论据与盲区，扛住压力测试再开工。
+6. **反拍马屁需求锐化与语音脑暴快速对齐（`pstack-clarify`）**：禁空洞夸奖与滑跪道歉，任何新构想先挑暗坑、摆最狠反方论据与盲区，面对语音听写或模糊复杂需求先 3 句极简复述 + 每次单题拍板对齐后再开工（L0/L1 小活直通）。
+7. **全自动群聊直播与常驻决策账本（全局钩子 + `pstack-audit-log`）**：五岗派单、分歧裁决与关键验证由全局钩子全自动脱敏写入 `.audit/agent_collab_log.md`（编辑器右侧分屏可实时监工）与 `.audit/decisions.tsv`，过夜长任务继续保留 `.audit/<task-slug>.tsv`。
 
 ## 双挡位智能换挡
 

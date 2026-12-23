@@ -269,8 +269,9 @@ test('7. v1.4.0 物理分权/六位一体播报/引擎CLI 与 HTML 手册完整�
   assert.match(readme, /v1\.4\.1/);
   assert.ok(readme.includes(PLUGIN_SHORT_ID));
   assert.match(readme, /六位一体实名播报/);
-  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '1.6.0');
-  assert.equal(PLUGIN_VERSION, '1.6.0');
+  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '1.7.0');
+  assert.equal(PLUGIN_VERSION, '1.7.0');
+  assert.equal(EXPECTED_OFFICIAL_TEST_COUNT, 57);
 });
 
 test('8. CLI --home 等价别名、未知参数/缺值强报错 exit 2 与 Junction 入口独立执行', () => {
@@ -511,7 +512,7 @@ test('11. v1.5.0 反假绿确定性审计与双单连坐永久保真门禁', () 
   }
 });
 
-test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校验', () => {
+test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校验', async () => {
   const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
   const readPlugin = (rel) => readFileSync(join(paths.srcPluginDir, rel), 'utf8');
 
@@ -535,12 +536,14 @@ test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校�
   }
 
   const bootstrapCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-project-bootstrap.mjs'), 'utf8');
-  assert.ok(bootstrapCode.includes("STUDIO_VERSION_LABEL = 'v1.6.0'"));
-  assert.ok(bootstrapCode.includes(`STUDIO_BASELINE_ID = '${PLUGIN_SHORT_ID}'`));
+  assert.ok(bootstrapCode.includes("STUDIO_VERSION_LABEL = 'v1.7.0'"));
+  assert.ok(bootstrapCode.includes('resolveCurrentStudioBaselineId()'));
   assert.ok(bootstrapCode.includes('parseCargoWorkspaceMembers'));
+  const { resolveCurrentStudioBaselineId } = await import('../02-全局自动化配套层/tools/studio-project-bootstrap.mjs');
+  assert.equal(resolveCurrentStudioBaselineId(), PLUGIN_SHORT_ID);
 
   const sessionHookCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-session-start-hook.mjs'), 'utf8');
-  assert.ok(sessionHookCode.includes("'v1.6.0'"));
+  assert.ok(sessionHookCode.includes("'v1.7.0'"));
 
   const gateHookCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs'), 'utf8');
   assert.ok(gateHookCode.includes('extractExplicitOutputPathsFromCommand'));
@@ -554,8 +557,127 @@ test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校�
     ['README.md', readme],
     ['权威 HTML 手册', html],
   ]) {
-    for (const token of ['v1.6.0', '50/50', '30', 'Cargo Workspace', 'DEFERRED', '反假绿 2.0', PLUGIN_SHORT_ID]) {
+    for (const token of ['v1.6.0', '30', 'Cargo Workspace', 'DEFERRED', '反假绿 2.0', PLUGIN_SHORT_ID]) {
       assert.ok(content.includes(token), `${label} 缺少 v1.6.0 必含标识: ${token}`);
     }
+  }
+});
+
+test('13. v1.7.0 零绕过 8 大硬锁 + 反假绿 3.0 + 全盘体检无损升级器 + 本仓机器人永久保真门禁', () => {
+  const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
+  const readPlugin = (rel) => readFileSync(join(paths.srcPluginDir, rel), 'utf8');
+
+  const engineCode = readPlugin('skills/pstack-mode/scripts/studio-engine.mjs');
+  for (const symbol of [
+    'UNIT_ONLY_FAKE_QA_REPORT',
+    'CLI_SKIP_FILTER_IN_ACCEPTANCE',
+    'VERIFY_CLI_SKIP_FILTER_REJECTED',
+    'MISSING_FULL_ACCEPT_ROBOT',
+    'DELIVERY_MISSING_FULL_ACCEPT_ROBOT',
+  ]) {
+    assert.ok(engineCode.includes(symbol), `studio-engine.mjs 缺少 v1.7.0 核心硬锁标识: ${symbol}`);
+  }
+
+  assert.equal(existsSync(join(KIT_ROOT, 'scripts', 'audit-projects.mjs')), true, '缺少 scripts/audit-projects.mjs');
+  assert.equal(existsSync(join(KIT_ROOT, 'scripts', 'full-accept-robot.mjs')), true, '缺少 scripts/full-accept-robot.mjs');
+  const pkg = JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts['verify:accept'], 'node scripts/full-accept-robot.mjs');
+  assert.equal(pkg.scripts['audit:projects'], 'node scripts/audit-projects.mjs');
+  assert.equal(pkg.scripts['upgrade:projects'], 'node scripts/audit-projects.mjs --upgrade');
+
+  const readme = readFileSync(join(KIT_ROOT, 'README.md'), 'utf8');
+  const html = readFileSync(
+    join(KIT_ROOT, '04-安装指南与方法论传授手册', '一图看懂-AI大师独立接管体系实战手册.html'),
+    'utf8',
+  );
+  for (const [label, content] of [
+    ['README.md', readme],
+    ['权威 HTML 手册', html],
+  ]) {
+    for (const token of [
+      'v1.7.0',
+      '57/57',
+      '反假绿 3.0',
+      'MISSING_FULL_ACCEPT_ROBOT',
+      'audit:projects',
+      'upgrade:projects',
+      'verify:accept',
+      PLUGIN_SHORT_ID,
+    ]) {
+      assert.ok(content.includes(token), `${label} 缺少 v1.7.0 必含标识: ${token}`);
+    }
+  }
+});
+
+test('14. 语音脑暴对齐 + 全自动群聊直播/常驻决策账本 + 宿主 matcher 与双端文档保真门禁', () => {
+  const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
+  const readPlugin = (rel) => readFileSync(join(paths.srcPluginDir, rel), 'utf8');
+
+  const hooksFragment = JSON.parse(
+    readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'hooks.fragment.json'), 'utf8'),
+  );
+  const postMatcher = hooksFragment?.['mengren-studio-delivery-gate']?.PostToolUse?.[0]?.matcher || '';
+  for (const tool of ['send_message', 'swarm', 'run_workflow']) {
+    assert.ok(postMatcher.includes(tool), `hooks.fragment.json PostToolUse matcher 缺少: ${tool}`);
+  }
+
+  const universalInstaller = readFileSync(join(KIT_ROOT, 'scripts', 'install-universal.mjs'), 'utf8');
+  assert.match(universalInstaller, /matcher:\s*'[^']*SendMessage[^']*'/);
+
+  const pluginAgentsMd = readPlugin('rules/AGENTS.md');
+  assert.match(pluginAgentsMd, /语音脑暴先对齐再开工/);
+  assert.match(pluginAgentsMd, /复用现有五岗严禁另造重复角色/);
+  assert.match(pluginAgentsMd, /\.audit\/agent_collab_log\.md/);
+  assert.match(pluginAgentsMd, /\.audit\/decisions\.tsv/);
+
+  const clarifySkill = readPlugin('skills/pstack-clarify/SKILL.md');
+  assert.match(clarifySkill, /语音脑暴快速对齐协议/);
+  assert.match(clarifySkill, /Voice Mode/);
+  assert.match(clarifySkill, /L0\/L1/);
+
+  const modeSkill = readPlugin('skills/pstack-mode/SKILL.md');
+  assert.match(modeSkill, /复用现有五岗/);
+  assert.match(modeSkill, /\.audit\/agent_collab_log\.md/);
+
+  const auditLogSkill = readPlugin('skills/pstack-audit-log/SKILL.md');
+  assert.match(auditLogSkill, /agent_collab_log\.md/);
+  assert.match(auditLogSkill, /decisions\.tsv/);
+
+  const html = readFileSync(
+    join(KIT_ROOT, '04-安装指南与方法论传授手册', '一图看懂-AI大师独立接管体系实战手册.html'),
+    'utf8',
+  );
+  const readme = readFileSync(join(KIT_ROOT, 'README.md'), 'utf8');
+
+  assert.match(html, /href="#voice-monitor"/);
+  assert.match(html, /id="voice-monitor"/);
+  assert.match(html, /id="vm1"/);
+  assert.match(html, /id="vm2"/);
+  assert.match(html, /copyText\('vm1',\s*this\)/);
+  assert.match(html, /copyText\('vm2',\s*this\)/);
+  assert.ok(!/<details\b/i.test(html), '严禁出现 <details> 折叠');
+
+  const slashIdx = html.indexOf('id="slash"');
+  const voiceIdx = html.indexOf('id="voice-monitor"');
+  const promptsIdx = html.indexOf('id="prompts"');
+  assert.ok(slashIdx > 0 && voiceIdx > slashIdx && promptsIdx > voiceIdx, '#voice-monitor 必须位于 #slash 之后、#prompts 之前');
+
+  for (const [label, content] of [
+    ['README.md', readme],
+    ['权威 HTML 手册', html],
+  ]) {
+    for (const token of [
+      'Voice Mode',
+      '/agents',
+      '/swarm',
+      '/teamwork',
+      '.audit/agent_collab_log.md',
+      '.audit/decisions.tsv',
+      'L0/L1',
+      PLUGIN_SHORT_ID,
+    ]) {
+      assert.ok(content.includes(token), `${label} 缺少语音/群聊监工必含标识: ${token}`);
+    }
+    assert.ok(!/C:\\Users\\Administrator/i.test(content), `${label} 不得含本机绝对路径`);
   }
 });

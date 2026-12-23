@@ -3,6 +3,7 @@ import {
   appendFileSync,
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -52,6 +53,8 @@ const CODE_PROJECT_MARKERS = [
   'go.mod',
   'pom.xml',
   'build.gradle',
+  'build.gradle.kts',
+  'src-tauri',
   'manifest.json',
 ];
 
@@ -77,6 +80,18 @@ const EXEC_TOOL_NAMES = new Set([
 
 const SUBAGENT_TOOL_NAMES = new Set(['invoke_subagent', 'agent', 'task']);
 const MANAGE_TASK_TOOL_NAMES = new Set(['manage_task']);
+const SEND_MESSAGE_TOOL_NAMES = new Set(['send_message', 'sendmessage']);
+const WORKFLOW_SWARM_TOOL_NAMES = new Set(['swarm', 'run_workflow']);
+const COLLAB_DIVERGENCE_RE = /(?:分歧|驳回|否决|拒绝|风险|阻塞|红灯|失败|不通过|回滚|争议|撤回|打回|blocker|reject|disagree|conflict|failed|error)/i;
+const STUDIO_ENGINE_CORE_SUBCMD_RE = /\b(intake|audit-verify-skill|freeze-and-verify|audit-qa-report|sync-regressions|backfill-lesson|verify-delivery|auto-cycle|verify-bundle)\b/i;
+
+export const COLLAB_LOG_HEADER =
+  '# AI 大师团队实时协作群聊直播（自动维护）\n\n' +
+  '> 编辑器右侧分屏打开本文件，即可零打扰实时围观五岗大师派单、分歧讨论与验证结论。\n\n' +
+  '| 时间 | 发起岗 | 接收岗 | 动作 / 议题 | 分歧 / 风险点 | 结论 |\n' +
+  '| :--- | :--- | :--- | :--- | :--- | :--- |\n';
+
+export const DECISIONS_TSV_HEADER = 'timestamp\tagent\ttask\tdecision\tverification_cmd\tresult\n';
 
 const NON_CODE_DOC_EXTS = new Set(['.md', '.txt', '.rst', '.adoc', '.log']);
 
@@ -86,9 +101,9 @@ const CORE_GOVERNANCE_PATH_RE = /(?:studio-engine\.mjs|studio-delivery-gate-hook
 
 const SHARED_FRONTEND_PATH_RE = /^(?:app\/src|src|frontend|client|ui|components|pages|views|web\/src)\//i;
 
-const HARD_FORMAL_RELEASE_RE = /\b(?:release\.sh|deploy(?:-[a-z0-9_-]+)?\.sh|publish-release|npm\s+publish|gh\s+release\s+create|build-release(?:[-_.a-z0-9]*)?|(?:npm|pnpm|yarn)\s+(?:run\s+)?build:release|tauri\s+build(?![^\r\n]*(?:--no-bundle|--debug))\b|gradle(?:w)?\b[^\r\n]*\b(?:assembleRelease|bundleRelease)\b|flutter\s+build\s+(?:apk|appbundle|windows|macos|linux)\b[^\r\n]*--release\b)/i;
+const HARD_FORMAL_RELEASE_RE = /(?:(?:^|[\s"'\\/])(?:release(?:[_-][a-z0-9._-]+)?\.(?:sh|ps1|py|mjs|js|cjs|ts|bat|cmd)|deploy(?:[_-][a-z0-9._-]+)?\.(?:sh|ps1|py|mjs|js|cjs|ts|bat|cmd)|(?:package|pack|bundle)[_-][a-z0-9._-]+\.(?:sh|ps1|py|mjs|js|cjs|ts|bat|cmd)|installer[\\/]build(?:[_-][a-z0-9._-]+)?\.(?:ps1|sh|py|bat|cmd|mjs|js))(?=$|[\s"'&|;])|\b(?:publish-release|npm\s+publish|gh\s+release\s+create|build-release(?:[-_.a-z0-9]*)?|(?:npm|pnpm|yarn)\s+(?:run\s+)?build:release|iscc(?:\.exe)?\b|makensis(?:\.exe)?\b|msiexec(?:\.exe)?\b[^\r\n]*\s\/[ipx]\b|tauri\s+build(?![^\r\n]*(?:--no-bundle|--debug))\b|gradle(?:w)?\b[^\r\n]*\b(?:assembleRelease|bundleRelease)\b|flutter\s+build\s+(?:apk|appbundle|windows|macos|linux)\b[^\r\n]*--release\b))/i;
 
-const GRAY_BUILD_SCRIPT_RE = /\b(?:android-build\.sh|build\.sh)\b/i;
+const GRAY_BUILD_SCRIPT_RE = /(?:^|[\s"'\\/])(?:android-build|windows-build|desktop-build|build-all|build)\.(?:sh|ps1|py|bat|cmd|mjs|js|cjs)(?=$|[\s"'&|;])/i;
 const CANDIDATE_FLAG_RE = /(?:--test\b|--debug\b|--candidate\b|--no-release\b|--no-bundle\b|\bSTUDIO_TEST_BUILD=1\b)/i;
 const RELEASE_FLAG_RE = /(?:--release\b|--prod\b|--publish\b)/i;
 
@@ -125,38 +140,76 @@ const NON_BUILD_GIT_SUBCMDS = new Set([
   'ls-files',
 ]);
 
-const DESKTOP_COPY_TARGET_RE = /(?:Desktop|桌面|USERPROFILE[\\/]+Desktop|release-out|dist-release)/i;
-const BINARY_ARTIFACT_RE = /\.(?:exe|apk|aab|msi|dmg|pkg|appimage|deb|rpm)\b/i;
+const DESKTOP_COPY_TARGET_RE = /(?:Desktop|桌面|USERPROFILE[\\/]+Desktop|GetFolderPath\s*\(\s*['"]Desktop['"]\s*\)|SpecialFolder(?:\.|::)Desktop|~[\\/]Desktop|%USERPROFILE%[\\/]Desktop|release-out|dist-release)/i;
+const BINARY_ARTIFACT_RE = /\.(?:exe|dll|so|dylib|apk|aab|msi|msix|dmg|pkg|appimage|deb|rpm|zip|7z|tar\.gz|tgz|ime)\b/i;
 const DOC_ONLY_COPY_RE = /\.(?:md|html?|pdf|png|jpe?g|webp|svg|txt|csv|tsv|json|log)\b/i;
-const BUILD_DIR_HINT_RE = /(?:^|[\s"'\\/])(?:target[\\/]release|src-tauri|dist(?:-web|-obf)?|out|bundle|release-out)[\\/]/i;
+const BUILD_DIR_HINT_RE = /(?:^|[\s"'\\/])(?:target[\\/]release|src-tauri|dist(?:-web|-obf)?|release-out|(?:out|bundle)(?=[\\/]))(?:[\\/]|$|[\s"'&|;])/i;
 const SHELL_COPY_FIRST_WORDS = new Set([
   'copy-item',
   'move-item',
   'cp',
   'mv',
+  'cpi',
+  'mi',
   'robocopy',
   'xcopy',
   'expand-archive',
+  'compress-archive',
   'copy',
   'move',
 ]);
-const SUBSHELL_COPY_VERB_RE = /(?:^|[\s;|&(])(?:Copy-Item|Move-Item|robocopy|xcopy|Expand-Archive|cp|mv)\s+/i;
-const SCRIPT_COPY_CALL_RE = /\b(?:copyFileSync|cpSync|renameSync|shutil\.copy(?:2|file|tree)?|shutil\.move)\b/i;
+const SUBSHELL_COPY_VERB_RE = /(?:^|[\s;|&(])(?:Copy-Item|Move-Item|Compress-Archive|Expand-Archive|robocopy|xcopy|cpi|mi|cp|mv)\s+/i;
+const SCRIPT_COPY_CALL_RE = /(?:\b(?:copyFileSync|cpSync|renameSync|shutil\.copy(?:2|file|tree)?|shutil\.move)\b|\bfs\.promises\.(?:copyFile|rename)\b|\[(?:System\.)?IO\.File\]::(?:Copy|Move)\b)/i;
+
+export const BUILT_IN_PRIVATE_DIR_NAMES = new Set(['private', 'private-signing', 'secrets', '.ssh', '.gnupg']);
+const FORBIDDEN_PRIVATE_PATH_RE = /(?:^|[\\/])(?:private|private-signing|secrets|\.ssh|\.gnupg)(?:$|[\\/])/i;
+export const ROBOT_SCAN_SAFE_DIRS = ['scripts', 'tools', 'tests', 'e2e', 'qa', 'automation'];
+export const ROBOT_EXCLUDED_FILE_RE = /(?:\.(?:test|spec)\.[a-z0-9]+$|^verify-install\.|^probe-|^mock-|^fixture)/i;
+const SYSTEM_INSTALL_PATH_RE = /(?:Program Files(?: \(x86\))?|ProgramData|AppData(?:[\\/](?:Local|Roaming))?|%LOCALAPPDATA%|%APPDATA%|\$env:(?:LOCALAPPDATA|APPDATA|ProgramFiles)|\/Applications\/|\/opt\/|\/usr\/local\/bin|\/usr\/bin)/i;
+const TEMP_DIR_PATH_RE = /(?:^|[\\/])(?:tmp|temp|appdata[\\/]local[\\/]temp|\.gemini)(?:$|[\\/])|%TEMP%|%TMP%|\$env:(?:TEMP|TMP)\b/i;
+const INSTALLER_EXEC_NAME_RE = /(?:^|[\\/])(?:[^\\/]*-setup\.exe|[^\\/]*installer[^\\/]*\.exe|setup[^\\/]*\.exe|[^\\/]+\.msix?)$/i;
+const INTERPRETER_FIRST_WORDS = new Set(['bash', 'sh', 'zsh', 'pwsh', 'powershell', 'node', 'python', 'python3', 'py', 'cmd']);
+const MAX_FUTURE_CLOCK_SKEW_MS = 60_000;
 
 const GENERIC_TEST_CMD_RE = /\b(?:npm\s+(?:run\s+)?test(?::\S+)?|node\s+[^\r\n]*--test\b|cargo\s+test|pytest\b|python(?:3)?\s+-m\s+unittest|go\s+test|flutter\s+test|vitest\b|jest\b|playwright\b|cypress\b|verify(?::|[-_])\S+|ui-probe\b|e2e\b)\b/i;
 
-const RUNTIME_VERIFY_CMD_RE = /\b(?:verify-[a-z0-9_-]+\.(?:mjs|js|ts|sh|ps1|py)|robot-[a-z0-9_-]+\.(?:ps1|py|sh|mjs|js|ts)|full-accept(?:-[a-z0-9_-]+)?\.(?:ps1|py|sh|mjs|js|ts)|ui-probe|e2e(?:-robot)?(?:-[a-z0-9_-]+)?\.(?:mjs|js|ts|py|sh|ps1)|playwright\s+test|cypress\s+run|npm\s+run\s+(?:verify:(?:ui|e2e|android|desktop|smoke|real|accept|full|all)(?::\S+)?|robot:\S+)|adb\s+shell\s+(?:am\s+instrument|monkey|dumpsys\s+gfxinfo)|pytest\b[^\r\n]*(?:e2e|robot|accept|real)|cargo\s+test\b[^\r\n]*(?:--workspace\b|e2e|accept|real|robot)|go\s+test\b[^\r\n]*(?:e2e|accept|robot))\b/i;
+const RUNTIME_VERIFY_CMD_RE = /\b(?:verify-[a-z0-9_-]+\.(?:mjs|js|ts|sh|ps1|py)|robot-[a-z0-9_-]+\.(?:ps1|py|sh|mjs|js|ts)|full-accept(?:-[a-z0-9_-]+)?\.(?:ps1|py|sh|mjs|js|ts)|ui-probe|e2e(?:-robot)?(?:-[a-z0-9_-]+)?\.(?:mjs|js|ts|py|sh|ps1)|playwright\s+test|cypress\s+run|npm\s+run\s+(?:verify:(?:ui|e2e|android|desktop|smoke|real|accept|full|all)(?::\S+)?|robot:\S+)|adb\s+shell\s+(?:am\s+instrument|monkey|dumpsys\s+gfxinfo)|gradle(?:w)?\b[^\r\n]*\bconnected[a-z0-9_]*androidtest\b|flutter\s+drive\b|flutter\s+test\b[^\r\n]*integration_test|pytest\b[^\r\n]*(?:e2e|robot|accept|ui[_-]probe|real))\b/i;
 const FULL_ACCEPT_SCRIPT_NAME_RE = /^(?:verify:(?:accept|full|all|e2e|robot)(?::(?:desktop|android|mobile|web|server))?|robot:(?:desktop|android|mobile|web|server|all|full)|test:(?:e2e|accept|full|all)(?::(?:desktop|android|mobile|web|server))?|accept(?::(?:desktop|android|mobile|web|server))?|e2e(?::full|:all|:robot|:desktop|:android|:web|:server)?)$/i;
-const FULL_ACCEPT_CMD_MARKER_RE = /\b(?:verify:(?:accept|full|all|e2e|robot)(?::\S+)?|robot:(?:desktop|android|mobile|web|server|all|full)|test:(?:e2e|accept|full|all)(?::\S+)?|e2e-robot(?:-[a-z0-9_-]+)?(?:\.[a-z0-9]+)?|full-e2e(?:-[a-z0-9_-]+)?(?:\.[a-z0-9]+)?|accept-robot(?:-[a-z0-9_-]+)?(?:\.[a-z0-9]+)?|robot-[a-z0-9_-]+(?:\.(?:ps1|py|sh|mjs|js|ts))?|full-accept(?:-[a-z0-9_-]+)?(?:\.(?:ps1|py|sh|mjs|js|ts))?|verify-(?:accept|full|all|robot|desktop|android|windows|server)[a-z0-9_-]*\.(?:ps1|py|sh|mjs|js|ts)|verify-[a-z0-9_-]+\.(?:mjs|js|ts|sh|ps1|py)\s+(?:accept|full|all|robot))\b/i;
-const SCRIPTS_ROBOT_FILE_RE = /^(?:(?:e2e-robot|full-e2e|accept-robot)(?:-(?:desktop|android|mobile|web|server|windows))?|verify-(?:accept|full|all|robot|desktop|android|windows|server)[a-z0-9_-]*|robot-[a-z0-9_-]+)\.(?:mjs|js|ts|py|sh|ps1)$/i;
+const FULL_ACCEPT_CMD_MARKER_RE = /\b(?:verify:(?:accept|full|all|e2e|robot)(?::\S+)?|robot:(?:desktop|android|mobile|web|server|all|full)|test:(?:e2e|accept|full|all)(?::\S+)?|e2e-robot(?:-[a-z0-9_-]+)?(?:\.[a-z0-9]+)?|full-e2e(?:-[a-z0-9_-]+)?(?:\.[a-z0-9]+)?|accept-robot(?:-[a-z0-9_-]+)?(?:\.[a-z0-9]+)?|robot-[a-z0-9_-]+(?:\.(?:ps1|py|sh|mjs|js|ts))?|full-accept(?:-[a-z0-9_-]+)?(?:\.(?:ps1|py|sh|mjs|js|ts))?|verify-(?:accept|full|all|robot|desktop|android|windows|web|server|e2e)[a-z0-9_-]*\.(?:ps1|py|sh|mjs|js|ts)|verify-[a-z0-9_-]+\.(?:mjs|js|ts|sh|ps1|py)\s+(?:accept|full|all|robot))\b/i;
+export const SCRIPTS_ROBOT_FILE_RE = /^(?:(?:e2e-robot|full-e2e|accept-robot|full-accept|acceptance-robot|qa-robot)(?:-(?:desktop|android|mobile|web|server|windows|all|full))?|verify-(?:accept|full|all|robot|desktop|android|windows|web|server|e2e)[a-z0-9_-]*|robot-[a-z0-9_-]+|[a-z0-9_-]+-robot)\.(?:mjs|js|ts|py|sh|ps1)$/i;
+const ANDROID_NO_DEVICE_OUT_RE = /(?:no devices\/emulators found|error:\s*no devices|0 devices connected|device offline|no connected devices)/i;
+const PLACEHOLDER_DEVICE_ID_RE = /^(?:mock|fake|dummy|none|null|unknown|n\/a|na|placeholder|todo|tbd|0+|test[-_]?device|stub|simulator[-_]?stub)$/i;
+const INTERNAL_AUDIT_LEDGER_FILE_RE = /^(?:runtime-verify-|verify-pass-|verify-latest-|delivery-qualified-|contract-|gate-circuit-breaker\.json|lessons-regression-index\.json|latest\.json$)/i;
+const UNIT_TEST_REPORT_KIND_RE = /^(?:unit|unit[-_]?test|cargo[-_ ]?test|vitest|jest|mocha|unittest|pytest[-_]?unit|static[-_]?check|lint)$/i;
 const EXPLICIT_OUT_FLAG_RE = /^(?:--out|--report|--output|--json-out|-o)$/;
 const EXPLICIT_OUT_EQ_RE = /^(?:--out|--report|--output|--json-out|-o)=(.+)$/;
 const AD_HOC_LOCAL_PROBE_RE = /(?:^|[\\/\s"'])(?:\.audit[\\/])?probe-[a-z0-9_-]+(?:\.(?:mjs|js|ts|py|ps1|json))?\b/i;
-const WEAK_NON_VERIFY_RE = /\b(?:doctor|--help|-h|--version|-v|adb\s+devices|adb\s+forward\s+--list|echo\b|Write-Output\b|Select-String\b|Get-Content\b|cat\b|rg\b|grep\b)\b/i;
+const WEAK_HEAD_FIRST_WORDS = new Set([
+  'true',
+  ':',
+  'echo',
+  'printf',
+  'write-output',
+  'select-string',
+  'get-content',
+  'cat',
+  'rg',
+  'grep',
+  'pwd',
+  'ls',
+  'dir',
+  'head',
+  'tail',
+  'whoami',
+  'hostname',
+  'date',
+]);
+const WEAK_NON_VERIFY_RE = /\b(?:doctor|--help|-h|--version|adb\s+devices|adb\s+forward\s+--list)\b/i;
 
-const PROTECTED_GATE_FILE_RE = /(?:^|[\\/])(?:\.audit[\\/](?:verify-pass-|verify-latest-|delivery-qualified-|runtime-verify-)[^\\/]+\.json|\.audit[\\/]gate-circuit-breaker\.json|studio-gate-states[\\/][^\\/]+\.json|studio-gate-state-[^\\/]+\.json)$/i;
+const PROTECTED_GATE_FILE_RE = /(?:^|[\\/])(?:\.audit[\\/](?:verify-pass-|verify-latest-|delivery-qualified-|runtime-verify-)[^\\/]+\.json|\.audit[\\/]evidence[\\/][^\\/]+\.json|\.audit[\\/]gate-circuit-breaker\.json|studio-gate-states[\\/][^\\/]+\.json|studio-gate-state-[^\\/]+\.json)$/i;
 const GLOBAL_HOOK_CONFIG_RE = /(?:^|[\\/])(?:\.gemini[\\/]config[\\/](?:hooks\.json|tools[\\/]studio-[^\\/]+\.mjs)|\.claude[\\/](?:settings\.json|tools[\\/]studio-[^\\/]+\.mjs)|\.cursor[\\/](?:hooks\.json|tools[\\/]studio-[^\\/]+\.mjs))$/i;
-const SHELL_EXPLICIT_WRITE_RE = /(?:Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content|Rename-Item|Move-Item|Copy-Item|\brm\b|\bdel\b|\berase\b|\bmv\b|\bcp\b|\btee\b|writeFileSync|appendFileSync|rmSync|unlinkSync|\bfs(?:\.promises)?\.(?:writeFile|appendFile|unlink|rm|rename|copyFile|createWriteStream)\b|\b(?:writeFile|appendFile|unlink|rm|rename|copyFile|createWriteStream)\s*\(|truncate|sed\s+-i|open\s*\([^)]*['"][wax+][bt+]*['"]|\.write_(?:text|bytes)\s*\(|os\.(?:remove|unlink)\s*\(|shutil\.rmtree\s*\(|\[(?:System\.)?IO\.File\]::(?:WriteAllText|WriteAllBytes|AppendAllText|Delete)\b)/i;
+export const SHELL_EXPLICIT_WRITE_RE =
+  /(?:Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content|Rename-Item|Move-Item|Copy-Item|(?:^|[\s;|&(])(?:ri|sc|ac|clc|cpi|mi|rni)\s+(?!=)|\brm\b|\bdel\b|\berase\b|\bmv\b|\bcp\b|\btee\b|writeFileSync|appendFileSync|unlinkSync|rmSync|\bfs(?:\.promises)?\.(?:writeFile|appendFile|unlink|rm|rename|copyFile|createWriteStream)\b|\b(?:writeFile|appendFile|unlink|rm|rename|copyFile|createWriteStream)\s*\(|truncate|sed\s+-i|open\s*\([^)\r\n]*['"][wax+][bt+]*['"]|\.write_(?:text|bytes)\s*\(|os\.(?:remove|unlink)\s*\(|shutil\.rmtree\s*\(|\[(?:System\.)?IO\.File\]::(?:WriteAllText|WriteAllBytes|AppendAllText|Delete)\b)/i;
 const SHELL_REDIRECT_RE = /(?<![=\-!<>])(?:>{1,2}|>\|)(?!=|\s*&)\s*["']?[^\s&|;]+/;
 const UNQUOTED_SHELL_META_RE = /[|&;`]|\$\(/;
 const RUNTIME_OUTPUT_FATAL_RE = /(?:ERR_CONNECTION_REFUSED|localhost:\d{4,5}\s*(?:refused|failed)|BLACK_SCREEN|WHITE_SCREEN|UnhandledPromiseRejection|FATAL|\[FATAL\]|AssertionError|exitCode["']?\s*[:=]\s*[1-9])/i;
@@ -186,7 +239,8 @@ const TRANSCRIPT_MSG_RE = /\[Message\]\s+timestamp=([^\s]+)\s+sender=([0-9a-f]{8
 
 function safeJsonParse(raw, fallback = null) {
   try {
-    return raw && raw.trim() ? JSON.parse(raw) : fallback;
+    const text = typeof raw === 'string' ? raw.replace(/^\uFEFF/, '') : '';
+    return text && text.trim() ? JSON.parse(text) : fallback;
   } catch {
     return fallback;
   }
@@ -213,10 +267,20 @@ function getMachineSealKey() {
   return sha256Text(`mengren-studio-gate-seal-v2|${hostname()}|${user}|${GEMINI_CONFIG_DIR}`);
 }
 
+function canonicalizeJsonValue(val) {
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(canonicalizeJsonValue);
+  const out = {};
+  for (const key of Object.keys(val).sort()) {
+    if (val[key] !== undefined) out[key] = canonicalizeJsonValue(val[key]);
+  }
+  return out;
+}
+
 export function signReceiptPayload(payloadObj) {
   const clone = { ...payloadObj };
   delete clone.integritySig;
-  const canonical = JSON.stringify(clone, Object.keys(clone).sort());
+  const canonical = JSON.stringify(canonicalizeJsonValue(clone));
   return createHmac('sha256', getMachineSealKey()).update(canonical, 'utf8').digest('hex');
 }
 
@@ -321,17 +385,24 @@ function splitShellSegments(cmd) {
 function extractSegmentHead(seg) {
   let rest = String(seg || '').trim();
   const envPrefixTokens = [];
-  while (/^[A-Za-z_]\w*=\S+\s+/.test(rest)) {
-    const m = rest.match(/^([A-Za-z_]\w*=\S+)\s+/);
-    envPrefixTokens.push(m[1]);
-    rest = rest.slice(m[0].length);
+  while (/^[A-Za-z_]\w*=\S+\s+/.test(rest) || /^[&.]\s+/.test(rest)) {
+    const envM = rest.match(/^([A-Za-z_]\w*=\S+)\s+/);
+    if (envM) {
+      envPrefixTokens.push(envM[1]);
+      rest = rest.slice(envM[0].length);
+      continue;
+    }
+    const psCallM = rest.match(/^[&.]\s+/);
+    if (psCallM) {
+      rest = rest.slice(psCallM[0].length);
+    }
   }
   const envPart = envPrefixTokens.join(' ');
-  const headMatch = rest.match(/^["']?([^\s"']+)["']?(?:\s+(.*))?$/s);
+  const headMatch = rest.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+(.*))?$/s);
   if (!headMatch) return { envPart, rawHead: '', firstWord: '', argsRest: '', rest };
-  const rawHead = headMatch[1];
+  const rawHead = headMatch[1] ?? headMatch[2] ?? headMatch[3] ?? '';
   const firstWord = basename(rawHead).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
-  return { envPart, rawHead, firstWord, argsRest: headMatch[2] || '', rest };
+  return { envPart, rawHead, firstWord, argsRest: headMatch[4] || '', rest };
 }
 
 const POSIX_SUBSHELL_PREFIX_RE =
@@ -445,7 +516,10 @@ export function hasShellFileWriteOp(cmd) {
 
 function isCodeProject(dir) {
   if (!dir || !existsSync(dir)) return false;
-  return CODE_PROJECT_MARKERS.some((m) => existsSync(join(dir, m)));
+  return (
+    CODE_PROJECT_MARKERS.some((m) => existsSync(join(dir, m))) ||
+    existsSync(join(dir, '.agents', 'studio-project.json'))
+  );
 }
 
 function resolveWorkspaceDir(payload) {
@@ -503,6 +577,7 @@ function createEmptyState(workspaceDir) {
     builtPlatforms: [],
     deliveredToDesktopAt: 0,
     deliveredTargets: [],
+    lastLiveInstallAt: 0,
     intakeAt: 0,
     lastTaskId: null,
     freezePassedAt: 0,
@@ -556,6 +631,7 @@ export function loadGateState(statePath, workspaceDir) {
   merged.mutatedFiles = Array.isArray(parsed.mutatedFiles) ? [...parsed.mutatedFiles] : [];
   merged.builtPlatforms = Array.isArray(parsed.builtPlatforms) ? [...parsed.builtPlatforms] : [];
   merged.deliveredTargets = Array.isArray(parsed.deliveredTargets) ? [...parsed.deliveredTargets] : [];
+  merged.lastLiveInstallAt = Number(parsed.lastLiveInstallAt || 0);
   merged.knownSubagentConversationIds = Array.isArray(parsed.knownSubagentConversationIds) ? [...parsed.knownSubagentConversationIds] : [];
   merged.writerConversationIds = Array.isArray(parsed.writerConversationIds) ? [...parsed.writerConversationIds] : [];
   merged.pendingSubagentCalls = Array.isArray(parsed.pendingSubagentCalls)
@@ -608,6 +684,152 @@ function logGateEvent(entry) {
     mkdirSync(dirname(DIAG_LOG), { recursive: true });
     appendFileSync(DIAG_LOG, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', 'utf8');
   } catch {}
+}
+
+function redactSensitiveText(raw) {
+  return String(raw ?? '')
+    .replace(/-----BEGIN [A-Z0-9 _-]+-----[\s\S]*?-----END [A-Z0-9 _-]+-----/g, '[REDACTED_PEM]')
+    .replace(/-----BEGIN [A-Z0-9 _-]+-----[^\r\n]*/g, '[REDACTED_PEM]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, 'Bearer ***')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{16,})\b/g, '***')
+    .replace(
+      /(["']?\b(?:api[_-]?key|secret|passphrase|lease[_-]?token|token|password|passwd|signature|private[_-]?key)\b["']?\s*[:=]\s*["']?)([^\s"',;}\])&]+)/gi,
+      '$1***',
+    )
+    .replace(
+      /(--(?:api[_-]?key|secret|passphrase|lease[_-]?token|token|password|signature|private[_-]?key)(?:=|\s+)["']?)([^\s"']+)/gi,
+      '$1***',
+    )
+    .replace(/(?:[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`<>|]+|\/Users\/[^/\s"'`<>|]+|\/home\/[^/\s"'`<>|]+)/g, '<USER_HOME>');
+}
+
+export function scrubCollabText(raw, maxLen = 240) {
+  let clean = redactSensitiveText(raw).replace(/[\t\r\n]+/g, ' ').replace(/\|/g, '｜').trim();
+  if (maxLen > 0 && clean.length > maxLen) {
+    clean = `${clean.slice(0, Math.max(1, maxLen - 1))}…`;
+  }
+  return clean;
+}
+
+export function sanitizeTsvCell(raw, maxLen = 240) {
+  let clean = redactSensitiveText(raw).replace(/[\t\r\n]+/g, ' ').trim();
+  if (maxLen > 0 && clean.length > maxLen) {
+    clean = `${clean.slice(0, Math.max(1, maxLen - 1))}…`;
+  }
+  return /^[=+\-@]/.test(clean) ? `'${clean}` : clean;
+}
+
+export function canWriteAuditLedgers(workspaceDir) {
+  if (process.env.STUDIO_DISABLE_COLLAB_LOG === '1') return false;
+  if (!workspaceDir) return false;
+  let root;
+  try {
+    root = resolve(workspaceDir);
+  } catch {
+    return false;
+  }
+  if (!existsSync(root) || FORBIDDEN_PRIVATE_PATH_RE.test(root)) return false;
+  if (!isCodeProject(root)) return false;
+  const hasProfile = existsSync(join(root, '.agents', 'studio-project.json'));
+  const auditDir = join(root, '.audit');
+  const hasAuditDir = existsSync(auditDir);
+  if (!hasProfile && !hasAuditDir) return false;
+  if (isExcludedOrPrivatePath(root, '.audit')) return false;
+
+  if (hasAuditDir) {
+    try {
+      const st = lstatSync(auditDir);
+      if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    } catch {
+      return false;
+    }
+  }
+  for (const name of ['agent_collab_log.md', 'decisions.tsv']) {
+    const filePath = join(auditDir, name);
+    try {
+      const st = lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile()) return false;
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') return false;
+    }
+  }
+  return true;
+}
+
+export function appendCollabLog(workspaceDir, entry = {}) {
+  try {
+    if (!canWriteAuditLedgers(workspaceDir)) return false;
+    const root = resolve(workspaceDir);
+    const auditDir = join(root, '.audit');
+    mkdirSync(auditDir, { recursive: true });
+    const filePath = join(auditDir, 'agent_collab_log.md');
+    if (existsSync(filePath)) {
+      const st = lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile()) return false;
+    } else {
+      appendFileSync(filePath, COLLAB_LOG_HEADER, 'utf8');
+    }
+    const ts = scrubCollabText(entry.timestamp || new Date().toISOString(), 64) || new Date().toISOString();
+    const from = scrubCollabText(entry.from || 'pstack-mode', 60) || 'pstack-mode';
+    const to = scrubCollabText(entry.to || 'all', 60) || 'all';
+    const action = scrubCollabText(entry.action || '-', 240) || '-';
+    const diff = scrubCollabText(entry.diff || '-', 200) || '-';
+    const conclusion = scrubCollabText(entry.conclusion || '-', 160) || '-';
+    appendFileSync(filePath, `| ${ts} | ${from} | ${to} | ${action} | ${diff} | ${conclusion} |\n`, 'utf8');
+    return true;
+  } catch (err) {
+    logGateEvent({ event: 'collab-log-io-error', workspaceDir, error: err instanceof Error ? err.message : String(err) });
+    return false;
+  }
+}
+
+export function appendDecisionTsv(workspaceDir, entry = {}) {
+  try {
+    if (!canWriteAuditLedgers(workspaceDir)) return false;
+    const root = resolve(workspaceDir);
+    const auditDir = join(root, '.audit');
+    mkdirSync(auditDir, { recursive: true });
+    const filePath = join(auditDir, 'decisions.tsv');
+    if (existsSync(filePath)) {
+      const st = lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile()) return false;
+    } else {
+      appendFileSync(filePath, DECISIONS_TSV_HEADER, 'utf8');
+    }
+    const ts = sanitizeTsvCell(entry.timestamp || new Date().toISOString(), 64) || new Date().toISOString();
+    const agent = sanitizeTsvCell(entry.agent || 'pstack-mode', 64) || 'pstack-mode';
+    const task = sanitizeTsvCell(entry.task || '-', 160) || '-';
+    const decision = sanitizeTsvCell(entry.decision || '-', 240) || '-';
+    const verifyCmd = sanitizeTsvCell(entry.verificationCmd ?? entry.verification_cmd ?? '-', 220) || '-';
+    const result = sanitizeTsvCell(entry.result || '-', 120) || '-';
+    appendFileSync(filePath, [ts, agent, task, decision, verifyCmd, result].join('\t') + '\n', 'utf8');
+    return true;
+  } catch (err) {
+    logGateEvent({ event: 'decisions-tsv-io-error', workspaceDir, error: err instanceof Error ? err.message : String(err) });
+    return false;
+  }
+}
+
+function safeRecordCollab(label, fn) {
+  try {
+    fn();
+  } catch (err) {
+    logGateEvent({
+      event: 'collab-ledger-error',
+      label,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+function isWeakExecCommand(cmd) {
+  if (!cmd || WEAK_NON_VERIFY_RE.test(cmd)) return true;
+  const segs = unwrapSubshellCommands(cmd);
+  if (segs.length === 0) return true;
+  return segs.every((seg) => {
+    const head = extractSegmentHead(seg);
+    return !head.firstWord || WEAK_HEAD_FIRST_WORDS.has(head.firstWord);
+  });
 }
 
 function getRequiredFreshSince(state) {
@@ -815,6 +1037,834 @@ function collectRobotConfigEntries(profile) {
   return entries;
 }
 
+function normalizeRelPosix(p) {
+  return String(p || '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/\/+$/, '');
+}
+
+export function isExcludedOrPrivatePath(root, relOrAbs, excludedSensitivePaths = []) {
+  const raw = String(relOrAbs || '');
+  if (!raw) return false;
+  if (FORBIDDEN_PRIVATE_PATH_RE.test(raw)) return true;
+  const rel = root && isAbsolute(raw) ? relative(root, raw) : raw;
+  const relPosix = normalizeRelPosix(rel);
+  const relLower = relPosix.toLowerCase();
+  const segs = relLower.split('/').filter(Boolean);
+  if (segs.some((s) => BUILT_IN_PRIVATE_DIR_NAMES.has(s))) return true;
+  for (const ex of Array.isArray(excludedSensitivePaths) ? excludedSensitivePaths : []) {
+    const normEx = normalizeRelPosix(ex).toLowerCase();
+    if (!normEx) continue;
+    if (relLower === normEx || relLower.startsWith(`${normEx}/`) || segs.includes(normEx)) {
+      return true;
+    }
+  }
+  if (root && relPosix && !relPosix.startsWith('..') && !isAbsolute(relPosix)) {
+    const rawSegs = relPosix.split('/').filter(Boolean);
+    let cur = resolve(root);
+    for (const seg of rawSegs) {
+      cur = join(cur, seg);
+      try {
+        if (lstatSync(cur).isSymbolicLink()) return true;
+      } catch {
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+export function scanRobotScriptsInDir(root, relDir, excludedSensitivePaths, out, depth = 0) {
+  if (depth > 2) return;
+  if (isExcludedOrPrivatePath(root, relDir, excludedSensitivePaths)) return;
+  const absDir = join(root, ...relDir.split('/'));
+  if (!existsSync(absDir)) return;
+  let lst;
+  try {
+    lst = lstatSync(absDir);
+  } catch {
+    return;
+  }
+  if (lst.isSymbolicLink() || !lst.isDirectory()) return;
+  let entries = [];
+  try {
+    entries = readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return;
+  }
+  for (const ent of entries) {
+    const childRel = `${relDir}/${ent.name}`;
+    if (ent.isSymbolicLink() || isExcludedOrPrivatePath(root, childRel, excludedSensitivePaths)) continue;
+    if (ent.isDirectory()) {
+      if (depth < 2 && !/^(?:node_modules|\.git|\.audit|target|dist|build|out|fixtures?|mocks?)$/i.test(ent.name)) {
+        scanRobotScriptsInDir(root, childRel, excludedSensitivePaths, out, depth + 1);
+      }
+      continue;
+    }
+    if (!ent.isFile()) continue;
+    if (ROBOT_EXCLUDED_FILE_RE.test(ent.name)) continue;
+    if (SCRIPTS_ROBOT_FILE_RE.test(ent.name)) {
+      out.push(childRel);
+    }
+  }
+}
+
+function stripScriptComments(content, ext = '') {
+  let text = String(content || '');
+  if (ext === '.py') {
+    text = text.replace(/^[ \t]*(?:"""[\s\S]*?"""|'''[\s\S]*?''')[ \t]*$/gm, '');
+  }
+  text = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/<#[\s\S]*?#>/g, '');
+  return text
+    .split(/\r?\n/)
+    .map((line) => {
+      let trimmed = line.trim();
+      if (!trimmed) return '';
+      if (/^@?echo\s+off$/i.test(trimmed)) return '';
+      if (/^(?:::|REM\b)/i.test(trimmed)) return '';
+      trimmed = trimmed.replace(/(?:\/\/|#).*$/, '').trim();
+      return trimmed;
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+function loadPackageScripts(root) {
+  if (!root) return {};
+  const pkgPath = join(root, 'package.json');
+  if (!existsSync(pkgPath)) return {};
+  const pkg = safeJsonParse(readFileSync(pkgPath, 'utf8'), null);
+  return pkg?.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
+}
+
+function extractNpmLikeScriptName(firstWord, argsRest) {
+  if (!['npm', 'pnpm', 'yarn'].includes(firstWord)) return null;
+  const tokens = tokenizeCommandArgs(argsRest);
+  const nonFlag = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === '--') break;
+    if (tok.startsWith('-')) {
+      if (/^(?:--prefix|--cwd|-C|--workspace|-w|--filter|--dir)$/.test(tok)) i++;
+      continue;
+    }
+    nonFlag.push(tok);
+  }
+  if (nonFlag.length === 0) return null;
+  const first = nonFlag[0].toLowerCase();
+  if (first === 'run' || first === 'run-script') {
+    return nonFlag[1] || null;
+  }
+  if (first === 'test' || first === 't') return 'test';
+  if (
+    (firstWord === 'pnpm' || firstWord === 'yarn') &&
+    !['exec', 'dlx', 'x', 'install', 'add', 'remove', 'ci', 'init', 'publish', 'pack', 'link', 'unlink', 'info', 'list', 'why'].includes(first)
+  ) {
+    return nonFlag[0];
+  }
+  return null;
+}
+
+const SKIP_FILTER_TOKEN_RE = /^(?:--?skip|--skip-tests|--test-skip-pattern|--testpathignorepatterns|--ignore|--ignore-glob|--exclude-test|--deselect|--grep-invert)(?:=|$)/i;
+const BANNED_UNIT_RUNNERS = new Set([
+  'vitest',
+  'jest',
+  'mocha',
+  'ava',
+  'tsc',
+  'eslint',
+  'biome',
+  'ruff',
+  'mypy',
+  'flake8',
+  'ktlint',
+  'detekt',
+]);
+const PY_E2E_HINT_RE = /(?:e2e|robot|accept|ui[_-]probe|integration)/i;
+const ROBOT_SCRIPT_INTERPRETERS = new Set(['node', 'tsx', 'ts-node', 'python', 'python3', 'py', 'bash', 'sh', 'zsh', 'pwsh', 'powershell']);
+const NODE_VALUED_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '--conditions', '-C', '--env-file', '--title', '--max-old-space-size', '--inspect-port', '--test-name-pattern']);
+const CARGO_VALUED_FLAGS = new Set(['--manifest-path', '--target-dir', '--config', '--color', '-C', '-Z', '--target', '-p', '--package']);
+const GO_VALUED_FLAGS = new Set(['-C']);
+const FLUTTER_VALUED_FLAGS = new Set(['-d', '--device-id', '--flavor', '-t', '--target']);
+const PY_VALUED_FLAGS = new Set(['-W', '-X', '--check-hash-based-pycs']);
+const SHELL_SCRIPT_EXTS = new Set(['.sh', '.ps1', '.bat', '.cmd']);
+const SHELL_BOILERPLATE_HEAD_RE = /^(?:set|export|cd|pushd|popd|mkdir|new-item|exit|return|if|then|else|elif|fi|for|do|done|while|try|catch|finally|param|function|setlocal|endlocal|chcp|\$[A-Za-z_]\w*|[A-Za-z_]\w*=)/i;
+
+function unwrapCommandRunner(firstWord, rawHead, tokens) {
+  let toolWord = firstWord;
+  let rawToolHead = rawHead;
+  let toolTokens = [...tokens];
+  let wasWrapped = false;
+
+  for (let depth = 0; depth < 6; depth++) {
+    if (['env', 'command', 'sudo', 'time'].includes(toolWord)) {
+      let idx = 0;
+      while (idx < toolTokens.length) {
+        const tok = toolTokens[idx];
+        if (tok === '--') {
+          idx++;
+          break;
+        }
+        if (tok.startsWith('-')) {
+          if (/^(?:-u|--unset|-C|--chdir|-S)$/.test(tok)) idx++;
+          idx++;
+          continue;
+        }
+        if (/^[A-Za-z_]\w*=/.test(tok)) {
+          idx++;
+          continue;
+        }
+        break;
+      }
+      if (idx < toolTokens.length) {
+        rawToolHead = toolTokens[idx];
+        toolWord = basename(rawToolHead).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+        toolTokens = toolTokens.slice(idx + 1);
+        wasWrapped = true;
+        continue;
+      }
+      break;
+    }
+
+    if (['npx', 'pnpx', 'bunx'].includes(toolWord)) {
+      let idx = 0;
+      while (idx < toolTokens.length) {
+        const tok = toolTokens[idx];
+        if (tok === '--') {
+          idx++;
+          break;
+        }
+        if (tok.startsWith('-')) {
+          if (/^(?:-p|--package|-c|--call|--prefix|--workspace|-w)$/.test(tok)) idx++;
+          idx++;
+          continue;
+        }
+        break;
+      }
+      if (idx < toolTokens.length) {
+        rawToolHead = toolTokens[idx];
+        toolWord = basename(rawToolHead).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+        toolTokens = toolTokens.slice(idx + 1);
+        wasWrapped = true;
+        continue;
+      }
+      break;
+    }
+
+    if (['npm', 'pnpm', 'yarn'].includes(toolWord)) {
+      let idx = 0;
+      while (idx < toolTokens.length && toolTokens[idx].startsWith('-')) {
+        if (/^(?:--prefix|--cwd|-C|--workspace|-w|--filter|--dir)$/.test(toolTokens[idx])) idx++;
+        idx++;
+      }
+      const sub = (toolTokens[idx] || '').toLowerCase();
+      if (sub === 'exec' || sub === 'dlx' || (toolWord === 'pnpm' && sub === 'x')) {
+        let nextIdx = idx + 1;
+        while (nextIdx < toolTokens.length && toolTokens[nextIdx] === '--') nextIdx++;
+        if (nextIdx < toolTokens.length) {
+          rawToolHead = toolTokens[nextIdx];
+          toolWord = basename(rawToolHead).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+          toolTokens = toolTokens.slice(nextIdx + 1);
+          wasWrapped = true;
+          continue;
+        }
+      }
+    }
+    break;
+  }
+
+  return { toolWord, rawToolHead, toolTokens, wasWrapped };
+}
+
+function findFirstSubcommand(tokens, valuedFlags, skipPlusToolchain = false) {
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    if (tok === '--') return '';
+    if (skipPlusToolchain && tok.startsWith('+')) continue;
+    if (tok.startsWith('-')) {
+      if (valuedFlags.has(tok) && !tok.includes('=')) i++;
+      continue;
+    }
+    return tok;
+  }
+  return '';
+}
+
+function collectGradleTasksExcludingSkipped(tokens) {
+  const active = [];
+  const excluded = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === '-x' || tok === '--exclude-task') {
+      if (tokens[i + 1]) excluded.push(tokens[++i]);
+      continue;
+    }
+    if (tok.startsWith('--exclude-task=')) {
+      excluded.push(tok.slice('--exclude-task='.length));
+      continue;
+    }
+    if (tok.startsWith('-')) continue;
+    active.push(tok);
+  }
+  return { active, excluded };
+}
+
+function isDirectValidE2eRunner(toolWord, toolTokens, segText) {
+  if (toolWord === 'playwright') {
+    const sub = findFirstSubcommand(toolTokens, new Set(['-c', '--config', '--project']));
+    return sub.toLowerCase() === 'test';
+  }
+  if (toolWord === 'cypress') {
+    const sub = findFirstSubcommand(toolTokens, new Set(['-C', '--config-file', '-P', '--project']));
+    return sub.toLowerCase() === 'run';
+  }
+  if (toolWord === 'adb') {
+    const nonFlags = [];
+    for (let i = 0; i < toolTokens.length; i++) {
+      const tok = toolTokens[i];
+      if (/^(?:-s|-t|-H|-P|-L)$/.test(tok)) {
+        i++;
+        continue;
+      }
+      if (tok.startsWith('-')) continue;
+      nonFlags.push(tok.toLowerCase());
+    }
+    return nonFlags[0] === 'shell' && nonFlags[1] === 'am' && nonFlags[2] === 'instrument';
+  }
+  if (toolWord === 'gradle' || toolWord === 'gradlew') {
+    const { active } = collectGradleTasksExcludingSkipped(toolTokens);
+    return active.some((t) => /^(?:[:a-z0-9_-]*:)?connected[a-z0-9_]*androidtest$/i.test(t));
+  }
+  if (toolWord === 'flutter') {
+    const sub = findFirstSubcommand(toolTokens, FLUTTER_VALUED_FLAGS).toLowerCase();
+    return sub === 'drive' || (sub === 'test' && /integration_test/i.test(segText));
+  }
+  if (toolWord === 'pytest') {
+    return PY_E2E_HINT_RE.test(segText);
+  }
+  if (['python', 'python3', 'py'].includes(toolWord)) {
+    for (let i = 0; i < toolTokens.length; i++) {
+      const tok = toolTokens[i];
+      if (PY_VALUED_FLAGS.has(tok)) {
+        i++;
+        continue;
+      }
+      if (tok === '-m' && toolTokens[i + 1]?.toLowerCase() === 'pytest') {
+        return PY_E2E_HINT_RE.test(segText);
+      }
+      if (!tok.startsWith('-')) break;
+    }
+  }
+  return false;
+}
+
+export function classifyVerifyCommand(cmdStr, commandArgs = [], root = '', profile = null, _depth = 0) {
+  const raw = String(cmdStr || (Array.isArray(commandArgs) ? commandArgs.join(' ') : '') || '').trim();
+  if (!raw) {
+    return {
+      ok: false,
+      code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+      reason: '验证命令为空，无法作为有效真机/运行态验收命令',
+    };
+  }
+
+  const pkgScripts = root ? loadPackageScripts(root) : {};
+  const segments = unwrapSubshellCommands(raw);
+
+  for (const seg of segments) {
+    const head = extractSegmentHead(seg);
+    if (!head.firstWord) continue;
+    const rawTokens = tokenizeCommandArgs(head.argsRest);
+
+    for (let i = 0; i < rawTokens.length; i++) {
+      const tok = rawTokens[i];
+      if (SKIP_FILTER_TOKEN_RE.test(tok)) {
+        return {
+          ok: false,
+          code: 'CLI_SKIP_FILTER_REJECTED',
+          reason: `禁止在验证命令中附带临时跳过过滤参数 (${tok})，严禁跳过测试项伪造全绿！`,
+        };
+      }
+      if ((tok === '-x' || tok === '--exclude-task') && rawTokens[i + 1]) {
+        const excludedTask = rawTokens[i + 1];
+        if (/(?:^|:)(?:test[a-z0-9_]*|[a-z0-9_]*test|check|lint[a-z0-9_]*)$/i.test(excludedTask)) {
+          return {
+            ok: false,
+            code: 'CLI_SKIP_FILTER_REJECTED',
+            reason: `禁止使用 ${tok} ${excludedTask} 跳过测试执行！`,
+          };
+        }
+      }
+      if (tok.startsWith('--exclude-task=')) {
+        const excludedTask = tok.slice('--exclude-task='.length);
+        if (/(?:^|:)(?:test[a-z0-9_]*|[a-z0-9_]*test|check|lint[a-z0-9_]*)$/i.test(excludedTask)) {
+          return {
+            ok: false,
+            code: 'CLI_SKIP_FILTER_REJECTED',
+            reason: `禁止使用 ${tok} 跳过测试执行！`,
+          };
+        }
+      }
+      if ((tok === '-k' || tok === '-m') && rawTokens[i + 1] && /(?:^|[\s(])not(?:\s|$)/i.test(rawTokens[i + 1])) {
+        return {
+          ok: false,
+          code: 'CLI_SKIP_FILTER_REJECTED',
+          reason: `禁止使用 ${tok} "${rawTokens[i + 1]}" 临时排除测试用例！`,
+        };
+      }
+    }
+
+    const { toolWord, toolTokens } = unwrapCommandRunner(head.firstWord, head.rawHead, rawTokens);
+
+    if (['npm', 'pnpm', 'yarn'].includes(toolWord)) {
+      const scriptName = extractNpmLikeScriptName(toolWord, toolTokens.join(' '));
+      if (scriptName) {
+        if (scriptName === 'test' || scriptName === 't' || /^test:unit$/i.test(scriptName)) {
+          return {
+            ok: false,
+            code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+            reason: `禁止使用 ${toolWord} ${scriptName} 单元测试命令冒充真机/运行态验收！`,
+          };
+        }
+        const underlying = pkgScripts[scriptName];
+        if (typeof underlying === 'string' && underlying.trim() && _depth < 4) {
+          const subRes = classifyVerifyCommand(underlying, [], root, profile, _depth + 1);
+          if (!subRes.ok) {
+            return {
+              ...subRes,
+              reason: `脚本 ${toolWord} run ${scriptName} 底层命令 (${underlying}) 未通过校验：${subRes.reason}`,
+            };
+          }
+        }
+      }
+    }
+
+    if (toolWord === 'node') {
+      for (let i = 0; i < toolTokens.length; i++) {
+        const tok = toolTokens[i];
+        if (tok === '--') break;
+        if (tok === '-e' || tok === '--eval' || tok === '-p' || tok === '--print') {
+          return {
+            ok: false,
+            code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+            subcode: 'INLINE_EVAL_REJECTED',
+            reason: '禁止使用 node -e/--eval/-p 内联一行代码冒充真机运行验收，必须执行受管机器人脚本文件！',
+          };
+        }
+        if (tok === '--test') {
+          return {
+            ok: false,
+            code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+            reason: '禁止使用 node --test 纯单元测试冒充真机/运行态验收！',
+          };
+        }
+        if (NODE_VALUED_FLAGS.has(tok) && !tok.includes('=')) {
+          i++;
+          continue;
+        }
+        if (!tok.startsWith('-')) break;
+      }
+    }
+
+    if (['python', 'python3', 'py'].includes(toolWord)) {
+      for (let i = 0; i < toolTokens.length; i++) {
+        const tok = toolTokens[i];
+        if (tok === '-c') {
+          return {
+            ok: false,
+            code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+            subcode: 'INLINE_EVAL_REJECTED',
+            reason: '禁止使用 python -c 内联代码冒充真机运行验收！',
+          };
+        }
+        if (PY_VALUED_FLAGS.has(tok) && !tok.includes('=')) {
+          i++;
+          continue;
+        }
+        if (tok === '-m' && toolTokens[i + 1]) {
+          const mod = toolTokens[i + 1].toLowerCase();
+          if (['unittest', 'ruff', 'mypy', 'flake8'].includes(mod)) {
+            return {
+              ok: false,
+              code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+              reason: `禁止使用 python -m ${mod} 纯单测或静态检查冒充真机运行验收！`,
+            };
+          }
+          if (mod === 'pytest' && !PY_E2E_HINT_RE.test(seg)) {
+            return {
+              ok: false,
+              code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+              reason: '禁止使用普通 pytest 单元测试冒充真机运行验收（需显式执行 e2e/robot/accept/ui_probe 套件）！',
+            };
+          }
+          break;
+        }
+        if (!tok.startsWith('-')) break;
+      }
+    }
+
+    if (toolWord === 'pwsh' || toolWord === 'powershell') {
+      for (let i = 0; i < toolTokens.length; i++) {
+        const tok = toolTokens[i];
+        if (/^(?:-command|-c|-encodedcommand|-enc|-ec|-e)$/i.test(tok)) {
+          return {
+            ok: false,
+            code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+            subcode: 'INLINE_EVAL_REJECTED',
+            reason: `禁止使用 PowerShell ${tok} 内联/编码命令冒充真机运行验收，请使用 -File 执行真实机器人脚本！`,
+          };
+        }
+        if (/^(?:-executionpolicy|-ep|-windowstyle|-w|-inputformat|-outputformat)$/i.test(tok)) {
+          i++;
+          continue;
+        }
+        if (/^-file$/i.test(tok)) break;
+      }
+    }
+
+    if (['bash', 'sh', 'zsh'].includes(toolWord)) {
+      for (let i = 0; i < toolTokens.length; i++) {
+        const tok = toolTokens[i];
+        if (tok === '-o' || tok === '+o') {
+          i++;
+          continue;
+        }
+        if (/^-[A-Za-z]*c$/.test(tok)) {
+          return {
+            ok: false,
+            code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+            subcode: 'INLINE_EVAL_REJECTED',
+            reason: `禁止使用 ${toolWord} ${tok} 内联一行命令冒充真机运行验收！`,
+          };
+        }
+        if (!tok.startsWith('-')) break;
+      }
+    }
+
+    if (toolWord === 'cargo') {
+      const cargoSub = findFirstSubcommand(toolTokens, CARGO_VALUED_FLAGS, true).toLowerCase();
+      if (['test', 't', 'check', 'c', 'clippy', 'fmt'].includes(cargoSub)) {
+        return {
+          ok: false,
+          code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+          reason: `禁止使用 cargo ${cargoSub} 纯编译/单元测试冒充真机运行验收！`,
+        };
+      }
+    }
+
+    if (toolWord === 'gradle' || toolWord === 'gradlew') {
+      const { active } = collectGradleTasksExcludingSkipped(toolTokens);
+      const hasConnected = active.some((t) => /connected[a-z0-9_]*androidtest/i.test(t));
+      const badTask = active.find((t) => /^(?:[:a-z0-9_-]*:)?(?:test[a-z0-9_]*unittest|test|check|lint[a-z0-9_]*)$/i.test(t));
+      if (badTask && !hasConnected) {
+        return {
+          ok: false,
+          code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+          reason: `禁止使用 gradlew ${badTask} 纯单测/静态检查冒充真机运行验收！`,
+        };
+      }
+    }
+
+    if (BANNED_UNIT_RUNNERS.has(toolWord)) {
+      return {
+        ok: false,
+        code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+        reason: `禁止使用 ${toolWord} 纯单测/静态检查工具冒充真机运行验收！`,
+      };
+    }
+
+    if (toolWord === 'go') {
+      const goSub = findFirstSubcommand(toolTokens, GO_VALUED_FLAGS).toLowerCase();
+      if (['test', 'vet'].includes(goSub)) {
+        return {
+          ok: false,
+          code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+          reason: `禁止使用 go ${goSub} 纯单测/静态检查冒充真机运行验收！`,
+        };
+      }
+    }
+
+    if (toolWord === 'flutter') {
+      const flSub = findFirstSubcommand(toolTokens, FLUTTER_VALUED_FLAGS).toLowerCase();
+      if (flSub === 'analyze') {
+        return {
+          ok: false,
+          code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+          reason: '禁止使用 flutter analyze 静态检查冒充真机运行验收！',
+        };
+      }
+      if (flSub === 'test' && !/integration_test/i.test(seg)) {
+        return {
+          ok: false,
+          code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+          reason: '禁止使用普通 flutter test（不含 integration_test）冒充真机运行验收！',
+        };
+      }
+    }
+
+    if (toolWord === 'pytest' && !PY_E2E_HINT_RE.test(seg)) {
+      return {
+        ok: false,
+        code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+        reason: '禁止使用普通 pytest 单元测试冒充真机运行验收（需执行 e2e/robot/accept/ui_probe 套件）！',
+      };
+    }
+
+    if (WEAK_HEAD_FIRST_WORDS.has(toolWord)) {
+      return {
+        ok: false,
+        code: 'WEAK_COMMAND_REJECTED',
+        reason: `禁止使用无实际验收能力的命令 (${toolWord}) 冒充真机运行验收！`,
+      };
+    }
+
+    if (toolWord === 'adb') {
+      const adbSub = findFirstSubcommand(toolTokens, new Set(['-s', '-t', '-H', '-P', '-L'])).toLowerCase();
+      if (adbSub === 'devices' || adbSub === 'version' || (adbSub === 'forward' && toolTokens.includes('--list'))) {
+        return {
+          ok: false,
+          code: 'WEAK_COMMAND_REJECTED',
+          reason: `禁止使用 adb ${adbSub} 弱命令冒充真机运行验收！`,
+        };
+      }
+    }
+
+    const hasHelpOrVersion =
+      toolTokens.some((t) => /^(?:--help|-h|--version)$/i.test(t)) ||
+      (toolTokens.length === 1 && toolTokens[0] === '-v') ||
+      toolTokens.some((t) => /^doctor$/i.test(t));
+    if (hasHelpOrVersion) {
+      return {
+        ok: false,
+        code: 'WEAK_COMMAND_REJECTED',
+        reason: '禁止用 doctor / --help / --version 等弱命令冒充真机运行验收！',
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
+function extractScriptPathFromSingleSegment(seg) {
+  const head = extractSegmentHead(seg);
+  if (!head.firstWord) return null;
+  const rawTokens = tokenizeCommandArgs(head.argsRest);
+  const { toolWord, rawToolHead, toolTokens } = unwrapCommandRunner(head.firstWord, head.rawHead, rawTokens);
+
+  if (/\.(?:mjs|js|cjs|ts|py|sh|ps1|bat|cmd)$/i.test(rawToolHead)) {
+    return rawToolHead;
+  }
+  if (!ROBOT_SCRIPT_INTERPRETERS.has(toolWord)) {
+    return null;
+  }
+  for (let i = 0; i < toolTokens.length; i++) {
+    const tok = toolTokens[i];
+    if (/^(?:-File|-f)$/i.test(tok) && toolTokens[i + 1]) {
+      return toolTokens[i + 1];
+    }
+    if (tok.startsWith('-')) {
+      if (
+        NODE_VALUED_FLAGS.has(tok) ||
+        PY_VALUED_FLAGS.has(tok) ||
+        /^(?:-ExecutionPolicy|-ep|-WindowStyle|--project|--config|--out|--report|--output|-o)$/i.test(tok)
+      ) {
+        i++;
+      }
+      continue;
+    }
+    if (/\.(?:mjs|js|cjs|ts|py|sh|ps1|bat|cmd)$/i.test(tok)) {
+      return tok;
+    }
+    break;
+  }
+  return null;
+}
+
+function auditShellWrapperScriptBody(absPath, body, root, profile) {
+  const ext = extname(absPath).toLowerCase();
+  if (!SHELL_SCRIPT_EXTS.has(ext)) return { ok: true };
+  const lines = body
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !SHELL_BOILERPLATE_HEAD_RE.test(l));
+  if (lines.length === 0) {
+    return { ok: false, code: 'EMPTY_ROBOT_SCRIPT', reason: `壳脚本无有效执行语句: ${basename(absPath)}` };
+  }
+  let validRuntimeLines = 0;
+  let firstBannedRes = null;
+  for (const line of lines) {
+    const res = classifyVerifyCommand(line, [], root, profile);
+    if (!res.ok) {
+      if (res.code === 'CLI_SKIP_FILTER_REJECTED') return res;
+      if (res.code === 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY' && !firstBannedRes) {
+        firstBannedRes = res;
+      }
+      continue;
+    }
+    validRuntimeLines++;
+  }
+  if (firstBannedRes && validRuntimeLines === 0) {
+    return {
+      ok: false,
+      code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+      reason: `壳脚本 ${basename(absPath)} 主体仅执行单元测试/受限命令，禁止套壳冒充真机机器人（${firstBannedRes.reason}）`,
+    };
+  }
+  return { ok: true };
+}
+
+export function validateRobotSuiteEntry(root, entryCmd, pkgScripts = null, profile = null, _depth = 0) {
+  const entry = String(entryCmd || '').trim();
+  if (!entry) {
+    return { ok: false, entry, code: 'INVALID_ROBOT_ENTRY', reason: '机器人配置条目为空' };
+  }
+  if (_depth > 4) {
+    return { ok: false, entry, code: 'INVALID_ROBOT_ENTRY', reason: '机器人脚本嵌套展开过深' };
+  }
+
+  const cls = classifyVerifyCommand(entry, [], root, profile);
+  if (!cls.ok) {
+    return { ok: false, entry, code: cls.code, subcode: cls.subcode || null, reason: cls.reason };
+  }
+
+  const scripts = pkgScripts && typeof pkgScripts === 'object' ? pkgScripts : loadPackageScripts(root);
+  const segs = unwrapSubshellCommands(entry);
+  if (segs.length === 0) {
+    return { ok: false, entry, code: 'INVALID_ROBOT_ENTRY', reason: '机器人配置条目无可解析命令' };
+  }
+
+  let validatedAny = false;
+  let lastScriptPath = null;
+  let lastResolvedCmd = null;
+
+  for (const seg of segs) {
+    const head = extractSegmentHead(seg);
+    if (!head.firstWord) continue;
+    const rawTokens = tokenizeCommandArgs(head.argsRest);
+
+    if (['npm', 'pnpm', 'yarn'].includes(head.firstWord)) {
+      const scriptName = extractNpmLikeScriptName(head.firstWord, head.argsRest);
+      if (scriptName !== null) {
+        if (!scriptName || typeof scripts[scriptName] !== 'string' || !scripts[scriptName].trim()) {
+          return {
+            ok: false,
+            entry,
+            code: 'SCRIPT_NOT_FOUND',
+            reason: `package.json 中不存在脚本 "${scriptName || entry}"`,
+          };
+        }
+        const sub = validateRobotSuiteEntry(root, scripts[scriptName], scripts, profile, _depth + 1);
+        if (!sub.ok) {
+          return { ...sub, entry, resolvedCmd: scripts[scriptName] };
+        }
+        validatedAny = true;
+        lastScriptPath = sub.scriptPath || null;
+        lastResolvedCmd = scripts[scriptName];
+        continue;
+      }
+    }
+
+    const { toolWord, toolTokens } = unwrapCommandRunner(head.firstWord, head.rawHead, rawTokens);
+
+    if (isDirectValidE2eRunner(toolWord, toolTokens, seg)) {
+      const maybeFile = extractScriptPathFromSingleSegment(seg);
+      if (maybeFile && root) {
+        const absMaybe = isAbsolute(maybeFile) ? resolve(maybeFile) : resolve(root, maybeFile);
+        if (existsSync(absMaybe) && !lstatSync(absMaybe).isSymbolicLink() && statSync(absMaybe).isFile()) {
+          lastScriptPath = absMaybe;
+        }
+      }
+      validatedAny = true;
+      continue;
+    }
+
+    const scriptRel = extractScriptPathFromSingleSegment(seg);
+    if (!scriptRel) {
+      return {
+        ok: false,
+        entry,
+        code: 'INVALID_ROBOT_ENTRY',
+        reason: `机器人条目 "${entry}" 中的命令段 (${seg}) 既非合法 E2E 运行器，也未通过受控解释器执行脚本文件`,
+      };
+    }
+
+    const fileName = basename(scriptRel);
+    if (ROBOT_EXCLUDED_FILE_RE.test(fileName)) {
+      return {
+        ok: false,
+        entry,
+        code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+        reason: `禁止将单测/临时探针文件 (${fileName}) 登记为全功能验收机器人`,
+      };
+    }
+
+    if (!root) {
+      return { ok: false, entry, code: 'SCRIPT_NOT_FOUND', reason: '缺少项目根目录无法核验机器人脚本' };
+    }
+
+    const excludedPaths = Array.isArray(profile?.excludedSensitivePaths) ? profile.excludedSensitivePaths : [];
+    if (isExcludedOrPrivatePath(root, scriptRel, excludedPaths)) {
+      return {
+        ok: false,
+        entry,
+        code: 'FORBIDDEN_ROBOT_PATH',
+        reason: `机器人脚本路径 (${scriptRel}) 落在受保护私密目录或符号链接中`,
+      };
+    }
+
+    const absPath = isAbsolute(scriptRel) ? resolve(scriptRel) : resolve(root, scriptRel);
+    let lst;
+    try {
+      lst = lstatSync(absPath);
+    } catch {
+      return {
+        ok: false,
+        entry,
+        code: 'SCRIPT_NOT_FOUND',
+        reason: `机器人脚本文件不存在: ${scriptRel}`,
+      };
+    }
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      return {
+        ok: false,
+        entry,
+        code: 'SCRIPT_NOT_FOUND',
+        reason: `机器人脚本不是普通可执行文件: ${scriptRel}`,
+      };
+    }
+
+    const body = stripScriptComments(readFileSync(absPath, 'utf8'), extname(absPath).toLowerCase());
+    if (!body) {
+      return {
+        ok: false,
+        entry,
+        code: 'EMPTY_ROBOT_SCRIPT',
+        reason: `机器人脚本文件为空壳（去注释/空白后无有效代码）: ${scriptRel}`,
+      };
+    }
+
+    const shellAudit = auditShellWrapperScriptBody(absPath, body, root, profile);
+    if (!shellAudit.ok) {
+      return { ok: false, entry, code: shellAudit.code, reason: shellAudit.reason };
+    }
+
+    validatedAny = true;
+    lastScriptPath = absPath;
+  }
+
+  if (!validatedAny) {
+    return { ok: false, entry, code: 'INVALID_ROBOT_ENTRY', reason: `机器人条目 "${entry}" 未包含有效可执行验收入口` };
+  }
+  return {
+    ok: true,
+    entry,
+    ...(lastResolvedCmd ? { resolvedCmd: lastResolvedCmd } : {}),
+    scriptPath: lastScriptPath,
+  };
+}
+
 export function discoverFullAcceptSuitesByPlatform(root, profile = null) {
   const result = {
     all: [],
@@ -863,27 +1913,21 @@ export function discoverFullAcceptSuitesByPlatform(root, profile = null) {
   ];
   for (const item of explicit) registerEntry(item);
 
-  const pkgPath = join(root, 'package.json');
-  if (existsSync(pkgPath)) {
-    const pkg = safeJsonParse(readFileSync(pkgPath, 'utf8'), null);
-    const scripts = pkg?.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
-    for (const [name, cmdVal] of Object.entries(scripts)) {
-      if (FULL_ACCEPT_SCRIPT_NAME_RE.test(name) || /e2e-robot|accept-robot/i.test(String(cmdVal || ''))) {
-        const inferred = classifySuiteTargetPlatforms(`${name} ${cmdVal}`);
-        registerEntry(`npm run ${name}`, inferred.length === 1 ? inferred[0] : null);
-      }
+  const pkgScripts = loadPackageScripts(root);
+  for (const [name, cmdVal] of Object.entries(pkgScripts)) {
+    if (FULL_ACCEPT_SCRIPT_NAME_RE.test(name) || /e2e-robot|accept-robot|full-accept/i.test(String(cmdVal || ''))) {
+      const inferred = classifySuiteTargetPlatforms(`${name} ${cmdVal}`);
+      registerEntry(`npm run ${name}`, inferred.length === 1 ? inferred[0] : null);
     }
   }
 
-  const scriptsDir = join(root, 'scripts');
-  if (existsSync(scriptsDir)) {
-    try {
-      for (const f of readdirSync(scriptsDir)) {
-        if (SCRIPTS_ROBOT_FILE_RE.test(f)) {
-          registerEntry(`scripts/${f}`);
-        }
-      }
-    } catch {}
+  const excludedPaths = Array.isArray(profile?.excludedSensitivePaths) ? profile.excludedSensitivePaths : [];
+  const discoveredFiles = [];
+  for (const dirName of ROBOT_SCAN_SAFE_DIRS) {
+    scanRobotScriptsInDir(root, dirName, excludedPaths, discoveredFiles, 0);
+  }
+  for (const relFile of discoveredFiles) {
+    registerEntry(relFile);
   }
 
   return result;
@@ -893,32 +1937,164 @@ export function discoverFullAcceptSuites(root, profile = null) {
   return discoverFullAcceptSuitesByPlatform(root, profile).all;
 }
 
+export function resolveProjectRobotReadiness(root, profile = null, requiredPlats = [], realPlatforms = null) {
+  const emptySuite = {
+    all: [],
+    general: [],
+    byPlatform: { desktop: [], android: [], web: [], server: [] },
+  };
+  if (!root || !isCodeProject(root)) {
+    return {
+      status: 'NOT_REQUIRED',
+      missingPlatforms: [],
+      invalidEntries: [],
+      validEntries: [],
+      suiteInfo: emptySuite,
+      targets: [],
+      reason: 'NOT_CODE_PROJECT',
+    };
+  }
+
+  const actualRealPlatforms = Array.isArray(realPlatforms) ? realPlatforms : detectProjectRealPlatforms(root, profile);
+  const rawSuiteInfo = discoverFullAcceptSuitesByPlatform(root, profile);
+  const pkgScripts = loadPackageScripts(root);
+  const validSuiteInfo = {
+    all: [],
+    general: [],
+    byPlatform: { desktop: [], android: [], web: [], server: [] },
+  };
+  const invalidEntries = [];
+  const validationCache = new Map();
+
+  const checkEntry = (entry) => {
+    if (validationCache.has(entry)) return validationCache.get(entry);
+    const res = validateRobotSuiteEntry(root, entry, pkgScripts, profile);
+    validationCache.set(entry, res);
+    if (!res.ok) {
+      invalidEntries.push({ entry, code: res.code, reason: res.reason });
+    }
+    return res;
+  };
+
+  const pushUnique = (arr, v) => {
+    if (v && !arr.includes(v)) arr.push(v);
+  };
+
+  for (const g of rawSuiteInfo.general) {
+    if (checkEntry(g).ok) {
+      pushUnique(validSuiteInfo.general, g);
+      pushUnique(validSuiteInfo.all, g);
+    }
+  }
+  for (const plat of ['desktop', 'android', 'web', 'server']) {
+    for (const item of rawSuiteInfo.byPlatform[plat] || []) {
+      if (checkEntry(item).ok) {
+        pushUnique(validSuiteInfo.byPlatform[plat], item);
+        pushUnique(validSuiteInfo.all, item);
+      }
+    }
+  }
+
+  const normReqPlats = (Array.isArray(requiredPlats) ? requiredPlats : []).filter((p) =>
+    ['desktop', 'android', 'web', 'server'].includes(p),
+  );
+  const effectivePlats = normReqPlats.length > 0 ? normReqPlats : actualRealPlatforms;
+  const targets = getFullAcceptCheckTargets(validSuiteInfo, normReqPlats, actualRealPlatforms);
+
+  if (validSuiteInfo.all.length === 0) {
+    const missingPlatforms = effectivePlats.length > 0 ? [...effectivePlats] : ['all'];
+    const invalidHint =
+      invalidEntries.length > 0
+        ? `；无效条目(${invalidEntries.map((x) => `${x.entry}:${x.code}`).join(', ')})`
+        : '';
+    return {
+      status: 'MISSING_ROBOT',
+      code: 'MISSING_FULL_ACCEPT_ROBOT',
+      missingPlatforms,
+      invalidEntries,
+      validEntries: [],
+      suiteInfo: validSuiteInfo,
+      targets: [],
+      reason: `缺少有效的全功能检测机器人（缺失端: ${missingPlatforms.join(', ')}${invalidHint}）`,
+    };
+  }
+
+  if (effectivePlats.length > 0 && validSuiteInfo.general.length === 0) {
+    const missingPlatforms = effectivePlats.filter((p) => (validSuiteInfo.byPlatform[p] || []).length === 0);
+    if (missingPlatforms.length > 0) {
+      return {
+        status: 'MISSING_ROBOT',
+        code: 'MISSING_FULL_ACCEPT_ROBOT',
+        missingPlatforms,
+        invalidEntries,
+        validEntries: [...validSuiteInfo.all],
+        suiteInfo: validSuiteInfo,
+        targets,
+        reason: `以下平台缺少有效的全功能检测机器人：${missingPlatforms.join(', ')}`,
+      };
+    }
+  }
+
+  return {
+    status: 'READY',
+    missingPlatforms: [],
+    invalidEntries,
+    validEntries: [...validSuiteInfo.all],
+    suiteInfo: validSuiteInfo,
+    targets,
+  };
+}
+
 function escapeRegExp(str) {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function commandMatchesSuiteList(cmdStr, suites) {
-  const lower = String(cmdStr || '').replace(/\\/g, '/').toLowerCase();
-  if (!lower) return false;
+function expandCommandForSuiteMatch(cmd, pkgScripts, depth = 0) {
+  const out = [];
+  const raw = String(cmd || '').trim();
+  if (!raw) return out;
+  out.push(raw);
+  if (depth >= 3 || !pkgScripts || typeof pkgScripts !== 'object') return out;
+  const head = extractSegmentHead(raw);
+  if (['npm', 'pnpm', 'yarn'].includes(head.firstWord)) {
+    const scriptName = extractNpmLikeScriptName(head.firstWord, head.argsRest);
+    const underlying = scriptName ? pkgScripts[scriptName] : null;
+    if (typeof underlying === 'string' && underlying.trim()) {
+      out.push(...expandCommandForSuiteMatch(underlying, pkgScripts, depth + 1));
+    }
+  }
+  return out;
+}
+
+function commandMatchesSuiteList(cmdStr, suites, pkgScripts = null) {
+  const cmdVariants = expandCommandForSuiteMatch(cmdStr, pkgScripts)
+    .map((c) => c.replace(/\\/g, '/').toLowerCase())
+    .filter(Boolean);
+  if (cmdVariants.length === 0) return false;
   for (const s of suites || []) {
-    const token = String(s || '').trim().replace(/\\/g, '/').toLowerCase();
-    if (!token) continue;
-    const tokenRe = new RegExp(`(?:^|[\\s"'=])${escapeRegExp(token)}(?:$|[\\s"'])`, 'i');
-    if (tokenRe.test(lower)) return true;
-    if (token.startsWith('npm run ')) {
-      const scriptName = token.slice('npm run '.length).trim();
-      if (scriptName && new RegExp(`(?:^|[\\s"'=])${escapeRegExp(scriptName)}(?:$|[\\s"'])`, 'i').test(lower)) {
-        return true;
+    const suiteVariants = expandCommandForSuiteMatch(s, pkgScripts);
+    for (const sv of suiteVariants) {
+      const token = sv.replace(/\\/g, '/').toLowerCase();
+      if (!token) continue;
+      const tokenRe = new RegExp(`(?:^|[\\s"'=])${escapeRegExp(token)}(?:$|[\\s"'])`, 'i');
+      for (const lower of cmdVariants) {
+        if (tokenRe.test(lower)) return true;
+        if (token.startsWith('npm run ')) {
+          const scriptName = token.slice('npm run '.length).trim();
+          if (scriptName && new RegExp(`(?:^|[\\s"'=])${escapeRegExp(scriptName)}(?:$|[\\s"'])`, 'i').test(lower)) {
+            return true;
+          }
+        }
       }
     }
   }
   return false;
 }
 
-function commandMatchesFullAcceptSuite(cmdStr, fullSuites) {
+function commandMatchesFullAcceptSuite(cmdStr, fullSuites, pkgScripts = null) {
   if (!cmdStr || AD_HOC_LOCAL_PROBE_RE.test(cmdStr) || WEAK_NON_VERIFY_RE.test(cmdStr)) return false;
   if (FULL_ACCEPT_CMD_MARKER_RE.test(cmdStr)) return true;
-  return commandMatchesSuiteList(cmdStr, fullSuites);
+  return commandMatchesSuiteList(cmdStr, fullSuites, pkgScripts);
 }
 
 function hasOfficialVerifyOrProbe(root, profile, fullSuites) {
@@ -992,7 +2168,7 @@ function extractEditedPaths(args, workspaceDir) {
 function isScratchOrAuditPath(relOrAbs) {
   const norm = String(relOrAbs || '').replace(/\\/g, '/').toLowerCase();
   if (!norm) return true;
-  if (norm.startsWith('.audit/') || norm.includes('/.audit/')) return true;
+  if (norm === '.audit' || norm.startsWith('.audit/') || norm.includes('/.audit/')) return true;
   if (norm.includes('/.gemini/antigravity/brain/') || norm.includes('/scratch/')) return true;
   if (norm.startsWith('../') || norm.startsWith('..')) return true;
   return false;
@@ -1024,6 +2200,18 @@ function detectPlatformFromPath(relPath) {
   return [...plats];
 }
 
+function buildInspectableCommandText(head) {
+  const { envPart, rawHead, firstWord, argsRest } = head;
+  let inspectedArgs = argsRest;
+  if (INTERPRETER_FIRST_WORDS.has(firstWord) || firstWord === 'start-process' || firstWord === 'msiexec') {
+    inspectedArgs = argsRest.replace(
+      /(["'])([^"'\r\n]+\.(?:ps1|sh|py|mjs|js|cjs|ts|bat|cmd|exe|msi|msix|iss|nsi|apk|aab))\1/gi,
+      '$2',
+    );
+  }
+  return `${envPart} ${rawHead} ${stripQuotedText(inspectedArgs)}`.trim();
+}
+
 export function classifyBuildOrReleaseCommand(cmd, profile = null) {
   const raw = String(cmd || '').trim();
   if (!raw) return { kind: 'none', strictNoOverride: false, platforms: [] };
@@ -1035,7 +2223,8 @@ export function classifyBuildOrReleaseCommand(cmd, profile = null) {
   const allPlats = new Set();
 
   for (const seg of unwrapSubshellCommands(raw)) {
-    const { envPart, firstWord, argsRest, rest } = extractSegmentHead(seg);
+    const head = extractSegmentHead(seg);
+    const { firstWord, argsRest } = head;
     if (!firstWord) continue;
 
     if (NON_BUILD_FIRST_WORDS.has(firstWord)) continue;
@@ -1048,11 +2237,7 @@ export function classifyBuildOrReleaseCommand(cmd, profile = null) {
       if (/(?:^|\s)(?:--test|-e|--eval|-p|--print)(?:\s|$)/.test(unquotedNode)) continue;
     }
 
-    const unquotedInterpreterScript = rest.replace(
-      /^((?:bash|sh|zsh|pwsh|powershell|node|python3?)\s+)["']([^"'\r\n]+)["']/i,
-      '$1$2',
-    );
-    const inspectText = `${envPart} ${stripQuotedText(unquotedInterpreterScript)}`.trim();
+    const inspectText = buildInspectableCommandText(head);
     const inspectLower = inspectText.toLowerCase();
 
     const segPlats = detectPlatformFromText(inspectText);
@@ -1392,7 +2577,9 @@ export function captureWorkspaceGitFingerprint(root) {
     if (stRun.status !== 0) {
       return { isGit: true, head, digest: null, codeChangedFiles: [] };
     }
-    const lines = (stRun.stdout || '').split(/\r?\n/).filter(Boolean);
+    const lines = (stRun.stdout || '')
+      .split(/\r?\n/)
+      .filter((line) => line && !/^(?:\?\?|..)\s+"?\.audit(?:\/|"|$)/i.test(line));
     const items = [];
     const codeChangedFiles = [];
     for (const line of lines.slice(0, 400)) {
@@ -1969,8 +3156,9 @@ function collectLatestPassAtByPlatform(root, sinceMs, currentTreeDigest, invalid
     }
     if (!doc || !verifyReceiptSignature(doc)) continue;
     if (doc.ok !== true || Number(doc.exitCode) !== 0) continue;
+    if (!classifyVerifyCommand(doc.command || '', [], root, null).ok) continue;
     const verifiedAt = Number(doc.verifiedAtMs || 0);
-    if (verifiedAt <= 0) continue;
+    if (verifiedAt <= 0 || verifiedAt > Date.now() + MAX_FUTURE_CLOCK_SKEW_MS) continue;
     if (invalidatedAt > 0 && verifiedAt <= invalidatedAt) continue;
     if (sinceMs > 0 && verifiedAt < sinceMs - 1500) continue;
     if (currentTreeDigest && doc.treeDigest && doc.treeDigest !== currentTreeDigest) continue;
@@ -2070,6 +3258,61 @@ function inspectValidRuntimeProofOnDisk(root, platform, sinceMs, currentTreeDige
     if (doc.ok !== true || Number(doc.exitCode) !== 0) {
       return { ok: false, reason: `RECEIPT_FAILED:${basename(rp)}` };
     }
+    if (verifiedAt > Date.now() + MAX_FUTURE_CLOCK_SKEW_MS) {
+      return { ok: false, reason: `RECEIPT_FUTURE_TIMESTAMP:${basename(rp)} 时间戳异常超前当前时间` };
+    }
+    const cmdCls = classifyVerifyCommand(doc.command || '', [], root, loadStudioProjectProfile(root));
+    if (!cmdCls.ok) {
+      return { ok: false, reason: `INVALID_UNIT_TEST_COMMAND:${basename(rp)} (${cmdCls.code})` };
+    }
+    if (
+      Number(doc.schema || 0) < 4 ||
+      doc.qaAudit?.ok !== true ||
+      Number(doc.qaAudit?.violationCount ?? -1) !== 0 ||
+      Number(doc.qaAudit?.reportCount || 0) <= 0 ||
+      !Array.isArray(doc.qaReportPaths) ||
+      doc.qaReportPaths.length === 0
+    ) {
+      return {
+        ok: false,
+        reason: `RECEIPT_UNAUDITED_OR_LEGACY:${basename(rp)} 缺少 schema>=4 与 0 违规结构化 QA 报告审计结果`,
+      };
+    }
+    const shaMap = doc.qaReportSha256s && typeof doc.qaReportSha256s === 'object' ? doc.qaReportSha256s : null;
+    if (!shaMap || Object.keys(shaMap).length === 0) {
+      return {
+        ok: false,
+        reason: `QA_REPORT_SHA_MISSING:${basename(rp)} 缺少 QA 报告哈希锁定字段`,
+      };
+    }
+    for (const rawReportPath of doc.qaReportPaths) {
+      const absReport = isAbsolute(rawReportPath) ? resolve(rawReportPath) : resolve(root, rawReportPath);
+      const relKey = normalizeRelPosix(relative(root, absReport));
+      const expectedSha = shaMap[relKey] || shaMap[rawReportPath] || shaMap[absReport];
+      if (!expectedSha || !existsSync(absReport)) {
+        return {
+          ok: false,
+          reason: `QA_REPORT_MISSING:${basename(absReport)} 已缺失或未登记哈希`,
+        };
+      }
+      const actualReportSha = sha256File(absReport);
+      if (!actualReportSha || actualReportSha !== expectedSha) {
+        return {
+          ok: false,
+          reason: `QA_REPORT_SHA_MISMATCH:${basename(absReport)} 内容已被篡改，与签发时哈希不一致`,
+        };
+      }
+    }
+    const coversAndroid =
+      platform === 'android' ||
+      platform === 'full-accept-android' ||
+      (Array.isArray(doc.coveredPlatforms) && doc.coveredPlatforms.includes('android'));
+    if (coversAndroid && doc.androidRuntimeEvidenceOk !== true) {
+      return {
+        ok: false,
+        reason: `ANDROID_RUNTIME_EVIDENCE_MISSING:${basename(rp)} 缺少真实 Android 设备运行证据`,
+      };
+    }
     if (invalidatedAt > 0 && verifiedAt <= invalidatedAt) {
       return { ok: false, reason: `RECEIPT_INVALIDATED_BY_ABORT:${basename(rp)} 已被验证强杀/中断水印作废` };
     }
@@ -2104,7 +3347,12 @@ function inspectValidRuntimeProofOnDisk(root, platform, sinceMs, currentTreeDige
       const full = join(evDir, f);
       try {
         const st = statSync(full);
-        if (st.mtimeMs >= sinceMs - 1500 && (invalidatedAt <= 0 || st.mtimeMs > invalidatedAt) && st.size < 512 * 1024) {
+        if (
+          st.mtimeMs >= sinceMs - 1500 &&
+          st.mtimeMs <= Date.now() + MAX_FUTURE_CLOCK_SKEW_MS &&
+          (invalidatedAt <= 0 || st.mtimeMs > invalidatedAt) &&
+          st.size < 512 * 1024
+        ) {
           files.push({ name: f, full, mtimeMs: st.mtimeMs, size: st.size });
         }
       } catch {}
@@ -2204,9 +3452,21 @@ function requiresRuntimeVerify(root, profile, state, requiredPlats = []) {
 function isCircuitBreakerTripped(workspaceDir, state) {
   if (state?.circuitBreaker?.tripped === true) return true;
   const cbPath = join(workspaceDir, '.audit', 'gate-circuit-breaker.json');
-  if (!existsSync(cbPath)) return false;
-  const doc = safeJsonParse(readFileSync(cbPath, 'utf8'), null);
-  return Boolean(doc && doc.tripped === true);
+  let lst;
+  try {
+    lst = lstatSync(cbPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false;
+    return true;
+  }
+  if (lst.isSymbolicLink() || !lst.isFile()) return true;
+  try {
+    const doc = safeJsonParse(readFileSync(cbPath, 'utf8'), null);
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return true;
+    return doc.tripped === true;
+  } catch {
+    return true;
+  }
 }
 
 function isProtectedWritePath(absOrRelPath, workspaceDir) {
@@ -2232,10 +3492,114 @@ function isProtectedWritePath(absOrRelPath, workspaceDir) {
   return { blocked: false };
 }
 
-function isDesktopDeliveryCommand(cmd) {
+function extractFileExtensionsFromPaths(text) {
+  const exts = [];
+  const raw = String(text || '');
+  const candidates = [];
+
+  for (const m of raw.matchAll(/"([^"\r\n]+)"|'([^'\r\n]+)'/g)) {
+    candidates.push(m[1] ?? m[2] ?? '');
+  }
+  for (const seg of unwrapSubshellCommands(raw)) {
+    const head = extractSegmentHead(seg);
+    for (const tok of tokenizeCommandArgs(head.argsRest)) {
+      if (!tok || tok.startsWith('-')) continue;
+      candidates.push(tok);
+    }
+  }
+
+  for (const cand of candidates) {
+    const cleaned = String(cand || '').trim().replace(/^[(]+|[),;]+$/g, '');
+    if (!cleaned || cleaned.startsWith('[') || cleaned.includes('::') || cleaned.startsWith('$')) continue;
+    const base = basename(cleaned);
+    if (!base || /^v?\d+(?:\.\d+)+$/i.test(base)) continue;
+    const extMatch = base.match(/(\.[a-z][a-z0-9]{0,7})$/i);
+    if (extMatch) exts.push(extMatch[1].toLowerCase());
+  }
+  return exts;
+}
+
+function isPureDocOnlyScript(text) {
+  if (BINARY_ARTIFACT_RE.test(text)) return false;
+  const exts = extractFileExtensionsFromPaths(text);
+  if (exts.length === 0) return false;
+  return exts.some((e) => DOC_ONLY_COPY_RE.test(e)) && exts.every((e) => DOC_ONLY_COPY_RE.test(e));
+}
+
+function evalSimpleShellExpr(rawExpr, vars) {
+  let expr = String(rawExpr || '').trim();
+  if (/GetFolderPath\s*\(\s*['"]Desktop['"]\s*\)|SpecialFolder(?:\.|::)Desktop/i.test(expr)) {
+    return '$env:USERPROFILE/Desktop';
+  }
+  expr = expr.replace(/^\(([\s\S]+)\)$/, '$1').trim();
+  const joinMatch = expr.match(/^Join-Path\s+(.+)$/i);
+  if (joinMatch) {
+    const tokens = tokenizeCommandArgs(joinMatch[1]);
+    const parts = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (/^(?:-Path|-ChildPath|-AdditionalChildPath)$/i.test(tok) && tokens[i + 1]) {
+        parts.push(resolveShellVars(tokens[++i], vars));
+        continue;
+      }
+      if (tok.startsWith('-')) continue;
+      parts.push(resolveShellVars(tok, vars));
+    }
+    if (parts.length >= 2) {
+      return parts
+        .map((p, idx) => (idx === 0 ? p.replace(/[\\/]+$/, '') : p.replace(/^[\\/]+/, '')))
+        .join('/');
+    }
+  }
+  return resolveShellVars(expr.replace(/^["']|["']$/g, ''), vars);
+}
+
+function resolveShellVars(val, vars) {
+  let out = String(val || '').trim();
+  if (!out || !vars || vars.size === 0) return out;
+  for (let round = 0; round < 4; round++) {
+    const before = out;
+    out = out.replace(/\(\s*(Join-Path\s+[^()\r\n]+)\)/gi, (_, inner) => evalSimpleShellExpr(inner, vars));
+    const direct = vars.get(out.toLowerCase());
+    if (direct !== undefined) {
+      out = direct;
+    } else {
+      out = out.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, braced, plain) => {
+        const key = `$${(braced || plain).toLowerCase()}`;
+        return vars.has(key) ? vars.get(key) : m;
+      });
+    }
+    if (out === before) break;
+  }
+  return out;
+}
+
+function collectShellAssignments(segments) {
+  const vars = new Map();
+  for (const seg of segments) {
+    const trimmed = String(seg || '').trim();
+    const psM = trimmed.match(/^\$([A-Za-z_]\w*)\s*=\s*(.+)$/);
+    if (psM) {
+      vars.set(`$${psM[1].toLowerCase()}`, evalSimpleShellExpr(psM[2], vars));
+      continue;
+    }
+    const posixM = trimmed.match(/^(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.+)$/);
+    if (posixM) {
+      vars.set(`$${posixM[1].toLowerCase()}`, evalSimpleShellExpr(posixM[2], vars));
+    }
+  }
+  return vars;
+}
+
+export function isDesktopDeliveryCommand(cmd) {
   const raw = String(cmd || '').trim();
   if (!raw) return false;
-  for (const seg of unwrapSubshellCommands(raw)) {
+  const segments = unwrapSubshellCommands(raw);
+  const vars = collectShellAssignments(segments);
+  const activeSegments = [];
+  let anyCopyVerb = false;
+
+  for (const seg of segments) {
     const { rawHead, firstWord, argsRest, rest } = extractSegmentHead(seg);
     if (!firstWord) continue;
     if (NON_BUILD_FIRST_WORDS.has(firstWord)) continue;
@@ -2250,6 +3614,211 @@ function isDesktopDeliveryCommand(cmd) {
       if (/(?:^|\s)--test(?:\s|$)/.test(unquotedNode)) continue;
     }
 
+    const expandedSeg = resolveShellVars(seg, vars);
+    activeSegments.push(expandedSeg);
+
+    const hasGnuInstall =
+      firstWord === 'install' &&
+      !rawHead.includes('.') &&
+      argsRest.trim().split(/\s+/).filter((tok) => tok && !tok.startsWith('-')).length >= 2;
+    const hasWriteOut = /\b(?:Out-File|Set-Content)\b|\[(?:System\.)?IO\.File\]::WriteAllBytes\b/i.test(rest);
+    const hasCopyVerb =
+      SHELL_COPY_FIRST_WORDS.has(firstWord) ||
+      hasGnuInstall ||
+      hasScriptCopy ||
+      SUBSHELL_COPY_VERB_RE.test(stripQuotedText(rest)) ||
+      hasWriteOut;
+    if (hasCopyVerb) anyCopyVerb = true;
+
+    if (!hasCopyVerb) continue;
+    const inspect = `${rest}\n${expandedSeg}`;
+    if (!DESKTOP_COPY_TARGET_RE.test(inspect)) continue;
+    if (DOC_ONLY_COPY_RE.test(inspect) && !BINARY_ARTIFACT_RE.test(inspect) && !BUILD_DIR_HINT_RE.test(inspect)) {
+      continue;
+    }
+    if (BINARY_ARTIFACT_RE.test(inspect) || BUILD_DIR_HINT_RE.test(inspect)) {
+      if (isPureDocOnlyScript(expandedSeg)) continue;
+      return true;
+    }
+  }
+
+  if (activeSegments.length > 1 && anyCopyVerb) {
+    const activeScript = activeSegments.join('\n');
+    if (
+      DESKTOP_COPY_TARGET_RE.test(activeScript) &&
+      (BINARY_ARTIFACT_RE.test(activeScript) || BUILD_DIR_HINT_RE.test(activeScript))
+    ) {
+      if (isPureDocOnlyScript(activeScript)) return false;
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function extractCopyDestinationToken(head, rest, vars) {
+  const scriptCallMatch = rest.match(
+    /(?:copyFileSync|cpSync|renameSync|fs\.promises\.(?:copyFile|rename)|shutil\.copy(?:2|file|tree)?|shutil\.move|\[(?:System\.)?IO\.File\]::(?:Copy|Move))\s*\(\s*[^,]+,\s*([^,)]+)/i,
+  );
+  if (scriptCallMatch) {
+    return resolveShellVars(scriptCallMatch[1].trim().replace(/^["']|["']$/g, ''), vars);
+  }
+
+  const expandedArgsRest = head.argsRest.replace(
+    /\((?:\s*)(Join-Path\s+[^()\r\n]+)\)/gi,
+    (_, inner) => `"${evalSimpleShellExpr(inner, vars).replace(/"/g, '\\"')}"`,
+  );
+  const tokens = tokenizeCommandArgs(expandedArgsRest);
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (/^(?:-Destination|-DestinationPath|-Dest|-t|--target-directory)$/i.test(tok) && tokens[i + 1]) {
+      return resolveShellVars(tokens[i + 1], vars);
+    }
+    const eq = tok.match(/^(?:--target-directory|-Destination|-DestinationPath)=(.+)$/i);
+    if (eq) return resolveShellVars(eq[1], vars);
+  }
+
+  const positionals = [];
+  let hasExplicitSource = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (/^(?:-Path|-LiteralPath|-Source)$/i.test(tok)) {
+      hasExplicitSource = true;
+      i++;
+      continue;
+    }
+    if (/^(?:-Filter|-Include|-Exclude)$/i.test(tok)) {
+      i++;
+      continue;
+    }
+    if (tok.startsWith('-') || (head.firstWord === 'robocopy' && tok.startsWith('/')) || (head.firstWord === 'xcopy' && tok.startsWith('/'))) {
+      continue;
+    }
+    positionals.push(tok);
+  }
+  if (positionals.length < 2) {
+    if (hasExplicitSource && positionals.length === 1) {
+      return resolveShellVars(positionals[0], vars);
+    }
+    return '';
+  }
+  const rawDest = head.firstWord === 'robocopy' ? positionals[1] : positionals[positionals.length - 1];
+  return resolveShellVars(rawDest, vars);
+}
+
+function isDestinationExternalToWorkspace(destToken, workspaceDir) {
+  const dest = String(destToken || '').trim();
+  if (!dest) return false;
+  if (DESKTOP_COPY_TARGET_RE.test(dest)) return false;
+  if (TEMP_DIR_PATH_RE.test(dest)) return false;
+
+  const sysTmpNorm = normalizePathKey(tmpdir());
+  const looksAbsWin = /^[A-Za-z]:[\\/]/.test(dest) || /^\\\\/.test(dest);
+  const looksAbsPosix = dest.startsWith('/') || dest.startsWith('~/') || dest.startsWith('~\\');
+
+  if (SYSTEM_INSTALL_PATH_RE.test(dest)) {
+    return true;
+  }
+
+  if (!looksAbsWin && !looksAbsPosix && !dest.startsWith('..')) {
+    return false;
+  }
+
+  if (looksAbsWin || looksAbsPosix) {
+    const expanded = dest.startsWith('~') ? join(homedir(), dest.slice(2)) : dest;
+    const destKey = normalizePathKey(expanded);
+    if (destKey === sysTmpNorm || destKey.startsWith(`${sysTmpNorm}/`)) return false;
+    if (workspaceDir) {
+      const wsKey = normalizePathKey(workspaceDir);
+      if (destKey === wsKey || destKey.startsWith(`${wsKey}/`)) return false;
+    }
+    return true;
+  }
+
+  if (workspaceDir) {
+    const resolvedDest = resolve(workspaceDir, dest);
+    const destKey = normalizePathKey(resolvedDest);
+    if (destKey === sysTmpNorm || destKey.startsWith(`${sysTmpNorm}/`)) return false;
+    const wsKey = normalizePathKey(workspaceDir);
+    if (destKey === wsKey || destKey.startsWith(`${wsKey}/`)) return false;
+    return true;
+  }
+  return false;
+}
+
+export function isLiveInstallOrDeployCommand(cmd, workspaceDir = '', _depth = 0) {
+  const raw = String(cmd || '').trim();
+  if (!raw || _depth > 3) return { hit: false, kind: null, platforms: [] };
+
+  const segments = unwrapSubshellCommands(raw);
+  const vars = collectShellAssignments(segments);
+
+  for (const seg of segments) {
+    const head = extractSegmentHead(seg);
+    const { rawHead, firstWord, argsRest, rest } = head;
+    if (!firstWord) continue;
+    if (NON_BUILD_FIRST_WORDS.has(firstWord)) continue;
+    if (firstWord === 'git') {
+      const gitSub = stripQuotedText(argsRest).trim().split(/\s+/).find((tok) => tok && !tok.startsWith('-'));
+      if (!gitSub || NON_BUILD_GIT_SUBCMDS.has(gitSub.toLowerCase())) continue;
+    }
+    if (firstWord === 'node' && !SCRIPT_COPY_CALL_RE.test(rest)) {
+      const unquotedNode = stripQuotedText(argsRest);
+      if (/(?:^|\s)--test(?:\s|$)/.test(unquotedNode)) continue;
+    }
+
+    const expandedRest = resolveShellVars(rest, vars);
+    const inspectText = buildInspectableCommandText(head);
+    const expandedHead = resolveShellVars(rawHead, vars);
+
+    if (
+      firstWord === 'adb' &&
+      /\badb(?:\.exe)?(?:\s+(?:-[A-Za-z]\s+\S+|-[A-Za-z]))*\s+install(?:-(?:multiple|multi-package))?\b/i.test(inspectText)
+    ) {
+      return { hit: true, kind: 'adb_install', platforms: ['android'], detail: 'adb install' };
+    }
+
+    if (firstWord === 'msiexec' && /(?:^|\s)\/[ip]\b/i.test(inspectText)) {
+      return { hit: true, kind: 'installer_exec', platforms: ['desktop'], detail: 'msiexec' };
+    }
+
+    if (INSTALLER_EXEC_NAME_RE.test(expandedHead)) {
+      return { hit: true, kind: 'installer_exec', platforms: ['desktop'], detail: basename(expandedHead) };
+    }
+
+    if (firstWord === 'start-process' || firstWord === 'start' || firstWord === 'saps') {
+      const tokens = tokenizeCommandArgs(argsRest);
+      let filePath = '';
+      const argParts = [];
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (/^-FilePath$/i.test(tok) && tokens[i + 1]) {
+          filePath = resolveShellVars(tokens[++i], vars);
+          continue;
+        }
+        if (/^(?:-ArgumentList|-Args)$/i.test(tok) && tokens[i + 1]) {
+          const rawList = resolveShellVars(tokens[++i], vars);
+          argParts.push(rawList.replace(/,\s*/g, ' '));
+          continue;
+        }
+        if (tok.startsWith('-')) {
+          if (/^(?:-WorkingDirectory|-Verb|-WindowStyle)$/i.test(tok)) i++;
+          continue;
+        }
+        if (!filePath) filePath = resolveShellVars(tok, vars);
+        else argParts.push(resolveShellVars(tok, vars));
+      }
+      if (filePath) {
+        if (INSTALLER_EXEC_NAME_RE.test(filePath)) {
+          return { hit: true, kind: 'installer_exec', platforms: ['desktop'], detail: basename(filePath) };
+        }
+        const synthetic = `${filePath} ${argParts.join(' ')}`.trim();
+        const nested = isLiveInstallOrDeployCommand(synthetic, workspaceDir, _depth + 1);
+        if (nested.hit) return nested;
+      }
+    }
+
+    const hasScriptCopy = SCRIPT_COPY_CALL_RE.test(rest);
     const hasGnuInstall =
       firstWord === 'install' &&
       !rawHead.includes('.') &&
@@ -2260,15 +3829,69 @@ function isDesktopDeliveryCommand(cmd) {
       hasScriptCopy ||
       SUBSHELL_COPY_VERB_RE.test(stripQuotedText(rest));
     if (!hasCopyVerb) continue;
-    if (!DESKTOP_COPY_TARGET_RE.test(rest)) continue;
-    if (DOC_ONLY_COPY_RE.test(rest) && !BINARY_ARTIFACT_RE.test(rest) && !BUILD_DIR_HINT_RE.test(rest)) {
-      continue;
-    }
-    if (BINARY_ARTIFACT_RE.test(rest) || BUILD_DIR_HINT_RE.test(rest)) {
-      return true;
+
+    if (!BINARY_ARTIFACT_RE.test(expandedRest) && !BUILD_DIR_HINT_RE.test(expandedRest)) continue;
+    if (isPureDocOnlyScript(expandedRest)) continue;
+
+    const destToken = extractCopyDestinationToken(head, rest, vars);
+    if (!destToken) continue;
+    if (isDestinationExternalToWorkspace(destToken, workspaceDir)) {
+      const plats = /\.(?:apk|aab)\b/i.test(expandedRest) ? ['android'] : ['desktop'];
+      return { hit: true, kind: 'external_binary_overwrite', platforms: plats, detail: destToken };
     }
   }
-  return false;
+
+  return { hit: false, kind: null, platforms: [] };
+}
+
+function isCircuitBreakerBlockedGitOrGh(cmd) {
+  for (const seg of unwrapSubshellCommands(cmd)) {
+    const head = extractSegmentHead(seg);
+    if (!head.firstWord) continue;
+    if (NON_BUILD_FIRST_WORDS.has(head.firstWord)) continue;
+
+    if (head.firstWord === 'git') {
+      const tokens = tokenizeCommandArgs(head.argsRest);
+      let idx = 0;
+      while (idx < tokens.length && tokens[idx].startsWith('-')) {
+        if (/^(?:-C|-c|--git-dir|--work-tree|--namespace)$/.test(tokens[idx])) idx++;
+        idx++;
+      }
+      const sub = (tokens[idx] || '').toLowerCase();
+      const subArgs = tokens.slice(idx + 1);
+      if (sub === 'push') {
+        return { blocked: true, rule: 'CIRCUIT_BREAKER_BLOCKS_GIT_PUSH', label: 'git push' };
+      }
+      if (sub === 'tag') {
+        if (subArgs.length === 0) continue;
+        const hasWriteFlag = subArgs.some((t) =>
+          /^(?:-a|--annotate|-s|--sign|-u|--local-user|-d|--delete|-f|--force|-m|--message|-F|--file)$/i.test(t),
+        );
+        const hasReadOnlyFlag = subArgs.some((t) =>
+          /^(?:-l|--list|-v|--verify|--contains|--no-contains|--merged|--no-merged|--points-at|-n\d*)$/i.test(t),
+        );
+        if (!hasWriteFlag && hasReadOnlyFlag) continue;
+        return { blocked: true, rule: 'CIRCUIT_BREAKER_BLOCKS_GIT_TAG', label: 'git tag' };
+      }
+    }
+
+    if (head.firstWord === 'gh') {
+      const tokens = tokenizeCommandArgs(head.argsRest);
+      const nonFlag = [];
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.startsWith('-')) {
+          if (/^(?:-R|--repo|--hostname|-H|-q|--jq|-t|--template)$/.test(tok) && !tok.includes('=')) i++;
+          continue;
+        }
+        nonFlag.push(tok.toLowerCase());
+      }
+      if (nonFlag[0] === 'release' && ['create', 'upload', 'edit', 'delete'].includes(nonFlag[1])) {
+        return { blocked: true, rule: 'CIRCUIT_BREAKER_BLOCKS_GH_RELEASE', label: `gh release ${nonFlag[1]}` };
+      }
+    }
+  }
+  return { blocked: false };
 }
 
 function invalidateByKill(state, now) {
@@ -2390,6 +4013,34 @@ function violatesVerifySkillPreservation(args, targetInfo = null, workspaceDir =
   return false;
 }
 
+function assertFreshFreezeVerifyPass(
+  workspaceDir,
+  state,
+  profile,
+  hasGitDrift,
+  requiredFreshSince,
+  ruleName,
+  actionDesc,
+) {
+  if (!profile || (requiredFreshSince <= 0 && !hasGitDrift)) return null;
+  const contractInfo = findLatestTaskContract(workspaceDir);
+  const taskId = contractInfo?.contract?.taskId || state.lastTaskId;
+  const passPath = taskId ? join(workspaceDir, '.audit', `verify-pass-${taskId}.json`) : null;
+  const passDoc = passPath && existsSync(passPath) ? safeJsonParse(readFileSync(passPath, 'utf8'), null) : null;
+  const hasFreshFreezePass =
+    passPath &&
+    existsSync(passPath) &&
+    statSync(passPath).mtimeMs >= (state.codeMutatedAt || 0) - 1500 &&
+    passDoc?.ok === true &&
+    !passDoc?.invalidatedByLaterFailure;
+  if (hasFreshFreezePass) return null;
+  logGateEvent({ event: 'pre-tool-deny', rule: ruleName, workspaceDir, taskId });
+  return {
+    decision: 'deny',
+    reason: `【大师工坊物理拦截】当前项目已接入大师工坊治理体系，${actionDesc} \`studio-engine.mjs freeze-and-verify\` 并生成有效通过记录（.audit/verify-pass-${taskId || '<taskId>'}.json），严禁跳过治理引擎直接交付或装机！`,
+  };
+}
+
 export function evaluatePreToolGate(payload) {
   const toolName = getToolName(payload);
   const workspaceDir = resolveWorkspaceDir(payload);
@@ -2453,7 +4104,9 @@ export function evaluatePreToolGate(payload) {
   for (const cmd of cmds) {
     for (const seg of unwrapSubshellCommands(cmd)) {
       const head = extractSegmentHead(seg);
-      const unquotedSeg = stripQuotedText(seg);
+      const unquotedSeg = head.firstWord
+        ? `${head.firstWord} ${stripQuotedText(head.argsRest)}`.trim()
+        : stripQuotedText(seg);
       const isSafeGit =
         head.firstWord === 'git' &&
         (() => {
@@ -2477,7 +4130,7 @@ export function evaluatePreToolGate(payload) {
 
       const segHasWrite = SHELL_EXPLICIT_WRITE_RE.test(seg) || SHELL_REDIRECT_RE.test(unquotedSeg);
       if (!isTrustedNodeToolSegment(head, unquotedSeg) && segHasWrite) {
-        if (/(?:verify-pass-|verify-latest-|delivery-qualified-|runtime-verify-|gate-circuit-breaker|studio-gate-states)/i.test(seg)) {
+        if (/(?:verify-pass-|verify-latest-|delivery-qualified-|runtime-verify-|gate-circuit-breaker|studio-gate-states|\.audit[\\/]evidence[\\/][^\\/\s"']+\.json)/i.test(seg)) {
           if (stateDirty) saveGateState(statePath, state);
           logGateEvent({ event: 'pre-tool-deny', rule: 'SHELL_TAMPER_GATE_EVIDENCE', workspaceDir });
           return {
@@ -2496,7 +4149,7 @@ export function evaluatePreToolGate(payload) {
             reason: '【大师工坊自保护拦截】禁止通过 Shell 篡改或禁用全局监管钩子配置！请仅使用官方安装/升级脚本。',
           };
         }
-        if (/(?:Remove-Item|\brm\b|\bdel\b|\berase\b|unlink(?:Sync)?|rmSync|os\.(?:remove|unlink))[^\r\n]*studio-project\.json/i.test(seg)) {
+        if (/(?:Remove-Item|(?:^|[\s;|&(])ri\s+(?!=)|\brm\b|\bdel\b|\berase\b|unlink(?:Sync)?|rmSync|os\.(?:remove|unlink))[^\r\n]*studio-project\.json/i.test(seg)) {
           if (stateDirty) saveGateState(statePath, state);
           return {
             decision: 'deny',
@@ -2524,6 +4177,18 @@ export function evaluatePreToolGate(payload) {
       }
     }
 
+    if (cbTripped) {
+      const cbGitGh = isCircuitBreakerBlockedGitOrGh(cmd);
+      if (cbGitGh.blocked) {
+        if (stateDirty) saveGateState(statePath, state);
+        logGateEvent({ event: 'pre-tool-deny', rule: cbGitGh.rule, workspaceDir, cmd: cmd.slice(0, 140) });
+        return {
+          decision: 'deny',
+          reason: `【大师工坊物理拦截 · 熔断红灯未解除】上轮门禁触发防死循环熔断，仍有未闭环红灯（.audit/gate-circuit-breaker.json），严禁执行 ${cbGitGh.label}！请先重跑全功能检测机器人并通过全绿 Stop 终审解除熔断。`,
+        };
+      }
+    }
+
     const buildCls = classifyBuildOrReleaseCommand(cmd, profile);
 
     if (buildCls.kind === 'formal_release') {
@@ -2535,12 +4200,20 @@ export function evaluatePreToolGate(payload) {
           reason: '【大师工坊物理拦截 · 熔断红灯未解除】上轮门禁触发防死循环熔断，仍有未闭环红灯（.audit/gate-circuit-breaker.json），严禁执行正式发版！请先逐项补齐验收并通过全绿 Stop 终审。',
         };
       }
-      if (suiteInfo.all.length > 0) {
+      if (isCodeProject(workspaceDir)) {
         let relPlats = buildCls.platforms.filter((p) => realPlatforms.length === 0 || realPlatforms.includes(p));
         if (relPlats.length === 0) relPlats = computeRequiredPlatforms(workspaceDir, profile, state, fp);
         if (relPlats.length === 0) relPlats = [...realPlatforms];
-        const targets = getFullAcceptCheckTargets(suiteInfo, relPlats, realPlatforms);
-        for (const tgt of targets) {
+        const readiness = resolveProjectRobotReadiness(workspaceDir, profile, relPlats, realPlatforms);
+        if (readiness.status === 'MISSING_ROBOT') {
+          if (stateDirty) saveGateState(statePath, state);
+          logGateEvent({ event: 'pre-tool-deny', rule: 'MISSING_FULL_ACCEPT_ROBOT', workspaceDir, phase: 'formal_release', cmd: cmd.slice(0, 140) });
+          return {
+            decision: 'deny',
+            reason: `【大师工坊物理拦截 · MISSING_FULL_ACCEPT_ROBOT】${readiness.reason}！严禁在缺少有效全功能检测机器人的情况下执行正式构建/发版。请先为本项目建设 L1/L2/L3 三层全自动检测机器人（产出合规 JSON 报告），并登记至 .agents/studio-project.json 的 commands.robot / commands.fullAccept 后再跑通验收！`,
+          };
+        }
+        for (const tgt of readiness.targets) {
           const fullProof = inspectValidRuntimeProofOnDisk(workspaceDir, tgt.key, requiredFreshSince, fp.digest, state.invalidatedAt || 0);
           if (!fullProof.ok) {
             if (stateDirty) saveGateState(statePath, state);
@@ -2571,6 +4244,18 @@ export function evaluatePreToolGate(payload) {
       const copyPlats = detectPlatformFromText(cmd);
       const targetPlat = copyPlats.includes('android') && !copyPlats.includes('desktop') ? 'android' : 'desktop';
 
+      if (isCodeProject(workspaceDir)) {
+        const readiness = resolveProjectRobotReadiness(workspaceDir, profile, [targetPlat], realPlatforms);
+        if (readiness.status === 'MISSING_ROBOT') {
+          if (stateDirty) saveGateState(statePath, state);
+          logGateEvent({ event: 'pre-tool-deny', rule: 'MISSING_FULL_ACCEPT_ROBOT', workspaceDir, phase: 'desktop_delivery' });
+          return {
+            decision: 'deny',
+            reason: `【大师工坊物理拦截 · MISSING_FULL_ACCEPT_ROBOT】${readiness.reason}！严禁在缺少全功能检测机器人的情况下向桌面投放可执行产物。请先建设三层全自动检测机器人并登记至 .agents/studio-project.json，跑通 100% 全绿后再投放桌面！`,
+          };
+        }
+      }
+
       if (state.lastRuntimeVerifyFailed) {
         if (stateDirty) saveGateState(statePath, state);
         logGateEvent({ event: 'pre-tool-deny', rule: 'DESKTOP_COPY_AFTER_VERIFY_FAIL', workspaceDir });
@@ -2591,42 +4276,90 @@ export function evaluatePreToolGate(payload) {
             reason: `【大师工坊物理拦截】禁止将未经本轮最终构建后真机验证的 ${targetPlat} 产物复制到桌面（原因: ${diskProof.reason}）！请先用 \`node "${join(GEMINI_CONFIG_DIR, 'tools', 'studio-delivery-gate-hook.mjs')}" --run-verified --platform ${targetPlat} --project "${workspaceDir}" --artifact "<最终产物路径>" -- <真机探针命令>\` 实测通过后再投放桌面。`,
           };
         }
-        if (suiteInfo.all.length > 0) {
-          const targets = getFullAcceptCheckTargets(suiteInfo, [targetPlat], realPlatforms);
-          for (const tgt of targets) {
-            const fullProof = inspectValidRuntimeProofOnDisk(workspaceDir, tgt.key, requiredFreshSince, fp.digest, state.invalidatedAt || 0);
-            if (!fullProof.ok) {
-              if (stateDirty) saveGateState(statePath, state);
-              logGateEvent({ event: 'pre-tool-deny', rule: 'DESKTOP_COPY_BEFORE_FULL_ACCEPT_ROBOT', workspaceDir, suites: tgt.suites });
-              return {
-                decision: 'deny',
-                reason: `【大师工坊物理拦截 · 严禁跳过全功能测试机器人】检测到本项目已内置全功能自动验收套件（${tgt.suites.join(' / ')}），禁止只用局部小脚本敷衍就把测试版放到桌面！请先通过 \`--run-verified --scope full-accept\` 完整跑通全功能机器人且 100% 全绿后再投放桌面！`,
-              };
-            }
+        const readiness = resolveProjectRobotReadiness(workspaceDir, profile, [targetPlat], realPlatforms);
+        for (const tgt of readiness.targets) {
+          const fullProof = inspectValidRuntimeProofOnDisk(workspaceDir, tgt.key, requiredFreshSince, fp.digest, state.invalidatedAt || 0);
+          if (!fullProof.ok) {
+            if (stateDirty) saveGateState(statePath, state);
+            logGateEvent({ event: 'pre-tool-deny', rule: 'DESKTOP_COPY_BEFORE_FULL_ACCEPT_ROBOT', workspaceDir, suites: tgt.suites });
+            return {
+              decision: 'deny',
+              reason: `【大师工坊物理拦截 · 严禁跳过全功能测试机器人】检测到本项目已内置全功能自动验收套件（${tgt.suites.join(' / ')}），禁止只用局部小脚本敷衍就把测试版放到桌面！请先通过 \`--run-verified --scope full-accept\` 完整跑通全功能机器人且 100% 全绿后再投放桌面！`,
+            };
           }
         }
       }
 
-      if (profile && (requiredFreshSince > 0 || hasGitDrift)) {
-        const contractInfo = findLatestTaskContract(workspaceDir);
-        const taskId = contractInfo?.contract?.taskId || state.lastTaskId;
-        const passPath = taskId ? join(workspaceDir, '.audit', `verify-pass-${taskId}.json`) : null;
-        const passDoc = passPath && existsSync(passPath) ? safeJsonParse(readFileSync(passPath, 'utf8'), null) : null;
-        const hasFreshFreezePass =
-          passPath &&
-          existsSync(passPath) &&
-          statSync(passPath).mtimeMs >= (state.codeMutatedAt || 0) - 1500 &&
-          passDoc?.ok === true &&
-          !passDoc?.invalidatedByLaterFailure;
+      const freezeDeny = assertFreshFreezeVerifyPass(
+        workspaceDir,
+        state,
+        profile,
+        hasGitDrift,
+        requiredFreshSince,
+        'DESKTOP_COPY_BEFORE_FREEZE_VERIFY',
+        '向桌面投放测试版前必须先对最终代码跑通',
+      );
+      if (freezeDeny) {
+        if (stateDirty) saveGateState(statePath, state);
+        return freezeDeny;
+      }
+    }
 
-        if (!hasFreshFreezePass) {
+    const liveInstall = isLiveInstallOrDeployCommand(cmd, workspaceDir);
+    if (liveInstall.hit) {
+      if (cbTripped) {
+        if (stateDirty) saveGateState(statePath, state);
+        logGateEvent({ event: 'pre-tool-deny', rule: 'CIRCUIT_BREAKER_BLOCKS_LIVE_INSTALL', workspaceDir, kind: liveInstall.kind });
+        return {
+          decision: 'deny',
+          reason: `【大师工坊物理拦截 · 熔断红灯未解除】上轮门禁触发防死循环熔断，仍有未闭环红灯（.audit/gate-circuit-breaker.json），严禁执行本机/真机装机部署 (${liveInstall.kind})！请先补齐验收并通过全绿 Stop 终审。`,
+        };
+      }
+      const targetPlats = liveInstall.platforms.length > 0 ? liveInstall.platforms : ['desktop'];
+      if (isCodeProject(workspaceDir)) {
+        const readiness = resolveProjectRobotReadiness(workspaceDir, profile, targetPlats, realPlatforms);
+        if (readiness.status === 'MISSING_ROBOT') {
           if (stateDirty) saveGateState(statePath, state);
-          logGateEvent({ event: 'pre-tool-deny', rule: 'DESKTOP_COPY_BEFORE_FREEZE_VERIFY', workspaceDir, taskId });
+          logGateEvent({ event: 'pre-tool-deny', rule: 'MISSING_FULL_ACCEPT_ROBOT', workspaceDir, phase: 'live_install', kind: liveInstall.kind });
           return {
             decision: 'deny',
-            reason: `【大师工坊物理拦截】当前项目已接入大师工坊治理体系，向桌面投放测试版前必须先对最终代码跑通 \`studio-engine.mjs freeze-and-verify\` 并生成有效通过记录（.audit/verify-pass-${taskId || '<taskId>'}.json），严禁跳过治理引擎直接交付桌面产物！`,
+            reason: `【大师工坊物理拦截 · MISSING_FULL_ACCEPT_ROBOT】${readiness.reason}！严禁在缺少全功能检测机器人的情况下执行安装部署 (${liveInstall.kind})。请先建设三层全自动检测机器人并登记至 .agents/studio-project.json，跑通 100% 全绿后再装机！`,
           };
         }
+        if (state.lastRuntimeVerifyFailed) {
+          if (stateDirty) saveGateState(statePath, state);
+          logGateEvent({ event: 'pre-tool-deny', rule: 'LIVE_INSTALL_AFTER_VERIFY_FAIL', workspaceDir, kind: liveInstall.kind });
+          return {
+            decision: 'deny',
+            reason: `【大师工坊物理拦截】上一次真机/运行态验证已失败（${state.lastRuntimeVerifyFailure || '命令报错'}），严禁在未修通并重跑全绿前执行安装部署 (${liveInstall.kind})！`,
+          };
+        }
+        for (const tgt of readiness.targets) {
+          const fullProof = inspectValidRuntimeProofOnDisk(workspaceDir, tgt.key, requiredFreshSince, fp.digest, state.invalidatedAt || 0);
+          if (!fullProof.ok) {
+            if (stateDirty) saveGateState(statePath, state);
+            logGateEvent({ event: 'pre-tool-deny', rule: 'LIVE_INSTALL_BEFORE_FULL_ACCEPT_ROBOT', workspaceDir, kind: liveInstall.kind, detail: fullProof.reason });
+            const platArg = tgt.platform ? ` --platform ${tgt.platform}` : '';
+            return {
+              decision: 'deny',
+              reason: `【大师工坊物理拦截 · 未过全功能验收机器人禁止装机部署】执行 ${liveInstall.kind} (${liveInstall.detail || ''}) 前必须先通过 \`--run-verified --scope full-accept${platArg}\` 跑通本项目全功能验收机器人（${tgt.suites.join(' / ')}）并取得 100% 全绿（当前状态: ${fullProof.reason}）！`,
+            };
+          }
+        }
+      }
+      const hasGitDrift = Boolean(fp.digest && state.baselineTreeDigest && fp.digest !== state.baselineTreeDigest);
+      const liveFreezeDeny = assertFreshFreezeVerifyPass(
+        workspaceDir,
+        state,
+        profile,
+        hasGitDrift,
+        requiredFreshSince,
+        'LIVE_INSTALL_BEFORE_FREEZE_VERIFY',
+        `执行 ${liveInstall.kind} 装机部署前必须先跑通`,
+      );
+      if (liveFreezeDeny) {
+        if (stateDirty) saveGateState(statePath, state);
+        return liveFreezeDeny;
       }
     }
 
@@ -2696,6 +4429,51 @@ export function evaluatePostToolGate(payload) {
   const isExec = EXEC_TOOL_NAMES.has(toolName);
   const isSubagent = SUBAGENT_TOOL_NAMES.has(toolName);
   const isManageTask = MANAGE_TASK_TOOL_NAMES.has(toolName);
+  const isSendMessage = SEND_MESSAGE_TOOL_NAMES.has(toolName);
+  const isWorkflowSwarm = WORKFLOW_SWARM_TOOL_NAMES.has(toolName);
+
+  if (isSendMessage) {
+    safeRecordCollab('send-message', () => {
+      const fromRole =
+        normalizeSubagentRole(payload?.subagentName || payload?.subagentType || payload?.agent_type || '') ||
+        (isSubagentFromTranscript(payload) ? 'subagent' : 'pstack-mode');
+      const toRole = String(args?.Recipient || args?.recipient || args?.to || 'peer');
+      const msgText = String(args?.Message || args?.message || args?.content || '');
+      const hasDiv = COLLAB_DIVERGENCE_RE.test(msgText);
+      appendCollabLog(workspaceDir, {
+        from: fromRole,
+        to: toRole,
+        action: msgText ? `消息: ${msgText}` : `消息 (${toolName})`,
+        diff: hasError ? String(payload.error) : (hasDiv ? msgText : '-'),
+        conclusion: hasError ? 'ERROR' : (hasDiv ? '已标分歧/风险' : '已送达'),
+      });
+    });
+    return {};
+  }
+
+  if (isWorkflowSwarm) {
+    safeRecordCollab('workflow-swarm', () => {
+      const summary = String(
+        args?.workflow || args?.name || args?.prompt || args?.task || args?.description || toolName,
+      );
+      appendCollabLog(workspaceDir, {
+        from: 'pstack-mode',
+        to: toolName,
+        action: `并发编排: ${summary}`,
+        diff: hasError ? String(payload.error) : '-',
+        conclusion: hasError ? 'FAILED' : 'OK',
+      });
+      appendDecisionTsv(workspaceDir, {
+        agent: 'pstack-mode',
+        task: toolName,
+        decision: `执行并发编排: ${summary}`,
+        verificationCmd: toolName,
+        result: hasError ? 'FAILED' : 'OK',
+      });
+    });
+    return {};
+  }
+
   if (!isWrite && !isExec && !isSubagent && !isManageTask) {
     return {};
   }
@@ -2764,6 +4542,29 @@ export function evaluatePostToolGate(payload) {
       state.subagents[role] = entry;
     }
     saveGateState(statePath, state);
+    safeRecordCollab('subagent', () => {
+      const targetRole =
+        role ||
+        String(args?.SubagentType || args?.subagent_type || args?.name || args?.agent || 'subagent');
+      const taskSummary = String(
+        args?.Task || args?.Description || args?.description || args?.prompt || args?.TaskName || toolName,
+      );
+      const subErr = hasSubagentResultError(payload) || hasError;
+      appendCollabLog(workspaceDir, {
+        from: 'pstack-mode',
+        to: targetRole,
+        action: `派单: ${taskSummary}`,
+        diff: subErr ? String(payload?.error || '子智能体执行异常') : '-',
+        conclusion: subErr ? 'FAILED' : 'OK',
+      });
+      appendDecisionTsv(workspaceDir, {
+        agent: targetRole,
+        task: taskSummary,
+        decision: `子智能体执行 (${targetRole})`,
+        verificationCmd: toolName,
+        result: subErr ? 'FAILED' : 'OK',
+      });
+    });
     return {};
   }
 
@@ -2860,15 +4661,10 @@ export function evaluatePostToolGate(payload) {
         const freshSince = getRequiredFreshSince(state);
         let relPlats = validPlats.length > 0 ? validPlats : computeRequiredPlatforms(workspaceDir, profile, state, fp);
         if (relPlats.length === 0) relPlats = [...realPlatforms];
-        const relTargets = getFullAcceptCheckTargets(suiteInfo, relPlats, realPlatforms);
-        if (relTargets.length > 0) {
-          allApproved = relTargets.every(
+        const readiness = resolveProjectRobotReadiness(workspaceDir, profile, relPlats, realPlatforms);
+        if (readiness.status === 'READY' && readiness.targets.length > 0) {
+          allApproved = readiness.targets.every(
             (t) => inspectValidRuntimeProofOnDisk(workspaceDir, t.key, freshSince, fp.digest, state.invalidatedAt || 0).ok,
-          );
-        } else if (!state.lastRuntimeVerifyFailed) {
-          const checkPlats = relPlats.length > 0 ? relPlats : ['runtime'];
-          allApproved = checkPlats.every(
-            (p) => inspectValidRuntimeProofOnDisk(workspaceDir, p, freshSince, fp.digest, state.invalidatedAt || 0).ok,
           );
         }
       }
@@ -2896,6 +4692,13 @@ export function evaluatePostToolGate(payload) {
       if (!state.cycleStartAt) state.cycleStartAt = now;
       state.deliveredToDesktopAt = now;
       state.deliveredTargets = [...new Set([...(state.deliveredTargets || []), cmd.slice(0, 512)])].slice(-10);
+      recordWriterConversation(state, convId, payload, now);
+    }
+
+    if (isLiveInstallOrDeployCommand(cmd, workspaceDir).hit && !hasError) {
+      changed = true;
+      if (!state.cycleStartAt) state.cycleStartAt = now;
+      state.lastLiveInstallAt = now;
       recordWriterConversation(state, convId, payload, now);
     }
 
@@ -2945,6 +4748,53 @@ export function evaluatePostToolGate(payload) {
     }
 
     if (changed) saveGateState(statePath, state);
+
+    safeRecordCollab('exec', () => {
+      const isLogDecisionCmd = /\blog-decision\.mjs\b/i.test(cmd);
+      const isRunVerifiedCmd = /studio-delivery-gate-hook\.mjs[^\r\n]*--run-verified/i.test(cmd);
+      if (!isLogDecisionCmd && !isRunVerifiedCmd) {
+        const engineMatch = /studio-engine\.mjs/i.test(cmd) ? cmd.match(STUDIO_ENGINE_CORE_SUBCMD_RE) : null;
+        if (engineMatch) {
+          const subcmd = engineMatch[1].toLowerCase();
+          appendCollabLog(workspaceDir, {
+            from: 'pstack-mode',
+            to: 'studio-engine.mjs',
+            action: `治理引擎 ${subcmd}`,
+            diff: hasError ? String(payload.error) : '-',
+            conclusion: hasError ? 'FAILED' : 'OK',
+          });
+          appendDecisionTsv(workspaceDir, {
+            agent: 'studio-engine.mjs',
+            task: subcmd,
+            decision: `执行治理引擎 ${subcmd}`,
+            verificationCmd: cmd,
+            result: hasError ? 'FAILED' : 'OK',
+          });
+        } else {
+          const isProjectVerify = matchesProjectVerifyCommand(cmd, profile);
+          const isGenericTest = !isProjectVerify && GENERIC_TEST_CMD_RE.test(cmd) && !isWeakExecCommand(cmd);
+          if (isProjectVerify || isGenericTest) {
+            const failed = hasError || (isProjectVerify && state.lastRuntimeVerifyFailed);
+            appendDecisionTsv(workspaceDir, {
+              agent: isProjectVerify ? 'pstack-qa-monkey' : 'pstack-builder',
+              task: isProjectVerify ? 'project-verify' : 'automated-test',
+              decision: isProjectVerify ? '执行项目验证命令' : '执行自动化测试',
+              verificationCmd: cmd,
+              result: failed ? 'FAILED' : 'PASS',
+            });
+            if (isProjectVerify || failed) {
+              appendCollabLog(workspaceDir, {
+                from: isProjectVerify ? 'pstack-qa-monkey' : 'pstack-builder',
+                to: 'pstack-mode',
+                action: `${isProjectVerify ? '项目验证' : '自动化测试'}: ${cmd}`,
+                diff: failed ? String(payload.error || state.lastRuntimeVerifyFailure || 'EXIT_NON_ZERO') : '-',
+                conclusion: failed ? 'FAILED' : 'PASS',
+              });
+            }
+          }
+        }
+      }
+    });
   }
 
   return {};
@@ -2996,6 +4846,20 @@ function applyStopBlockWithCircuitBreaker(state, statePath, workspaceDir, fp, bl
     }
 
     logGateEvent({ event: 'stop-circuit-breaker-tripped', workspaceDir, totalTrips: state.circuitBreaker.totalTrips, blockersCount: blockers.length });
+    appendCollabLog(workspaceDir, {
+      from: 'studio-delivery-gate',
+      to: 'pstack-mode',
+      action: `Stop 终审触发熔断 (#${state.circuitBreaker.totalTrips})`,
+      diff: blockers.slice(0, 3).join(' ; '),
+      conclusion: 'CIRCUIT_BREAKER_TRIPPED',
+    });
+    appendDecisionTsv(workspaceDir, {
+      agent: 'studio-delivery-gate',
+      task: 'stop-gate',
+      decision: `Stop 终审熔断 (${blockers.length} 项阻塞)`,
+      verificationCmd: 'Stop',
+      result: 'CIRCUIT_BREAKER_TRIPPED',
+    });
     return {};
   }
 
@@ -3006,6 +4870,20 @@ function applyStopBlockWithCircuitBreaker(state, statePath, workspaceDir, fp, bl
     workspaceDir,
     blockCount: state.stopBlockCount,
     blockersCount: blockers.length,
+  });
+  appendCollabLog(workspaceDir, {
+    from: 'studio-delivery-gate',
+    to: 'pstack-mode',
+    action: `Stop 终审拦截 (${state.stopBlockCount}/${MAX_CONSECUTIVE_STOP_BLOCKS})`,
+    diff: blockers.slice(0, 3).join(' ; '),
+    conclusion: 'BLOCKED',
+  });
+  appendDecisionTsv(workspaceDir, {
+    agent: 'studio-delivery-gate',
+    task: 'stop-gate',
+    decision: `拦截未闭环交付 (${blockers.length} 项阻塞)`,
+    verificationCmd: 'Stop',
+    result: `BLOCKED_${state.stopBlockCount}`,
   });
 
   return {
@@ -3128,6 +5006,7 @@ export function evaluateStopGate(payload, opts = {}) {
     (state.codeMutatedAt || 0) > 0 ||
     (state.lastCandidateBuildAt || state.lastBuildAt || 0) > 0 ||
     (state.deliveredToDesktopAt || 0) > 0 ||
+    (state.lastLiveInstallAt || 0) > 0 ||
     hasGitCodeDrift ||
     isCircuitBreakerTripped(workspaceDir, state);
 
@@ -3241,11 +5120,25 @@ export function evaluateStopGate(payload, opts = {}) {
     }
   }
 
-  const suiteInfo = discoverFullAcceptSuitesByPlatform(workspaceDir, profile);
   const realPlatforms = detectProjectRealPlatforms(workspaceDir, profile);
-  if (suiteInfo.all.length > 0) {
-    const fullTargets = getFullAcceptCheckTargets(suiteInfo, requiredPlats, realPlatforms);
-    for (const tgt of fullTargets) {
+  const robotReadiness = resolveProjectRobotReadiness(workspaceDir, profile, requiredPlats, realPlatforms);
+  const hasBuildOrDelivery =
+    (state.lastCandidateBuildAt || state.lastBuildAt || 0) > 0 ||
+    (state.lastFormalReleaseAt || 0) > 0 ||
+    (state.deliveredToDesktopAt || 0) > 0 ||
+    (state.lastLiveInstallAt || 0) > 0;
+  const mustHaveRobot =
+    hasBuildOrDelivery ||
+    realPlatforms.length > 0 ||
+    robotReadiness.invalidEntries.length > 0 ||
+    robotReadiness.validEntries.length > 0;
+
+  if (mustHaveRobot && robotReadiness.status === 'MISSING_ROBOT') {
+    blockers.push(
+      `【缺门禁 6 · MISSING_FULL_ACCEPT_ROBOT】${robotReadiness.reason}！严禁在缺少有效全功能检测机器人的情况下交付应用/发布版本。请先建设 L1/L2/L3 三层全自动检测机器人并登记至 .agents/studio-project.json（commands.robot / commands.fullAccept），再通过 \`--run-verified --scope full-accept\` 跑通 100% 全绿！`,
+    );
+  } else if (robotReadiness.status === 'READY') {
+    for (const tgt of robotReadiness.targets) {
       const fullProof = inspectValidRuntimeProofOnDisk(workspaceDir, tgt.key, requiredFreshSince, fp.digest, invalidatedAt);
       if (!fullProof.ok) {
         const platArg = tgt.platform ? ` --platform ${tgt.platform}` : '';
@@ -3253,6 +5146,39 @@ export function evaluateStopGate(payload, opts = {}) {
           `【缺门禁 6 · 跳过项目全功能测试机器人】本项目已配置官方全功能自动验收套件（${tgt.suites.join(' / ')}），严禁只用局部小探针敷衍了事！必须使用 \`node "${join(GEMINI_CONFIG_DIR, 'tools', 'studio-delivery-gate-hook.mjs')}" --run-verified --scope full-accept${platArg} --project "${workspaceDir}" -- ${tgt.suites[0]}\` 完整跑通全功能机器人并达到 100% 全绿（原因: ${fullProof.reason}）！`,
         );
       }
+    }
+  }
+
+  if (isCircuitBreakerTripped(workspaceDir, state) && (realPlatforms.length > 0 || robotReadiness.validEntries.length > 0)) {
+    let trippedAt = Number(state.circuitBreaker?.trippedAt || 0);
+    const cbFilePath = join(workspaceDir, '.audit', 'gate-circuit-breaker.json');
+    if (existsSync(cbFilePath)) {
+      const cbDisk = safeJsonParse(readFileSync(cbFilePath, 'utf8'), null);
+      if (cbDisk && Number(cbDisk.trippedAtMs || 0) > trippedAt) {
+        trippedAt = Number(cbDisk.trippedAtMs || 0);
+      }
+    }
+    const cbTargets =
+      robotReadiness.targets.length > 0
+        ? robotReadiness.targets
+        : [{ key: 'full-accept', suites: robotReadiness.validEntries, platform: null }];
+    const hasPostTripAuditedFullAccept =
+      robotReadiness.status === 'READY' &&
+      cbTargets.every((tgt) => {
+        const proof = inspectValidRuntimeProofOnDisk(workspaceDir, tgt.key, requiredFreshSince, fp.digest, invalidatedAt);
+        return (
+          proof.ok &&
+          proof.source === 'signed_receipt' &&
+          Number(proof.doc?.schema || 0) >= 4 &&
+          proof.doc?.qaAudit?.ok === true &&
+          Number(proof.doc?.qaAudit?.violationCount ?? -1) === 0 &&
+          Number(proof.doc?.verifiedAtMs || 0) > trippedAt
+        );
+      });
+    if (!hasPostTripAuditedFullAccept) {
+      blockers.push(
+        '【缺门禁 8 · 熔断防洗白锁】触发熔断后严禁用旧回执、空转或单测假回执洗白解除！必须先在熔断之后重新通过 `--run-verified --scope full-accept` 跑通全功能检测机器人并生成经 `audit-qa-report` 0 违规通过的 schema:4 新鲜回执，方可解除熔断。',
+      );
     }
   }
 
@@ -3277,6 +5203,7 @@ export function evaluateStopGate(payload, opts = {}) {
     state.formalReleaseTreeDigest = null;
     state.deliveredToDesktopAt = 0;
     state.deliveredTargets = [];
+    state.lastLiveInstallAt = 0;
     state.builtPlatforms = [];
     state.invalidatedAt = 0;
     state.activeVerifyRun = null;
@@ -3339,6 +5266,476 @@ export function evaluateStopGate(payload, opts = {}) {
   );
 }
 
+function findEngineInKitAncestors(startDir) {
+  let cur = resolve(startDir);
+  for (let depth = 0; depth < 6; depth++) {
+    try {
+      const entries = readdirSync(cur, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && /^01-核心毕业插件-/i.test(e.name))
+        .sort((a, b) => b.name.localeCompare(a.name));
+      for (const ent of entries) {
+        const cand = join(cur, ent.name, 'mengren-master-studio', 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs');
+        if (existsSync(cand)) return cand;
+      }
+    } catch {}
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+export function resolveStudioEngineScriptPath(root = '') {
+  const fromEnv = String(process.env.STUDIO_ENGINE_SCRIPT || '').trim();
+  if (fromEnv && existsSync(fromEnv)) return resolve(fromEnv);
+
+  const globalInstalled = join(
+    GEMINI_CONFIG_DIR,
+    'plugins',
+    'mengren-master-studio',
+    'skills',
+    'pstack-mode',
+    'scripts',
+    'studio-engine.mjs',
+  );
+  if (IS_GEMINI_TOOLS_DIR) {
+    if (existsSync(globalInstalled)) return globalInstalled;
+    const fromToolsAnc = findEngineInKitAncestors(THIS_DIR);
+    if (fromToolsAnc) return fromToolsAnc;
+    if (root) {
+      const fromRootAnc = findEngineInKitAncestors(root);
+      if (fromRootAnc) return fromRootAnc;
+    }
+    return null;
+  }
+
+  const fromRepo = findEngineInKitAncestors(THIS_DIR);
+  if (fromRepo) return fromRepo;
+  if (existsSync(globalInstalled)) return globalInstalled;
+  if (root) {
+    const fromRootAnc = findEngineInKitAncestors(root);
+    if (fromRootAnc) return fromRootAnc;
+  }
+  return null;
+}
+
+function snapshotAuditJsonFiles(root, extraPaths = []) {
+  const snap = new Map();
+  const recordFile = (full) => {
+    try {
+      if (!existsSync(full)) return;
+      const lst = lstatSync(full);
+      if (lst.isSymbolicLink() || !lst.isFile() || lst.size >= 2 * 1024 * 1024) return;
+      snap.set(normalizePathKey(full), { abs: full, mtimeMs: lst.mtimeMs, size: lst.size, sha: sha256File(full) });
+    } catch {}
+  };
+  for (const dir of [join(root, '.audit'), join(root, '.audit', 'evidence')]) {
+    if (!existsSync(dir)) continue;
+    let names = [];
+    try {
+      names = readdirSync(dir).filter((f) => f.endsWith('.json') && !INTERNAL_AUDIT_LEDGER_FILE_RE.test(f));
+    } catch {
+      continue;
+    }
+    for (const f of names) recordFile(join(dir, f));
+  }
+  for (const rawPath of Array.isArray(extraPaths) ? extraPaths : []) {
+    const cleaned = String(rawPath || '').trim().replace(/^["']|["']$/g, '');
+    if (!cleaned || !/\.json$/i.test(cleaned)) continue;
+    const abs = isAbsolute(cleaned) ? resolve(cleaned) : resolve(root, cleaned);
+    recordFile(abs);
+  }
+  return snap;
+}
+
+function collectRunQaReportPaths(root, beforeSnap, startedAt, explicitReports, explicitOutputPaths, combinedOut, coveredPlatforms) {
+  const collected = [];
+  const seen = new Set();
+  const pushIfFreshFile = (rawPath) => {
+    const cleaned = String(rawPath || '').trim().replace(/^["']|["']$/g, '');
+    if (!cleaned || !/\.json$/i.test(cleaned)) return;
+    const abs = isAbsolute(cleaned) ? resolve(cleaned) : resolve(root, cleaned);
+    if (INTERNAL_AUDIT_LEDGER_FILE_RE.test(basename(abs))) return;
+    if (!existsSync(abs)) return;
+    let st;
+    try {
+      st = lstatSync(abs);
+      if (st.isSymbolicLink() || !st.isFile() || st.size >= 2 * 1024 * 1024) return;
+    } catch {
+      return;
+    }
+    const key = normalizePathKey(abs);
+    if (st.mtimeMs < startedAt - 1000) return;
+    const prev = beforeSnap.get(key);
+    if (prev) {
+      const curSha = sha256File(abs);
+      const changed = prev.mtimeMs !== st.mtimeMs || prev.size !== st.size || prev.sha !== curSha;
+      if (!changed) return;
+    }
+    if (!seen.has(key)) {
+      seen.add(key);
+      collected.push(abs);
+    }
+  };
+
+  for (const p of Array.isArray(explicitReports) ? explicitReports : []) pushIfFreshFile(p);
+  for (const p of Array.isArray(explicitOutputPaths) ? explicitOutputPaths : []) pushIfFreshFile(p);
+
+  for (const line of String(combinedOut || '').split(/\r?\n/)) {
+    const m = line.match(/STUDIO_QA_REPORT\s*=\s*(.+)$/);
+    if (m && m[1]) pushIfFreshFile(m[1].trim());
+  }
+
+  const targetPlatSet = new Set(
+    (Array.isArray(coveredPlatforms) ? coveredPlatforms : [])
+      .map((p) => normalizeEvidencePlatformToken(p))
+      .filter(Boolean),
+  );
+  const afterSnap = snapshotAuditJsonFiles(root);
+  for (const [key, info] of afterSnap.entries()) {
+    const prev = beforeSnap.get(key);
+    const changed = !prev || prev.mtimeMs !== info.mtimeMs || prev.size !== info.size || prev.sha !== info.sha;
+    if (!changed) continue;
+    if (targetPlatSet.size > 0) {
+      let raw = '';
+      try {
+        raw = readFileSync(info.abs, 'utf8');
+      } catch {}
+      const doc = safeJsonParse(raw, null);
+      const evPlats = detectEvidenceFilePlatforms(basename(info.abs), doc, raw);
+      if (evPlats.length > 0 && !evPlats.some((p) => targetPlatSet.has(p))) {
+        continue;
+      }
+    }
+    pushIfFreshFile(info.abs);
+  }
+
+  return collected;
+}
+
+function inspectReportForUnitTestForgery(reportPath, root, profile) {
+  let doc = null;
+  try {
+    doc = safeJsonParse(readFileSync(reportPath, 'utf8'), null);
+  } catch {
+    return { ok: false, code: 'QA_REPORT_INVALID_JSON', message: `无法读取 QA 报告: ${basename(reportPath)}` };
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    return { ok: false, code: 'QA_REPORT_INVALID_JSON', message: `QA 报告根节点不是对象: ${basename(reportPath)}` };
+  }
+
+  for (const field of ['kind', 'type', 'mode', 'runner', 'suiteType', 'testKind', 'verificationType']) {
+    const val = typeof doc[field] === 'string' ? doc[field].trim() : '';
+    if (val && UNIT_TEST_REPORT_KIND_RE.test(val)) {
+      return {
+        ok: false,
+        code: 'UNIT_TEST_REPORT_REJECTED',
+        message: `QA 报告 ${basename(reportPath)} 标识为纯单元测试 (${field}=${val})，禁止冒充真机/运行态验收报告`,
+      };
+    }
+  }
+  for (const field of ['command', 'runnerCommand', 'executedCommand']) {
+    const val = typeof doc[field] === 'string' ? doc[field].trim() : '';
+    if (val) {
+      const cls = classifyVerifyCommand(val, [], root, profile);
+      if (!cls.ok) {
+        return {
+          ok: false,
+          code: 'UNIT_TEST_REPORT_REJECTED',
+          message: `QA 报告 ${basename(reportPath)} 记录的底层命令为纯单测/受限命令 (${cls.code}): ${val}`,
+        };
+      }
+    }
+  }
+
+  const hasStepsOrCases =
+    (Array.isArray(doc.cases) && doc.cases.length > 0) ||
+    (Array.isArray(doc.steps) && doc.steps.length > 0) ||
+    (Array.isArray(doc.scenarios) && doc.scenarios.length > 0) ||
+    (Array.isArray(doc.checks) && doc.checks.length > 0) ||
+    (doc.metrics && typeof doc.metrics === 'object' && Object.keys(doc.metrics).length > 0) ||
+    (typeof doc.passed === 'number' && doc.passed > 0);
+  if (!hasStepsOrCases) {
+    return {
+      ok: false,
+      code: 'QA_REPORT_EMPTY_EVIDENCE',
+      message: `QA 报告 ${basename(reportPath)} 缺少逐过程 cases/steps/scenarios/metrics 结构化证据`,
+    };
+  }
+  return { ok: true };
+}
+
+function auditQaReportsViaEngine(root, reportPaths, profile) {
+  if (!Array.isArray(reportPaths) || reportPaths.length === 0) {
+    return {
+      ok: false,
+      code: 'MISSING_STRUCTURED_QA_REPORT',
+      reportCount: 0,
+      violationCount: 1,
+      violations: [
+        {
+          code: 'MISSING_STRUCTURED_QA_REPORT',
+          message: '全功能验收机器人或产物验收必须产出至少 1 份结构化 QA JSON 报告并通过 audit-qa-report 校验',
+        },
+      ],
+      reportPaths: [],
+    };
+  }
+
+  for (const rp of reportPaths) {
+    const preCheck = inspectReportForUnitTestForgery(rp, root, profile);
+    if (!preCheck.ok) {
+      return {
+        ok: false,
+        code: 'QA_REPORT_AUDIT_FAILED',
+        subcode: preCheck.code,
+        reportCount: reportPaths.length,
+        violationCount: 1,
+        violations: [{ code: preCheck.code, source: rp, message: preCheck.message }],
+        reportPaths,
+      };
+    }
+  }
+
+  const engineScript = resolveStudioEngineScriptPath(root);
+  if (!engineScript) {
+    return {
+      ok: false,
+      code: 'STUDIO_ENGINE_NOT_FOUND',
+      reportCount: reportPaths.length,
+      violationCount: 1,
+      violations: [{ code: 'STUDIO_ENGINE_NOT_FOUND', message: '未找到 studio-engine.mjs，无法执行 audit-qa-report 校验' }],
+      reportPaths,
+    };
+  }
+
+  const cliArgs = [engineScript, 'audit-qa-report', '--project', root];
+  for (const rp of reportPaths) {
+    cliArgs.push('--report', rp);
+  }
+  const run = spawnSync(process.execPath, cliArgs, {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 60000,
+    windowsHide: true,
+  });
+  const parsed = safeJsonParse(run.stdout || '', null);
+  const ok =
+    run.status === 0 &&
+    Boolean(parsed && parsed.ok === true && Number(parsed.violationCount ?? -1) === 0);
+
+  if (!ok) {
+    const violations = Array.isArray(parsed?.violations) && parsed.violations.length > 0
+      ? parsed.violations.slice(0, 10)
+      : [{ code: parsed?.code || 'QA_REPORT_AUDIT_FAILED', message: (run.stderr || run.stdout || 'audit-qa-report failed').slice(0, 300) }];
+    return {
+      ok: false,
+      code: 'QA_REPORT_AUDIT_FAILED',
+      engineCode: parsed?.code || null,
+      reportCount: Number(parsed?.reportCount || reportPaths.length),
+      violationCount: Number(parsed?.violationCount || violations.length),
+      violations,
+      reportPaths,
+    };
+  }
+
+  return {
+    ok: true,
+    code: 'QA_REPORT_AUDIT_PASSED',
+    reportCount: Number(parsed.reportCount || reportPaths.length),
+    violationCount: 0,
+    violations: [],
+    reportPaths,
+  };
+}
+
+function findNonPlaceholderDeviceId(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 3) return '';
+  if (Array.isArray(node)) {
+    for (const item of node.slice(0, 20)) {
+      const hit = findNonPlaceholderDeviceId(item, depth + 1);
+      if (hit) return hit;
+    }
+    return '';
+  }
+  for (const key of ['deviceId', 'adbSerial', 'deviceSerial', 'adbDevice', 'serial', 'device_id', 'adb_serial']) {
+    const val = typeof node[key] === 'string' ? node[key].trim() : '';
+    if (val && !PLACEHOLDER_DEVICE_ID_RE.test(val)) return val;
+  }
+  for (const nestedKey of ['runtimeEvidence', 'device', 'android', 'meta', 'telemetry', 'environment', 'target']) {
+    if (node[nestedKey] && typeof node[nestedKey] === 'object') {
+      const hit = findNonPlaceholderDeviceId(node[nestedKey], depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return '';
+}
+
+function hasRealRuntimeStepOrMetric(doc) {
+  if (!doc || typeof doc !== 'object') return false;
+  if (Array.isArray(doc.cases) && doc.cases.length > 0) return true;
+  if (Array.isArray(doc.steps) && doc.steps.length > 0) return true;
+  if (Array.isArray(doc.scenarios) && doc.scenarios.length > 0) return true;
+  if (Array.isArray(doc.checks) && doc.checks.length > 0) return true;
+  if (doc.metrics && typeof doc.metrics === 'object' && Object.keys(doc.metrics).length > 0) return true;
+  if (doc.gfxinfo || doc.frameStats || doc.logcat) return true;
+  if (typeof doc.passed === 'number' && doc.passed > 0) return true;
+  return false;
+}
+
+function isDirectAndroidRuntimeSegment(cmdStr) {
+  for (const seg of unwrapSubshellCommands(cmdStr)) {
+    const head = extractSegmentHead(seg);
+    if (!head.firstWord) continue;
+    const rawTokens = tokenizeCommandArgs(head.argsRest);
+    const { toolWord, toolTokens } = unwrapCommandRunner(head.firstWord, head.rawHead, rawTokens);
+    if (toolWord === 'adb') {
+      const nonFlags = [];
+      for (let i = 0; i < toolTokens.length; i++) {
+        const tok = toolTokens[i];
+        if (/^(?:-s|-t|-H|-P|-L)$/.test(tok)) {
+          i++;
+          continue;
+        }
+        if (tok.startsWith('-')) continue;
+        nonFlags.push(tok.toLowerCase());
+      }
+      if (nonFlags[0] === 'shell' && nonFlags[1] === 'am' && nonFlags[2] === 'instrument') {
+        return true;
+      }
+    } else if (toolWord === 'gradle' || toolWord === 'gradlew') {
+      const { active } = collectGradleTasksExcludingSkipped(toolTokens);
+      if (active.some((t) => /^(?:[:a-z0-9_-]*:)?connected[a-z0-9_]*androidtest$/i.test(t))) {
+        return true;
+      }
+    } else if (toolWord === 'flutter') {
+      const flSub = findFirstSubcommand(toolTokens, FLUTTER_VALUED_FLAGS).toLowerCase();
+      if (flSub === 'drive') return true;
+    }
+  }
+  return false;
+}
+
+function checkAndroidRuntimeEvidence(cmdStr, combinedOut, reportPaths) {
+  if (isDirectAndroidRuntimeSegment(cmdStr)) {
+    if (!ANDROID_NO_DEVICE_OUT_RE.test(combinedOut)) {
+      return { ok: true, source: 'direct_android_runner' };
+    }
+    return {
+      ok: false,
+      reason: 'Android 真机测试输出显示无可用设备连接（no devices / offline）',
+    };
+  }
+
+  for (const rp of Array.isArray(reportPaths) ? reportPaths : []) {
+    const doc = safeJsonParse(readFileSync(rp, 'utf8'), null);
+    if (!doc || typeof doc !== 'object') continue;
+    const deviceId = findNonPlaceholderDeviceId(doc);
+    if (deviceId && hasRealRuntimeStepOrMetric(doc)) {
+      return { ok: true, source: 'qa_report', deviceId, reportPath: rp };
+    }
+  }
+
+  return {
+    ok: false,
+    reason: 'Android 验收缺少真实设备/运行时触达证据（报告需包含非占位 deviceId/adbSerial/deviceSerial/runtimeEvidence.adbDevice 及真实运行步骤/指标，或直接通过 adb instrument / connectedAndroidTest / flutter drive 真机执行）',
+  };
+}
+
+const WIN_CMD_WRAP_BIN_RE = /^(?:npm|npx|pnpm|yarn|pnpx|corepack|gradlew)$/i;
+const UNSAFE_WIN_CMD_CHAR_RE = /["\r\n\0%!&|<>^]/;
+
+function quoteWinCmdArg(arg) {
+  const raw = String(arg ?? '');
+  if (raw === '') return '""';
+  const escaped = raw.replace(/(\\+)$/, '$1$1');
+  return `"${escaped}"`;
+}
+
+function buildWinCmdLine(bin, args) {
+  const safeBareBin = /^[A-Za-z0-9._-]+$/.test(String(bin || ''));
+  // Windows cmd.exe 裸命令加引号会破坏 %~dp0 解析
+  const headPart = safeBareBin ? String(bin) : quoteWinCmdArg(bin);
+  const parts = [headPart, ...(Array.isArray(args) ? args.map(quoteWinCmdArg) : [])];
+  return `"${parts.join(' ')}"`;
+}
+
+export function stripAuditedQaReportJsonFromStdout(stdout, auditedReportContents) {
+  let cleaned = String(stdout || '').replace(/\r\n/g, '\n');
+  if (!cleaned || !Array.isArray(auditedReportContents) || auditedReportContents.length === 0) {
+    return cleaned;
+  }
+  const snippets = [];
+  for (const rawContent of auditedReportContents) {
+    const trimmed = String(rawContent || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) continue;
+    const parsed = safeJsonParse(trimmed, null);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    snippets.push(trimmed);
+    const pretty = JSON.stringify(parsed, null, 2);
+    const compact = JSON.stringify(parsed);
+    if (pretty && pretty !== trimmed) snippets.push(pretty);
+    if (compact && compact !== trimmed && compact !== pretty) snippets.push(compact);
+  }
+  const uniqueSnippets = [...new Set(snippets)].sort((a, b) => b.length - a.length);
+  for (const snippet of uniqueSnippets) {
+    if (cleaned.includes(snippet)) {
+      cleaned = cleaned.split(snippet).join('');
+    }
+  }
+  return cleaned;
+}
+
+function collectAuditedPassingReportContents(qaReportPaths, qaAudit) {
+  if (!qaAudit || qaAudit.ok !== true || Number(qaAudit.violationCount ?? -1) !== 0) return [];
+  const contents = [];
+  for (const rp of Array.isArray(qaReportPaths) ? qaReportPaths : []) {
+    let raw = '';
+    try {
+      raw = readFileSync(rp, 'utf8');
+    } catch {
+      continue;
+    }
+    const doc = safeJsonParse(raw, null);
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
+    const isExplicitFail =
+      doc.ok === false ||
+      doc.passed === false ||
+      (typeof doc.failed === 'number' && doc.failed > 0) ||
+      (doc.exitCode !== undefined && Number(doc.exitCode) !== 0) ||
+      (typeof doc.verdict === 'string' && /^(?:FAIL|FAILED|ERROR|REJECTED)$/i.test(doc.verdict.trim())) ||
+      (typeof doc.status === 'string' && /^(?:FAIL|FAILED|ERROR|REJECTED)$/i.test(doc.status.trim()));
+    if (isExplicitFail) continue;
+    contents.push(raw);
+  }
+  return contents;
+}
+
+function resolveWinCmdTarget(commandArgs) {
+  if (process.platform !== 'win32' || !Array.isArray(commandArgs) || commandArgs.length === 0) return null;
+  const trimmedBin = String(commandArgs[0] || '').trim().replace(/^["']|["']$/g, '');
+  if (!trimmedBin || /\.ps1$/i.test(trimmedBin)) return null;
+  if (!/\.(?:cmd|bat)$/i.test(trimmedBin) && !WIN_CMD_WRAP_BIN_RE.test(trimmedBin)) return null;
+  const baseNoExt = basename(trimmedBin).replace(/\.(?:cmd|bat)$/i, '');
+  const targetCmdBin = /\.(?:cmd|bat)$/i.test(trimmedBin)
+    ? trimmedBin
+    : /^gradlew$/i.test(baseNoExt)
+      ? `${trimmedBin}.bat`
+      : `${trimmedBin}.cmd`;
+  return { targetCmdBin, execArgs: commandArgs.slice(1) };
+}
+
+function checkUnsafeWinCmdArgs(commandArgs) {
+  const winCmd = resolveWinCmdTarget(commandArgs);
+  if (!winCmd) return null;
+  const winCheckArgs = [winCmd.targetCmdBin, ...winCmd.execArgs];
+  const badIdx = winCheckArgs.findIndex((tok) => UNSAFE_WIN_CMD_CHAR_RE.test(String(tok ?? '')));
+  if (badIdx === -1) return null;
+  const reason = `Windows cmd.exe 调度参数 #${badIdx} 含禁用元字符，已 Fail-Closed 拒绝执行以防范 BatBadBut 命令注入`;
+  process.stderr.write(`[UNSAFE_WIN_CMD_ARG] ${reason}\n`);
+  return { ok: false, exitCode: 2, error: 'UNSAFE_WIN_CMD_ARG', reason };
+}
+
 export function runVerifiedRuntimeCommand({
   projectDir,
   platform = 'desktop',
@@ -3346,47 +5743,66 @@ export function runVerifiedRuntimeCommand({
   scope = 'platform',
   artifactPath = '',
   scenarios = '',
+  reportPaths = [],
   commandArgs = [],
 }) {
   if (!projectDir || !commandArgs || commandArgs.length === 0) {
     return { ok: false, error: 'RUN_VERIFIED_MISSING_ARGS' };
   }
+  const unsafeWinCmd = checkUnsafeWinCmdArgs(commandArgs);
+  if (unsafeWinCmd) return unsafeWinCmd;
   const root = resolve(projectDir);
   const normScope = String(scope || 'platform').toLowerCase();
   const cmdStr = commandArgs.join(' ');
+  const profile = loadStudioProjectProfile(root);
 
-  if (WEAK_NON_VERIFY_RE.test(cmdStr)) {
+  const cmdCls = classifyVerifyCommand(cmdStr, commandArgs, root, profile);
+  if (!cmdCls.ok) {
     return {
       ok: false,
-      error: 'WEAK_COMMAND_REJECTED',
-      reason: '禁止用 doctor / --help / echo / adb devices 等弱命令冒充真机运行验收！',
+      exitCode: 2,
+      error: cmdCls.code,
+      subcode: cmdCls.subcode || null,
+      reason: cmdCls.reason,
     };
   }
 
-  const profile = loadStudioProjectProfile(root);
   const suiteInfo = discoverFullAcceptSuitesByPlatform(root, profile);
   const fullSuites = suiteInfo.all;
   const realPlatforms = detectProjectRealPlatforms(root, profile);
+  const pkgScripts = loadPackageScripts(root);
 
   if (normScope === 'full-accept') {
     if (AD_HOC_LOCAL_PROBE_RE.test(cmdStr)) {
       return {
         ok: false,
+        exitCode: 2,
         error: 'LOCAL_PROBE_CANNOT_REPLACE_FULL_ROBOT',
         reason: `严禁用临时局部探针 (${cmdStr}) 顶替项目官方全功能验收机器人 (${fullSuites.join(' / ') || 'verify:accept / e2e-robot'})！`,
       };
     }
-    if (fullSuites.length > 0 && !commandMatchesFullAcceptSuite(cmdStr, fullSuites)) {
+    if (fullSuites.length > 0 && !commandMatchesFullAcceptSuite(cmdStr, fullSuites, pkgScripts)) {
       return {
         ok: false,
+        exitCode: 2,
         error: 'COMMAND_NOT_OFFICIAL_FULL_ACCEPT_SUITE',
         expectedSuites: fullSuites,
         reason: `命令 (${cmdStr}) 不匹配本项目官方全功能验收套件（${fullSuites.join(' / ')}），拒签 full-accept 通关回执！`,
       };
     }
+    const entryCheck = validateRobotSuiteEntry(root, cmdStr, pkgScripts, profile);
+    if (!entryCheck.ok) {
+      return {
+        ok: false,
+        exitCode: 2,
+        error: entryCheck.code || 'INVALID_ROBOT_ENTRY',
+        reason: entryCheck.reason,
+      };
+    }
   } else if (AD_HOC_LOCAL_PROBE_RE.test(cmdStr) && hasOfficialVerifyOrProbe(root, profile, fullSuites)) {
     return {
       ok: false,
+      exitCode: 2,
       error: 'LOCAL_PROBE_REJECTED_OFFICIAL_VERIFY_EXISTS',
       reason: `项目已存在正式验证/探针套件，严禁用临时脚本 (${cmdStr}) 冒充正式真机验证！`,
     };
@@ -3400,18 +5816,24 @@ export function runVerifiedRuntimeCommand({
     const cmdPlatSet = new Set(classifySuiteTargetPlatforms(cmdStr));
     for (const plat of ['desktop', 'android', 'web', 'server']) {
       const platSuites = suiteInfo.byPlatform?.[plat] || [];
-      if (platSuites.length > 0 && commandMatchesSuiteList(cmdStr, platSuites)) {
+      if (platSuites.length > 0 && commandMatchesSuiteList(cmdStr, platSuites, pkgScripts)) {
         cmdPlatSet.add(plat);
       }
     }
     const cmdPlats = [...cmdPlatSet];
+    const matchesGeneral = suiteInfo.general.length > 0 && commandMatchesSuiteList(cmdStr, suiteInfo.general, pkgScripts);
+    const separatePlats = Object.entries(suiteInfo.byPlatform)
+      .filter(([, arr]) => arr.length > 0)
+      .map(([k]) => k);
+    const otherSeparatePlats = separatePlats.filter((p) => !cmdPlats.includes(p));
+    const uncoveredBySeparate = realPlatforms.filter((p) => !separatePlats.includes(p));
+
     if (
       platformExplicit &&
       normPlat &&
       normPlat !== 'all' &&
       normPlat !== 'full-accept' &&
-      cmdPlats.length > 0 &&
-      !cmdPlats.includes(normPlat)
+      ((cmdPlats.length > 0 && !cmdPlats.includes(normPlat)) || otherSeparatePlats.includes(normPlat))
     ) {
       return {
         ok: false,
@@ -3419,67 +5841,187 @@ export function runVerifiedRuntimeCommand({
         error: 'PLATFORM_SUITE_MISMATCH',
         requestedPlatform: normPlat,
         commandPlatforms: cmdPlats,
-        reason: `命令 (${cmdStr}) 属于 ${cmdPlats.join('/')} 端验收套件，禁止跨端伪签 ${normPlat} 端 full-accept 回执！`,
+        reason: `命令 (${cmdStr}) 未匹配 ${normPlat} 端独立验收套件，禁止跨端或借通用脚本伪签 ${normPlat} 端 full-accept 回执！`,
       };
     }
-    if (platformExplicit && normPlat && normPlat !== 'all' && normPlat !== 'full-accept') {
+
+    if (
+      platformExplicit &&
+      (normPlat === 'all' || normPlat === 'full-accept') &&
+      cmdPlats.length > 0 &&
+      !matchesGeneral
+    ) {
+      return {
+        ok: false,
+        exitCode: 2,
+        error: 'PLATFORM_SUITE_MISMATCH',
+        requestedPlatform: normPlat,
+        commandPlatforms: cmdPlats,
+        reason: `纯单端验收套件 (${cmdStr} -> ${cmdPlats.join('/')}) 未登记为通用套件，禁止以 --platform ${normPlat} 冒签通用 full-accept 回执！`,
+      };
+    }
+
+    const artPlats = artifactPath ? [...new Set(detectPlatformFromText(artifactPath))] : [];
+    const illegalArtPlats = artPlats.filter(
+      (p) => otherSeparatePlats.includes(p) || (cmdPlats.length > 0 && !cmdPlats.includes(p)),
+    );
+    if (illegalArtPlats.length > 0) {
+      return {
+        ok: false,
+        exitCode: 2,
+        error: 'PLATFORM_SUITE_MISMATCH',
+        requestedPlatform: normPlat,
+        commandPlatforms: cmdPlats,
+        artifactPlatforms: artPlats,
+        reason: `产物路径 (${artifactPath}) 指向未由本命令覆盖的平台 (${illegalArtPlats.join('/')})，禁止借 --artifact 跨端伪覆其他端！`,
+      };
+    }
+
+    const resolveGeneralCovered = () => {
+      if (artPlats.length > 0) return artPlats;
+      if (cmdPlats.length > 0) return [...cmdPlats];
+      if (separatePlats.length > 0) return [...uncoveredBySeparate];
+      return realPlatforms.length > 0 ? [...realPlatforms] : ['desktop'];
+    };
+
+    if (platformExplicit && (normPlat === 'all' || normPlat === 'full-accept')) {
+      receiptKey = 'full-accept';
+      coveredPlatforms = resolveGeneralCovered();
+    } else if (platformExplicit && normPlat) {
       receiptKey = `full-accept-${normPlat}`;
       coveredPlatforms = [normPlat];
+    } else if (matchesGeneral) {
+      receiptKey = 'full-accept';
+      coveredPlatforms = resolveGeneralCovered();
     } else if (cmdPlats.length === 1) {
       receiptKey = `full-accept-${cmdPlats[0]}`;
       coveredPlatforms = [cmdPlats[0]];
     } else {
       receiptKey = 'full-accept';
-      const artPlats = artifactPath ? detectPlatformFromText(artifactPath) : [];
-      if (artPlats.length > 0) {
-        coveredPlatforms = [...new Set(artPlats)];
-      } else {
-        const separatePlats = Object.entries(suiteInfo.byPlatform)
-          .filter(([, arr]) => arr.length > 0)
-          .map(([k]) => k);
-        const uncoveredBySeparate = realPlatforms.filter((p) => !separatePlats.includes(p));
-        coveredPlatforms = uncoveredBySeparate.length > 0 ? uncoveredBySeparate : (realPlatforms.length > 0 ? [...realPlatforms] : ['desktop']);
-      }
+      coveredPlatforms = resolveGeneralCovered();
     }
   } else {
     receiptKey = normPlat;
     coveredPlatforms = [normPlat];
   }
 
+  const explicitOutputPaths = extractExplicitOutputPathsFromCommand(root, commandArgs);
+  const beforeReportSnap = snapshotAuditJsonFiles(root, [...(Array.isArray(reportPaths) ? reportPaths : []), ...explicitOutputPaths]);
   const startedAt = Date.now();
   let execBin = commandArgs[0];
   let execArgs = commandArgs.slice(1);
   let useShell = false;
+  let winVerbatim = false;
   if (process.platform === 'win32') {
     const trimmedBin = String(execBin || '').trim().replace(/^["']|["']$/g, '');
+    const winCmd = resolveWinCmdTarget(commandArgs);
     if (/\.ps1$/i.test(trimmedBin)) {
       execArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', trimmedBin, ...execArgs];
       execBin = 'powershell.exe';
+    } else if (winCmd) {
+      execArgs = ['/d', '/s', '/c', buildWinCmdLine(winCmd.targetCmdBin, winCmd.execArgs)];
+      execBin = process.env.ComSpec || 'cmd.exe';
+      winVerbatim = true;
     } else if (commandArgs.length === 1) {
-      useShell = true;
-    } else if (/^(?:npm|npx|pnpm|yarn)$/i.test(execBin)) {
-      execBin = `${execBin}.cmd`;
+      if (existsSync(resolve(root, trimmedBin))) {
+        execBin = trimmedBin;
+      } else if (/\s/.test(trimmedBin)) {
+        useShell = true;
+      }
     }
   }
   const run = spawnSync(execBin, execArgs, {
     cwd: root,
     encoding: 'utf8',
     shell: useShell,
+    windowsVerbatimArguments: winVerbatim,
+    windowsHide: true,
     timeout: 900000,
   });
   const finishedAt = Date.now();
   const exitCode = typeof run.status === 'number' ? run.status : 1;
   const abortedSignal = run.signal || null;
   const timedOut = Boolean(run.error && run.error.code === 'ETIMEDOUT');
-  const combinedOut = `${run.stdout || ''}\n${run.stderr || ''}`;
-  const fatalOutputHit = exitCode === 0 && RUNTIME_OUTPUT_FATAL_RE.test(combinedOut);
-  const explicitOutputPaths = extractExplicitOutputPathsFromCommand(root, commandArgs);
+  const spawnError = run.error && !timedOut ? run.error : null;
+  const spawnErrorCode = spawnError ? `SPAWN_ERROR_${spawnError.code || 'UNKNOWN'}` : null;
+  const spawnErrorLine = spawnError ? `[SPAWN_ERROR] ${spawnError.message || String(spawnError)}` : '';
+  if (spawnErrorLine) {
+    process.stderr.write(`${spawnErrorLine}\n`);
+  }
+  const rawStdout = run.stdout || '';
+  const rawStderr = `${run.stderr || ''}${spawnErrorLine ? (run.stderr ? '\n' : '') + spawnErrorLine : ''}`;
+  const combinedOut = `${rawStdout}\n${rawStderr}`;
   const evFail = checkRecentEvidenceFailure(root, startedAt, {
     platform: receiptKey,
     coveredPlatforms,
     explicitOutputPaths,
   });
-  const passed = exitCode === 0 && !abortedSignal && !timedOut && !fatalOutputHit && !evFail;
+
+  const qaReportPaths = collectRunQaReportPaths(
+    root,
+    beforeReportSnap,
+    startedAt,
+    reportPaths,
+    explicitOutputPaths,
+    combinedOut,
+    coveredPlatforms,
+  );
+  const qaReportSha256s = {};
+  for (const rp of qaReportPaths) {
+    const h = sha256File(rp);
+    if (h) {
+      const relKey = normalizeRelPosix(relative(root, rp));
+      qaReportSha256s[relKey && !relKey.startsWith('..') ? relKey : rp] = h;
+    }
+  }
+
+  let passed = exitCode === 0 && !abortedSignal && !timedOut && !spawnError && !evFail;
+  let qaAudit = null;
+  let androidRuntimeEvidenceOk = null;
+  let rejectError = spawnErrorCode;
+  let rejectReason = spawnError ? spawnErrorLine : null;
+
+  if (passed) {
+    qaAudit = auditQaReportsViaEngine(root, qaReportPaths, profile);
+    if (!qaAudit.ok) {
+      passed = false;
+      rejectError = qaAudit.code || 'QA_REPORT_AUDIT_FAILED';
+      rejectReason = qaAudit.violations?.[0]?.message || '结构化 QA 报告未通过 audit-qa-report 校验';
+    }
+  }
+
+  const auditedPassingContents = collectAuditedPassingReportContents(qaReportPaths, qaAudit);
+  const stdoutForFatalScan =
+    auditedPassingContents.length > 0
+      ? stripAuditedQaReportJsonFromStdout(rawStdout, auditedPassingContents)
+      : rawStdout;
+  const fatalOutputHit = exitCode === 0 && RUNTIME_OUTPUT_FATAL_RE.test(`${stdoutForFatalScan}\n${rawStderr}`);
+  if (fatalOutputHit) {
+    passed = false;
+    if (!rejectError || rejectError === 'MISSING_STRUCTURED_QA_REPORT') {
+      rejectError = 'FATAL_ERROR_IN_OUTPUT';
+      rejectReason = '运行输出（非已审计合规 QA 报告正文或 stderr）命中致命错误特征 (FATAL_ERROR_IN_OUTPUT)，拒签通过回执';
+      process.stderr.write(`[FATAL_ERROR_IN_OUTPUT] ${rejectReason}\n`);
+    }
+  }
+
+  const targetsAndroid =
+    coveredPlatforms.includes('android') ||
+    normPlat === 'android' ||
+    receiptKey === 'full-accept-android';
+  if (targetsAndroid) {
+    if (passed) {
+      const androidEv = checkAndroidRuntimeEvidence(cmdStr, combinedOut, qaReportPaths);
+      androidRuntimeEvidenceOk = androidEv.ok;
+      if (!androidEv.ok) {
+        passed = false;
+        rejectError = 'ANDROID_RUNTIME_EVIDENCE_MISSING';
+        rejectReason = androidEv.reason;
+      }
+    } else {
+      androidRuntimeEvidenceOk = false;
+    }
+  }
 
   const fp = captureWorkspaceGitFingerprint(root);
   const absArtifact = artifactPath ? (isAbsolute(artifactPath) ? resolve(artifactPath) : resolve(root, artifactPath)) : null;
@@ -3487,14 +6029,18 @@ export function runVerifiedRuntimeCommand({
 
   const statePath = resolveWorkspaceStatePath(root);
   const state = loadGateState(statePath, root);
-  const verifiedAtMs = Math.max(finishedAt, (state.invalidatedAt || 0) + 1);
+  const verifiedAtMs = Math.max(
+    finishedAt,
+    (state.invalidatedAt || 0) + 1,
+    (state.circuitBreaker?.trippedAt || 0) + 1,
+  );
 
   const auditDir = join(root, '.audit');
   mkdirSync(auditDir, { recursive: true });
   const receiptPath = join(auditDir, `runtime-verify-${receiptKey}.json`);
 
   const receipt = {
-    schema: 3,
+    schema: 4,
     ok: passed,
     scope: normScope,
     platform: receiptKey,
@@ -3507,6 +6053,11 @@ export function runVerifiedRuntimeCommand({
     timedOut,
     fatalOutputHit,
     evidenceFailure: evFail || null,
+    qaReportPaths,
+    qaReportSha256s,
+    qaAudit,
+    androidRuntimeEvidenceOk,
+    error: rejectError,
     durationMs: finishedAt - startedAt,
     verifiedAtMs,
     verifiedAt: new Date(verifiedAtMs).toISOString(),
@@ -3514,7 +6065,7 @@ export function runVerifiedRuntimeCommand({
     artifactPath: absArtifact,
     artifactSha256: artifactSha,
     stdoutTail: (run.stdout || '').slice(-1000),
-    stderrTail: (run.stderr || '').slice(-600),
+    stderrTail: rawStderr.slice(-600),
   };
   receipt.integritySig = signReceiptPayload(receipt);
   writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + '\n', 'utf8');
@@ -3536,13 +6087,37 @@ export function runVerifiedRuntimeCommand({
     state.lastRuntimeVerifyFailure = timedOut ? 'VERIFY_TIMED_OUT' : `VERIFY_ABORTED_${abortedSignal}`;
   } else {
     state.lastRuntimeVerifyFailed = true;
-    state.lastRuntimeVerifyFailure = evFail || (fatalOutputHit ? 'FATAL_ERROR_IN_OUTPUT' : `EXIT_${exitCode}`);
+    state.lastRuntimeVerifyFailure =
+      rejectError || evFail || (fatalOutputHit ? 'FATAL_ERROR_IN_OUTPUT' : `EXIT_${exitCode}`);
     delete state.runtimeVerifyPlatforms[receiptKey];
     for (const cp of coveredPlatforms) delete state.runtimeVerifyPlatforms[cp];
   }
   saveGateState(statePath, state);
 
-  return { ok: passed, receiptPath, receipt };
+  appendDecisionTsv(root, {
+    agent: 'pstack-qa-monkey',
+    task: `run-verified:${receiptKey}`,
+    decision: passed
+      ? '真机/全功能验收通过并签发防伪回执'
+      : `真机/全功能验收拒签 (${rejectError || `EXIT_${exitCode}`})`,
+    verificationCmd: cmdStr,
+    result: passed ? 'PASS' : `FAILED:${rejectError || exitCode}`,
+  });
+  appendCollabLog(root, {
+    from: 'pstack-qa-monkey',
+    to: 'pstack-mode',
+    action: `运行态验收 (${receiptKey}): ${cmdStr}`,
+    diff: passed ? '-' : String(rejectReason || rejectError || evFail || `exitCode=${exitCode}`),
+    conclusion: passed ? 'PASS' : 'FAILED',
+  });
+
+  return {
+    ok: passed,
+    error: rejectError || undefined,
+    reason: rejectReason || undefined,
+    receiptPath,
+    receipt,
+  };
 }
 
 export function formatHostOutput(event, result, host = 'antigravity') {
@@ -3603,6 +6178,7 @@ function parseArgs(argv) {
     project: '',
     artifact: '',
     scenarios: '',
+    reports: [],
     commandArgs: [],
   };
   const sepIdx = argv.indexOf('--');
@@ -3630,6 +6206,8 @@ function parseArgs(argv) {
     else if (a.startsWith('--artifact=')) out.artifact = a.slice('--artifact='.length);
     else if (a === '--scenarios' && ownArgs[i + 1]) out.scenarios = ownArgs[++i];
     else if (a.startsWith('--scenarios=')) out.scenarios = a.slice('--scenarios='.length);
+    else if (a === '--report' && ownArgs[i + 1]) out.reports.push(ownArgs[++i]);
+    else if (a.startsWith('--report=')) out.reports.push(a.slice('--report='.length));
   }
   return out;
 }
@@ -3661,6 +6239,7 @@ if (isMainEntry(import.meta.url)) {
       scope: opts.scope,
       artifactPath: opts.artifact,
       scenarios: opts.scenarios,
+      reportPaths: opts.reports,
       commandArgs: opts.commandArgs,
     });
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');

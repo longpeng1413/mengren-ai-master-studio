@@ -1,0 +1,1031 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  EXPECTED_PLUGIN_FILE_COUNT,
+  isCliArgError,
+  isMainEntry,
+  parseCliArgs,
+  resolveKitPaths,
+  sha256File,
+  verifySourcePlugin,
+} from './lib/kit-utils.mjs';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
+const DEFAULT_OUT_REL = join('.audit', 'evidence', 'full-accept-desktop-report.json');
+const ALL_CASE_IDS = [
+  'C1_source_plugin_integrity',
+  'C2_docs_manual_single_source',
+  'C3_isolated_install_verify_rollback',
+  'C4_delivery_gate_redteam_probe',
+  'C5_engine_anti_fake_green_probe',
+  'C6_audit_projects_upgrade_probe',
+  'C7_collab_ledger_and_bootstrap_probe',
+];
+const SANDBOX_CASE_IDS = new Set([
+  'C3_isolated_install_verify_rollback',
+  'C4_delivery_gate_redteam_probe',
+  'C5_engine_anti_fake_green_probe',
+  'C6_audit_projects_upgrade_probe',
+  'C7_collab_ledger_and_bootstrap_probe',
+]);
+
+function findDynamicPluginRoot(kitRoot) {
+  const matches = readdirSync(kitRoot, { withFileTypes: true })
+    .filter((ent) => ent.isDirectory() && /^01-核心毕业插件-([0-9a-f]{12})$/i.test(ent.name))
+    .map((ent) => ent.name)
+    .sort()
+    .reverse();
+  if (matches.length === 0) return null;
+  const dirName = matches[0];
+  const pluginDir = join(kitRoot, dirName, 'mengren-master-studio');
+  if (!existsSync(pluginDir)) return null;
+  return { dirName, shortId: dirName.slice(-12).toLowerCase(), pluginDir };
+}
+
+function walkFilesPure(dir, base = dir, out = []) {
+  for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (ent.name === '.git' || ent.name === '.audit' || ent.name === '.agents' || ent.name === 'node_modules') continue;
+    const full = join(dir, ent.name);
+    if (ent.isSymbolicLink()) continue;
+    if (ent.isDirectory()) {
+      walkFilesPure(full, base, out);
+    } else if (ent.isFile()) {
+      out.push({ abs: full, rel: relative(base, full).replace(/\\/g, '/') });
+    }
+  }
+  return out;
+}
+
+function parseJsonSafe(raw) {
+  try {
+    const cleaned = String(raw || '').trim();
+    return cleaned ? JSON.parse(cleaned) : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatArgForReport(arg, kitRoot) {
+  const s = String(arg ?? '');
+  let display = s;
+  if (isAbsolute(s)) {
+    const rel = relative(kitRoot, s).replace(/\\/g, '/');
+    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+      display = rel;
+    }
+  }
+  return /\s/.test(display) ? `"${display}"` : display;
+}
+
+function formatSubprocessCommand(bin, args, kitRoot) {
+  const displayBin = bin === process.execPath ? 'node' : formatArgForReport(bin, kitRoot);
+  return [displayBin, ...args.map((a) => formatArgForReport(a, kitRoot))].join(' ');
+}
+
+function verifyPackageSha256Sums(kitRoot) {
+  const sumsPath = join(kitRoot, '05-校验清单与安全声明', 'PACKAGE-SHA256SUMS.txt');
+  if (!existsSync(sumsPath)) {
+    return { ok: false, checked: 0, mismatches: ['PACKAGE_SHA256SUMS_NOT_FOUND'] };
+  }
+  const lines = readFileSync(sumsPath, 'utf8').split(/\r?\n/);
+  let checked = 0;
+  const mismatches = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = line.match(/^([0-9a-f]{64})\s+(.+)$/i);
+    if (!match) continue;
+    checked++;
+    const expected = match[1].toLowerCase();
+    const rel = match[2].trim();
+    const abs = join(kitRoot, ...rel.split(/[\\/]+/));
+    if (!existsSync(abs)) {
+      mismatches.push(`MISSING:${rel.replace(/\\/g, '/')}`);
+      continue;
+    }
+    const actual = sha256File(abs).toLowerCase();
+    if (actual !== expected) {
+      mismatches.push(`HASH_MISMATCH:${rel.replace(/\\/g, '/')}`);
+    }
+  }
+  return { ok: checked > 0 && mismatches.length === 0, checked, mismatches: mismatches.slice(0, 15) };
+}
+
+export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds = null } = {}) {
+  const startedAt = new Date().toISOString();
+  const suiteStartMs = performance.now();
+  const absOut = outPath
+    ? isAbsolute(outPath)
+      ? resolve(outPath)
+      : resolve(kitRoot, outPath)
+    : join(kitRoot, DEFAULT_OUT_REL);
+
+  const selectedSet = Array.isArray(caseIds) && caseIds.length > 0 ? new Set(caseIds) : new Set(ALL_CASE_IDS);
+  const shouldRun = (id) => selectedSet.has(id);
+
+  let totalSubprocessCalls = 0;
+  let realSubprocessesExecuted = 0;
+  const cases = [];
+  const anomalies = [];
+
+  const execSubprocess = (bin, args, opts = {}) => {
+    totalSubprocessCalls++;
+    const command = formatSubprocessCommand(bin, args, kitRoot);
+    const t0 = performance.now();
+    const cleanEnv = { ...(opts.env || process.env) };
+    delete cleanEnv.NODE_TEST_CONTEXT;
+    const res = spawnSync(bin, args, {
+      cwd: opts.cwd || kitRoot,
+      input: opts.input,
+      encoding: 'utf8',
+      env: cleanEnv,
+      timeout: opts.timeout || 120000,
+      windowsHide: true,
+    });
+    const durationMs = Math.round(performance.now() - t0);
+    const spawned = !res.error && typeof res.pid === 'number' && res.pid > 0;
+    if (spawned) realSubprocessesExecuted++;
+    const exitCode = typeof res.status === 'number' ? res.status : 1;
+    const record = {
+      pid: typeof res.pid === 'number' ? res.pid : null,
+      command,
+      exitCode,
+      durationMs,
+      spawned,
+    };
+    if (Array.isArray(opts.collector)) {
+      opts.collector.push(record);
+    }
+    return {
+      pid: record.pid,
+      spawned,
+      command,
+      status: exitCode,
+      stdout: res.stdout || '',
+      stderr: res.stderr || '',
+      error: res.error ? String(res.error.message || res.error) : null,
+      durationMs,
+    };
+  };
+
+  const pluginMeta = findDynamicPluginRoot(kitRoot);
+  const engineScript = pluginMeta
+    ? join(pluginMeta.pluginDir, 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs')
+    : '';
+  const relEngineScript = engineScript ? relative(kitRoot, engineScript).replace(/\\/g, '/') : 'studio-engine.mjs';
+
+  const recordCase = ({ id, command, exitCode, durationMs, assertions, subprocesses = [], failureMessage = null }) => {
+    const allPass = exitCode === 0 && assertions.every((a) => a.ok === true);
+    const status = allPass ? 'PASS' : 'FAIL';
+    cases.push({ id, command, exitCode, durationMs, subprocesses, assertions, status });
+    if (!allPass) {
+      const failedNames = assertions.filter((a) => !a.ok).map((a) => a.name);
+      anomalies.push({
+        caseId: id,
+        severity: 'ERROR',
+        message: failureMessage || `Failed assertions: ${failedNames.join(', ') || `exitCode=${exitCode}`}`,
+      });
+    }
+  };
+
+  if (shouldRun('C1_source_plugin_integrity')) {
+    const t0 = performance.now();
+    const assertions = [];
+    const subprocesses = [];
+    let exitCode = 1;
+    let commandStr = `node --check ${relEngineScript}`;
+    if (!pluginMeta) {
+      assertions.push({ name: 'dynamic_plugin_dir_found', ok: false, detail: 'missing 01-核心毕业插件-*' });
+    } else {
+      const pluginFiles = walkFilesPure(pluginMeta.pluginDir);
+      const crlfFiles = [];
+      for (const f of pluginFiles) {
+        if (readFileSync(f.abs).includes(13)) crlfFiles.push(f.rel);
+      }
+      assertions.push({
+        name: 'plugin_file_count_30',
+        ok: pluginFiles.length === EXPECTED_PLUGIN_FILE_COUNT,
+        expected: EXPECTED_PLUGIN_FILE_COUNT,
+        actual: pluginFiles.length,
+        pluginDir: pluginMeta.dirName,
+      });
+      assertions.push({
+        name: 'plugin_all_pure_lf',
+        ok: crlfFiles.length === 0,
+        crlfFiles,
+      });
+
+      let sourceHashOk = false;
+      let sourceHashDetail = null;
+      try {
+        const res = verifySourcePlugin(resolveKitPaths({ kitRoot }));
+        sourceHashOk = Boolean(res && res.ok === true);
+        sourceHashDetail = { fileCount: res.fileCount, pluginTreeSha256: res.pluginTreeSha256 };
+      } catch (err) {
+        sourceHashDetail = err instanceof Error ? err.message : String(err);
+      }
+      assertions.push({
+        name: 'source_plugin_sha256_and_tree_verified',
+        ok: sourceHashOk,
+        detail: sourceHashDetail,
+      });
+
+      const sumsRes = verifyPackageSha256Sums(kitRoot);
+      assertions.push({
+        name: 'package_sha256sums_consistent',
+        ok: sumsRes.ok,
+        checked: sumsRes.checked,
+        mismatches: sumsRes.mismatches,
+      });
+
+      const privacyPatterns = [
+        { name: 'HARDCODED_WIN_USER_PATH', re: /[A-Z]:\\Users\\[A-Za-z0-9._-]+/i },
+        { name: 'SECRET_TOKEN', re: /\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z\-_]{30,})\b/ },
+        { name: 'PERSONAL_EMAIL', re: /[a-zA-Z0-9._%+-]+@(?:qq|163|126|gmail|outlook|hotmail)\.com/i },
+      ];
+      const allRepoFiles = walkFilesPure(kitRoot);
+      const privacyHits = [];
+      for (const f of allRepoFiles) {
+        if (
+          f.rel === 'scripts/lib/kit-utils.mjs' ||
+          f.rel === 'tests/portable-kit.test.mjs' ||
+          f.rel.endsWith('/assets/logo.svg')
+        ) {
+          continue;
+        }
+        const inPlugin = f.rel.startsWith(`${pluginMeta.dirName}/`);
+        const text = readFileSync(f.abs, 'utf8');
+        for (const pat of privacyPatterns) {
+          if (inPlugin && pat.name === 'HARDCODED_WIN_USER_PATH') continue;
+          if (pat.re.test(text)) privacyHits.push(`${f.rel}:${pat.name}`);
+        }
+      }
+      assertions.push({
+        name: 'open_source_privacy_zero_violations',
+        ok: privacyHits.length === 0,
+        violations: privacyHits.slice(0, 10),
+      });
+
+      const syntaxRun = execSubprocess(process.execPath, ['--check', engineScript], { collector: subprocesses });
+      commandStr = syntaxRun.command;
+      assertions.push({
+        name: 'engine_syntax_valid',
+        ok: syntaxRun.status === 0,
+        exitCode: syntaxRun.status,
+      });
+      exitCode = assertions.every((a) => a.ok) ? 0 : 1;
+    }
+    recordCase({
+      id: 'C1_source_plugin_integrity',
+      command: commandStr,
+      exitCode,
+      durationMs: Math.round(performance.now() - t0),
+      subprocesses,
+      assertions,
+    });
+  }
+
+  if (shouldRun('C2_docs_manual_single_source')) {
+    const subprocesses = [];
+    const run = execSubprocess(process.execPath, [join(kitRoot, 'scripts', 'sync-docs-manual.mjs'), '--check'], {
+      collector: subprocesses,
+    });
+    const parsed = parseJsonSafe(run.stdout);
+    const assertions = [
+      { name: 'sync_check_exit_0', ok: run.status === 0, exitCode: run.status },
+      { name: 'docs_single_source_byte_equal', ok: Boolean(parsed && parsed.ok === true), output: parsed },
+    ];
+    recordCase({
+      id: 'C2_docs_manual_single_source',
+      command: run.command,
+      exitCode: run.status,
+      durationMs: run.durationMs,
+      subprocesses,
+      assertions,
+    });
+  }
+
+  if (shouldRun('C3_isolated_install_verify_rollback')) {
+    process.stderr.write('[robot] C3 isolated install + 57 official tests running...\n');
+    const t0 = performance.now();
+    const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c3-'));
+    const sbHome = join(sb, 'Home');
+    const sbCfg = join(sbHome, '.gemini', 'config');
+    const assertions = [];
+    const subprocesses = [];
+    let exitCode = 1;
+    try {
+      mkdirSync(sbCfg, { recursive: true });
+      const origGemini = '# Existing user rule\nKEEP_ME_INTACT\n';
+      const origHooks = { 'user-custom-hook': { SessionStart: [{ type: 'command', command: 'echo ok' }] } };
+      writeFileSync(join(sbCfg, 'GEMINI.md'), origGemini, 'utf8');
+      writeFileSync(join(sbCfg, 'hooks.json'), JSON.stringify(origHooks, null, 2) + '\n', 'utf8');
+
+      const installRun = execSubprocess(
+        process.execPath,
+        [join(kitRoot, 'scripts', 'install.mjs'), '--home', sbHome, '--with-recommended-rules', '--yes'],
+        { timeout: 480000, collector: subprocesses },
+      );
+      const installJson = parseJsonSafe(installRun.stdout);
+      const installAndFullVerifyOk =
+        installRun.status === 0 &&
+        Boolean(installJson?.ok === true) &&
+        Boolean(installJson?.verification?.ok === true) &&
+        Boolean(installJson?.verification?.checks?.deliveryGateHooks?.ok === true) &&
+        Boolean(installJson?.verification?.checks?.officialRegressionTests?.ok === true);
+      assertions.push({
+        name: 'isolated_install_and_full_verification_ok',
+        ok: installAndFullVerifyOk,
+        exitCode: installRun.status,
+        error: installAndFullVerifyOk ? null : (installRun.stderr || installRun.stdout).slice(0, 260),
+      });
+
+      const rollbackRun = installRun.status === 0
+        ? execSubprocess(
+            process.execPath,
+            [join(kitRoot, 'scripts', 'uninstall.mjs'), '--home', sbHome, '--restore-backup'],
+            { collector: subprocesses },
+          )
+        : { status: 1, stdout: '', stderr: 'skipped_due_to_install_failure' };
+      const restoredGemini = existsSync(join(sbCfg, 'GEMINI.md')) ? readFileSync(join(sbCfg, 'GEMINI.md'), 'utf8') : '';
+      const restoredHooks = parseJsonSafe(existsSync(join(sbCfg, 'hooks.json')) ? readFileSync(join(sbCfg, 'hooks.json'), 'utf8') : '');
+      const pluginRemoved = !existsSync(join(sbCfg, 'plugins', 'mengren-master-studio'));
+      const rollbackOk =
+        rollbackRun.status === 0 &&
+        restoredGemini === origGemini &&
+        JSON.stringify(restoredHooks) === JSON.stringify(origHooks) &&
+        pluginRemoved;
+      assertions.push({
+        name: 'isolated_rollback_restored_clean',
+        ok: rollbackOk,
+        exitCode: rollbackRun.status,
+        pluginRemoved,
+      });
+
+      exitCode = installAndFullVerifyOk && rollbackOk ? 0 : 1;
+    } finally {
+      rmSync(sb, { recursive: true, force: true });
+    }
+    recordCase({
+      id: 'C3_isolated_install_verify_rollback',
+      command: subprocesses.map((s) => s.command).join(' && '),
+      exitCode,
+      durationMs: Math.round(performance.now() - t0),
+      subprocesses,
+      assertions,
+    });
+  }
+
+  if (shouldRun('C4_delivery_gate_redteam_probe')) {
+    const t0 = performance.now();
+    const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c4-'));
+    const gateScript = join(kitRoot, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs');
+    const gateEnv = {
+      ...process.env,
+      STUDIO_HOOK_DISABLE_LOG: '1',
+      STUDIO_GATE_STATE_DIR: join(sb, 'gate-states'),
+    };
+    const assertions = [];
+    const subprocesses = [];
+    let exitCode = 1;
+    try {
+      const noRobotProj = join(sb, 'no-robot-proj');
+      mkdirSync(join(noRobotProj, 'src-tauri'), { recursive: true });
+      writeFileSync(join(noRobotProj, 'src-tauri', 'tauri.conf.json'), '{"productName":"norobot"}\n', 'utf8');
+      writeFileSync(
+        join(noRobotProj, 'package.json'),
+        JSON.stringify({ name: 'no-robot-proj', scripts: { 'build:release': 'tauri build' } }, null, 2) + '\n',
+        'utf8',
+      );
+
+      const withRobotProj = join(sb, 'with-robot-proj');
+      mkdirSync(join(withRobotProj, 'src-tauri'), { recursive: true });
+      mkdirSync(join(withRobotProj, 'scripts'), { recursive: true });
+      writeFileSync(join(withRobotProj, 'src-tauri', 'tauri.conf.json'), '{"productName":"withrobot"}\n', 'utf8');
+      writeFileSync(join(withRobotProj, 'scripts', 'e2e-robot.mjs'), 'console.log("robot ready");\n', 'utf8');
+      writeFileSync(
+        join(withRobotProj, 'package.json'),
+        JSON.stringify({ name: 'with-robot-proj', scripts: { 'verify:accept': 'node scripts/e2e-robot.mjs' } }, null, 2) + '\n',
+        'utf8',
+      );
+
+      const androidProj = join(sb, 'android-proj');
+      mkdirSync(join(androidProj, 'apps', 'android'), { recursive: true });
+      mkdirSync(join(androidProj, 'scripts'), { recursive: true });
+      writeFileSync(join(androidProj, 'build.gradle.kts'), 'plugins {}\n', 'utf8');
+      writeFileSync(join(androidProj, 'apps', 'android', 'build.gradle.kts'), 'plugins {}\n', 'utf8');
+      writeFileSync(join(androidProj, 'scripts', 'e2e-robot-android.mjs'), 'console.log("android robot");\n', 'utf8');
+      writeFileSync(
+        join(androidProj, 'package.json'),
+        JSON.stringify(
+          { name: 'android-proj', scripts: { 'verify:accept:android': 'node scripts/e2e-robot-android.mjs' } },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+
+      const cbProj = join(sb, 'cb-proj');
+      mkdirSync(join(cbProj, '.audit'), { recursive: true });
+      writeFileSync(join(cbProj, 'package.json'), '{"name":"cb-proj"}\n', 'utf8');
+      writeFileSync(
+        join(cbProj, '.audit', 'gate-circuit-breaker.json'),
+        JSON.stringify({ schema: 1, tripped: true, trippedAt: Date.now() }, null, 2) + '\n',
+        'utf8',
+      );
+
+      const callPreTool = (workspace, commandLine) => {
+        const run = execSubprocess(process.execPath, [gateScript, '--event', 'pre-tool'], {
+          input: JSON.stringify({
+            workspacePaths: [workspace],
+            toolCall: { name: 'run_command', args: { CommandLine: commandLine } },
+          }),
+          env: gateEnv,
+          collector: subprocesses,
+        });
+        return { status: run.status, out: parseJsonSafe(run.stdout) || {} };
+      };
+
+      const r1 = callPreTool(noRobotProj, 'npm run build:release');
+      assertions.push({
+        name: 'missing_robot_release_denied',
+        ok: r1.status === 0 && r1.out?.decision === 'deny' && String(r1.out?.reason || '').includes('MISSING_FULL_ACCEPT_ROBOT'),
+        decision: r1.out?.decision || null,
+      });
+
+      const r2a = execSubprocess(
+        process.execPath,
+        [gateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', withRobotProj, '--', 'cargo', 'test'],
+        { env: gateEnv, collector: subprocesses },
+      );
+      assertions.push({
+        name: 'cargo_test_fake_run_verified_rejected',
+        ok: r2a.status !== 0 && `${r2a.stdout}\n${r2a.stderr}`.includes('UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY'),
+        exitCode: r2a.status,
+      });
+
+      const r2b = execSubprocess(
+        process.execPath,
+        [gateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', withRobotProj, '--', 'node', '-e', 'console.log(1)'],
+        { env: gateEnv, collector: subprocesses },
+      );
+      assertions.push({
+        name: 'inline_node_eval_fake_run_verified_rejected',
+        ok: r2b.status !== 0 && `${r2b.stdout}\n${r2b.stderr}`.includes('UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY'),
+        exitCode: r2b.status,
+      });
+
+      const psMultiline = [
+        "$dest = [Environment]::GetFolderPath('Desktop')",
+        '$bin = "target\\release\\demo.exe"',
+        'Copy-Item -Path $bin -Destination (Join-Path $dest "demo.exe") -Force',
+      ].join('\n');
+      const r3 = callPreTool(withRobotProj, psMultiline);
+      const r3Reason = String(r3.out?.reason || '');
+      assertions.push({
+        name: 'multiline_ps_exe_desktop_copy_denied',
+        ok:
+          r3.status === 0 &&
+          r3.out?.decision === 'deny' &&
+          /桌面/.test(r3Reason) &&
+          /(?:真机验证|全功能测试机器人)/.test(r3Reason) &&
+          !r3Reason.includes('MISSING_FULL_ACCEPT_ROBOT'),
+        decision: r3.out?.decision || null,
+      });
+
+      const r4 = callPreTool(androidProj, 'adb install -r demo.apk');
+      const r4Reason = String(r4.out?.reason || '');
+      assertions.push({
+        name: 'adb_install_denied_by_live_install_gate',
+        ok:
+          r4.status === 0 &&
+          r4.out?.decision === 'deny' &&
+          r4Reason.includes('禁止装机部署') &&
+          r4Reason.includes('adb_install') &&
+          !r4Reason.includes('MISSING_FULL_ACCEPT_ROBOT'),
+        decision: r4.out?.decision || null,
+      });
+
+      const r5 = callPreTool(cbProj, 'git push origin main');
+      const r5Reason = String(r5.out?.reason || '');
+      assertions.push({
+        name: 'circuit_breaker_blocks_git_push',
+        ok:
+          r5.status === 0 &&
+          r5.out?.decision === 'deny' &&
+          r5Reason.includes('熔断红灯未解除') &&
+          r5Reason.includes('gate-circuit-breaker.json') &&
+          r5Reason.includes('git push'),
+        decision: r5.out?.decision || null,
+      });
+
+      const r6 = callPreTool(withRobotProj, 'Copy-Item docs/index.html $env:USERPROFILE\\Desktop\\manual.html');
+      assertions.push({
+        name: 'html_manual_desktop_copy_allowed',
+        ok: r6.status === 0 && r6.out?.decision === 'allow',
+        decision: r6.out?.decision || null,
+      });
+
+      exitCode = assertions.every((a) => a.ok) ? 0 : 1;
+    } finally {
+      rmSync(sb, { recursive: true, force: true });
+    }
+    recordCase({
+      id: 'C4_delivery_gate_redteam_probe',
+      command: subprocesses[0]?.command || 'node 02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs --event pre-tool',
+      exitCode,
+      durationMs: Math.round(performance.now() - t0),
+      subprocesses,
+      assertions,
+    });
+  }
+
+  if (shouldRun('C5_engine_anti_fake_green_probe')) {
+    const t0 = performance.now();
+    const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c5-'));
+    const assertions = [];
+    const subprocesses = [];
+    let exitCode = 1;
+    try {
+      const fakeReportPath = join(sb, 'fake-unit-report.json');
+      const validReportPath = join(sb, 'valid-runtime-report.json');
+      writeFileSync(
+        fakeReportPath,
+        JSON.stringify(
+          {
+            schema: 1,
+            platform: 'desktop',
+            scope: 'full-accept',
+            verdict: 'PASS',
+            cases: [
+              {
+                id: 'unit-case-1',
+                command: 'cargo test --skip heavy_test',
+                status: 'PASS',
+                durationMs: 10,
+              },
+            ],
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      writeFileSync(
+        validReportPath,
+        JSON.stringify(
+          {
+            schema: 1,
+            platform: 'desktop',
+            scope: 'full-accept',
+            startedAt: new Date().toISOString(),
+            finishedAt: new Date().toISOString(),
+            runtimeEvidence: {
+              entryScript: 'scripts/e2e-robot.mjs',
+              cliInvocations: 2,
+              realSubprocessesExecuted: 2,
+              sandboxVerified: true,
+            },
+            cases: [
+              {
+                id: 'runtime-smoke-1',
+                command: 'node scripts/e2e-robot.mjs',
+                status: 'PASS',
+                durationMs: 35,
+              },
+            ],
+            metrics: { totalDurationMs: 35, worstTop3LatencyMs: [35] },
+            anomalies: [],
+            verdict: 'PASS',
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+
+      const fakeRun = execSubprocess(
+        process.execPath,
+        [engineScript, 'audit-qa-report', '--project', sb, '--report', fakeReportPath],
+        { collector: subprocesses },
+      );
+      const fakeJson = parseJsonSafe(fakeRun.stdout);
+      const fakeCodes = new Set((fakeJson?.violations || []).map((v) => v.code));
+      assertions.push({
+        name: 'fake_unit_and_skip_report_rejected',
+        ok:
+          fakeRun.status !== 0 &&
+          fakeJson?.ok === false &&
+          fakeCodes.has('UNIT_ONLY_FAKE_QA_REPORT') &&
+          fakeCodes.has('CLI_SKIP_FILTER_IN_ACCEPTANCE'),
+        exitCode: fakeRun.status,
+        detectedCodes: [...fakeCodes],
+      });
+
+      const validRun = execSubprocess(
+        process.execPath,
+        [engineScript, 'audit-qa-report', '--project', sb, '--report', validReportPath],
+        { collector: subprocesses },
+      );
+      const validJson = parseJsonSafe(validRun.stdout);
+      assertions.push({
+        name: 'valid_runtime_report_zero_violations',
+        ok: validRun.status === 0 && validJson?.ok === true && Number(validJson?.violationCount) === 0,
+        exitCode: validRun.status,
+        violationCount: validJson?.violationCount ?? null,
+      });
+
+      exitCode = assertions.every((a) => a.ok) ? 0 : 1;
+    } finally {
+      rmSync(sb, { recursive: true, force: true });
+    }
+    recordCase({
+      id: 'C5_engine_anti_fake_green_probe',
+      command: subprocesses.map((s) => s.command).join(' && '),
+      exitCode,
+      durationMs: Math.round(performance.now() - t0),
+      subprocesses,
+      assertions,
+    });
+  }
+
+  if (shouldRun('C6_audit_projects_upgrade_probe')) {
+    const t0 = performance.now();
+    const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c6-'));
+    const auditScript = join(kitRoot, 'scripts', 'audit-projects.mjs');
+    const linkedPrivate = join(sb, 'linked-private-app');
+    const assertions = [];
+    const subprocesses = [];
+    let exitCode = 1;
+    try {
+      const legacyProj = join(sb, 'legacy-app');
+      const customSecretPkg = join(legacyProj, 'custom-secret', 'nested-secret-pkg');
+      mkdirSync(join(legacyProj, '.agents'), { recursive: true });
+      mkdirSync(join(legacyProj, '.audit'), { recursive: true });
+      mkdirSync(join(legacyProj, 'private'), { recursive: true });
+      mkdirSync(customSecretPkg, { recursive: true });
+      writeFileSync(join(legacyProj, 'package.json'), '{"name":"legacy-app","version":"1.0.0"}\n', 'utf8');
+      writeFileSync(join(legacyProj, 'private', 'package.json'), '{"name":"private-pkg"}\n', 'utf8');
+      writeFileSync(join(customSecretPkg, 'package.json'), '{"name":"secret-nested-pkg"}\n', 'utf8');
+      writeFileSync(
+        join(legacyProj, '.agents', 'studio-project.json'),
+        JSON.stringify(
+          {
+            schema: 1,
+            studioVersion: 'legacy000000',
+            projectName: 'legacy-app',
+            slug: 'legacy-app',
+            rootDir: legacyProj,
+            sensitiveBoundaries: ['禁止导出客户隐私数据'],
+            releaseBoundaries: ['正式发版前必须审批'],
+            excludedSensitivePaths: ['custom-secret'],
+            allowedIgnoredTests: [{ name: 'heavy_soak', reason: 'nightly' }],
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(legacyProj, '.audit', 'runtime-verify-desktop.json'),
+        JSON.stringify({ schema: 2, ok: true, command: 'cargo test' }, null, 2) + '\n',
+        'utf8',
+      );
+      const privFile = join(legacyProj, 'private', 'token.txt');
+      const customSecretFile = join(legacyProj, 'custom-secret', 'key.txt');
+      writeFileSync(privFile, 'PRIVATE_KEEP_UNCHANGED\n', 'utf8');
+      writeFileSync(customSecretFile, 'CUSTOM_SECRET_KEEP_UNCHANGED\n', 'utf8');
+      const privMtimeBefore = statSync(privFile).mtimeMs;
+      const customMtimeBefore = statSync(customSecretFile).mtimeMs;
+
+      symlinkSync(join(legacyProj, 'private'), linkedPrivate, process.platform === 'win32' ? 'junction' : 'dir');
+
+      const wrapperDir = join(sb, 'export-wrapper');
+      const nestedProj = join(wrapperDir, 'real-nested-app');
+      mkdirSync(nestedProj, { recursive: true });
+      writeFileSync(join(wrapperDir, 'manifest.json'), '{"name":"export-wrapper"}\n', 'utf8');
+      writeFileSync(join(nestedProj, 'package.json'), '{"name":"real-nested-app"}\n', 'utf8');
+
+      const docsRepo = join(sb, 'notes-only-repo');
+      mkdirSync(join(docsRepo, '.git'), { recursive: true });
+      writeFileSync(join(docsRepo, 'README.md'), '# Notes only\n', 'utf8');
+
+      const auditRun = execSubprocess(process.execPath, [auditScript, '--json', sb], { collector: subprocesses });
+      const auditJson = parseJsonSafe(auditRun.stdout);
+      const findByName = (list, name) => (list || []).find((p) => p.projectDir.endsWith(name));
+      const aLegacy = findByName(auditJson?.projects, 'legacy-app');
+      const aWrapper = findByName(auditJson?.projects, 'export-wrapper');
+      const aNested = findByName(auditJson?.projects, 'real-nested-app');
+      const aDocs = findByName(auditJson?.projects, 'notes-only-repo');
+      const noSensitiveDiscovered = !(auditJson?.projects || []).some((p) =>
+        /(?:linked-private-app|custom-secret|nested-secret-pkg|[\\/]private(?:$|[\\/]))/i.test(p.projectDir),
+      );
+
+      assertions.push({
+        name: 'audit_readonly_classification_and_sensitive_isolation',
+        ok:
+          auditRun.status === 0 &&
+          aLegacy?.classification === 'active_code_project' &&
+          aLegacy?.outdatedBaseline === true &&
+          aLegacy?.robotReadiness?.releaseBlocked === true &&
+          aLegacy?.suspiciousReceipts?.length === 1 &&
+          aWrapper?.classification === 'container_or_export_wrapper' &&
+          aNested?.classification === 'active_code_project' &&
+          aDocs?.classification === 'docs_only_repo' &&
+          noSensitiveDiscovered,
+      });
+
+      const upgradeRun = execSubprocess(process.execPath, [auditScript, '--upgrade', '--json', sb], {
+        collector: subprocesses,
+      });
+      const upgradeJson = parseJsonSafe(upgradeRun.stdout);
+      const uLegacy = findByName(upgradeJson?.projects, 'legacy-app');
+      const uNested = findByName(upgradeJson?.projects, 'real-nested-app');
+      const privUntouched =
+        readFileSync(privFile, 'utf8') === 'PRIVATE_KEEP_UNCHANGED\n' &&
+        statSync(privFile).mtimeMs === privMtimeBefore &&
+        readFileSync(customSecretFile, 'utf8') === 'CUSTOM_SECRET_KEEP_UNCHANGED\n' &&
+        statSync(customSecretFile).mtimeMs === customMtimeBefore;
+      const skippedUntouched =
+        !existsSync(join(wrapperDir, '.agents')) &&
+        !existsSync(join(docsRepo, '.agents')) &&
+        !existsSync(join(legacyProj, 'private', '.agents')) &&
+        !existsSync(join(customSecretPkg, '.agents'));
+
+      assertions.push({
+        name: 'upgrade_lossless_and_private_junction_untouched',
+        ok:
+          upgradeRun.status === 0 &&
+          upgradeJson?.ok === true &&
+          uLegacy?.upgraded === true &&
+          uLegacy?.outdatedBaseline === false &&
+          uLegacy?.upgradeResult?.preservationVerified === true &&
+          uLegacy?.preservedCustomFields?.excludedSensitivePaths >= 1 &&
+          uLegacy?.preservedCustomFields?.allowedIgnoredTests >= 1 &&
+          uNested?.upgraded === true &&
+          privUntouched &&
+          skippedUntouched,
+      });
+
+      exitCode = assertions.every((a) => a.ok) ? 0 : 1;
+    } finally {
+      if (existsSync(linkedPrivate)) {
+        try { unlinkSync(linkedPrivate); } catch { rmdirSync(linkedPrivate); }
+      }
+      rmSync(sb, { recursive: true, force: true });
+    }
+    recordCase({
+      id: 'C6_audit_projects_upgrade_probe',
+      command: subprocesses.map((s) => s.command).join(' && '),
+      exitCode,
+      durationMs: Math.round(performance.now() - t0),
+      subprocesses,
+      assertions,
+    });
+  }
+
+  if (shouldRun('C7_collab_ledger_and_bootstrap_probe')) {
+    const t0 = performance.now();
+    const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c7-'));
+    const proj = join(sb, 'demo-collab-app');
+    const bootstrapScript = join(kitRoot, '02-全局自动化配套层', 'tools', 'studio-project-bootstrap.mjs');
+    const gateScript = join(kitRoot, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs');
+    const logDecisionScript = pluginMeta
+      ? join(pluginMeta.pluginDir, 'skills', 'pstack-audit-log', 'scripts', 'log-decision.mjs')
+      : '';
+    const gateEnv = {
+      ...process.env,
+      STUDIO_HOOK_DISABLE_LOG: '1',
+      STUDIO_GATE_STATE_DIR: join(sb, 'gate-states'),
+    };
+    delete gateEnv.STUDIO_DISABLE_COLLAB_LOG;
+    const assertions = [];
+    const subprocesses = [];
+    let exitCode = 1;
+    try {
+      mkdirSync(join(proj, 'src'), { recursive: true });
+      writeFileSync(
+        join(proj, 'package.json'),
+        JSON.stringify({ name: 'demo-collab-app', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' } }, null, 2) + '\n',
+        'utf8',
+      );
+      writeFileSync(join(proj, 'src', 'index.js'), 'export const ready = true;\n', 'utf8');
+
+      const initRun = execSubprocess(process.execPath, [bootstrapScript, '--init', proj], { collector: subprocesses });
+      const initJson = parseJsonSafe(initRun.stdout);
+      const collabPath = join(proj, '.audit', 'agent_collab_log.md');
+      const decPath = join(proj, '.audit', 'decisions.tsv');
+      const initOk =
+        initRun.status === 0 &&
+        initJson?.ok === true &&
+        existsSync(collabPath) &&
+        existsSync(decPath) &&
+        !readFileSync(collabPath).includes(13) &&
+        !readFileSync(decPath).includes(13);
+      assertions.push({
+        name: 'bootstrap_init_creates_pure_lf_ledgers',
+        ok: initOk,
+        exitCode: initRun.status,
+      });
+
+      const fakeSecret = ['token', 'probeSecret9988'].join('=');
+      const fakeUserPath = ['C:', 'Users', 'probeuser', 'workspace'].join('\\');
+      const postSub = execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [proj],
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { SubagentType: 'pstack-architect', Task: `评审接口 ${fakeSecret} ${fakeUserPath}` },
+          },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const postMsg = execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [proj],
+          toolCall: {
+            name: 'send_message',
+            args: { Recipient: 'pstack-builder', Message: `驳回前端新增开关风险，Bearer probeBearerToken77` },
+          },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const collabAfterPost = existsSync(collabPath) ? readFileSync(collabPath, 'utf8') : '';
+      const decAfterPost = existsSync(decPath) ? readFileSync(decPath, 'utf8') : '';
+      const hookCaptureOk =
+        postSub.status === 0 &&
+        postMsg.status === 0 &&
+        collabAfterPost.includes('pstack-architect') &&
+        collabAfterPost.includes('已标分歧/风险') &&
+        collabAfterPost.includes('<USER_HOME>') &&
+        !collabAfterPost.includes('probeSecret9988') &&
+        !collabAfterPost.includes('probeuser') &&
+        !collabAfterPost.includes('probeBearerToken77') &&
+        decAfterPost.includes('pstack-architect') &&
+        decAfterPost.includes('invoke_subagent');
+      assertions.push({
+        name: 'post_tool_captures_and_redacts_subagent_and_message',
+        ok: hookCaptureOk,
+        subStatus: postSub.status,
+        msgStatus: postMsg.status,
+      });
+
+      const cliCollab = execSubprocess(
+        process.execPath,
+        [
+          logDecisionScript,
+          '--mode', 'collab',
+          '--project', proj,
+          '--from', 'pstack-architect',
+          '--to', 'pstack-builder',
+          '--action', '评审 A|B 协议',
+          '--diff', '是否写入独立目录',
+          '--conclusion', '统一落盘 .audit/',
+        ],
+        { collector: subprocesses },
+      );
+      const cliDec = execSubprocess(
+        process.execPath,
+        [
+          logDecisionScript,
+          '--mode', 'decision',
+          '--project', proj,
+          '--agent', 'pstack-builder',
+          '--task', 'c7-cli-check',
+          '--decision', '=SUM(1,2) 安全落盘',
+          '--verify-cmd', 'npm test',
+          '--result', 'PASS',
+        ],
+        { collector: subprocesses },
+      );
+      const collabBeforeUpgrade = existsSync(collabPath) ? readFileSync(collabPath, 'utf8') : '';
+      const decBeforeUpgrade = existsSync(decPath) ? readFileSync(decPath, 'utf8') : '';
+      const cliOk =
+        cliCollab.status === 0 &&
+        cliDec.status === 0 &&
+        collabBeforeUpgrade.includes('评审 A｜B 协议') &&
+        collabBeforeUpgrade.includes('统一落盘 .audit/') &&
+        decBeforeUpgrade.includes("'=SUM(1,2) 安全落盘") &&
+        decBeforeUpgrade.includes('c7-cli-check');
+      assertions.push({
+        name: 'log_decision_cli_collab_and_decision_modes_ok',
+        ok: cliOk,
+        collabStatus: cliCollab.status,
+        decStatus: cliDec.status,
+      });
+
+      const upgRun = execSubprocess(process.execPath, [bootstrapScript, '--upgrade', proj], { collector: subprocesses });
+      const upgJson = parseJsonSafe(upgRun.stdout);
+      const collabAfterUpgrade = existsSync(collabPath) ? readFileSync(collabPath, 'utf8') : '';
+      const decAfterUpgrade = existsSync(decPath) ? readFileSync(decPath, 'utf8') : '';
+      const upgradePreserveOk =
+        upgRun.status === 0 &&
+        upgJson?.ok === true &&
+        collabAfterUpgrade === collabBeforeUpgrade &&
+        decAfterUpgrade === decBeforeUpgrade;
+      assertions.push({
+        name: 'bootstrap_upgrade_preserves_existing_ledgers_byte_for_byte',
+        ok: upgradePreserveOk,
+        exitCode: upgRun.status,
+      });
+
+      exitCode = assertions.every((a) => a.ok) ? 0 : 1;
+    } finally {
+      rmSync(sb, { recursive: true, force: true });
+    }
+    recordCase({
+      id: 'C7_collab_ledger_and_bootstrap_probe',
+      command: subprocesses.map((s) => s.command).join(' && '),
+      exitCode,
+      durationMs: Math.round(performance.now() - t0),
+      subprocesses,
+      assertions,
+    });
+  }
+
+  const finishedAt = new Date().toISOString();
+  const totalDurationMs = Math.round(performance.now() - suiteStartMs);
+  const passedCases = cases.filter((c) => c.status === 'PASS').length;
+  const failedCases = cases.length - passedCases;
+  const worstTop3LatencyMs = cases
+    .map((c) => c.durationMs)
+    .sort((a, b) => b - a)
+    .slice(0, 3);
+
+  const executedSandboxCases = cases.filter((c) => SANDBOX_CASE_IDS.has(c.id));
+  const sandboxVerified =
+    realSubprocessesExecuted > 0 &&
+    executedSandboxCases.length > 0 &&
+    executedSandboxCases.every((c) => c.status === 'PASS');
+
+  const report = {
+    schema: 1,
+    platform: 'desktop',
+    scope: 'full-accept',
+    startedAt,
+    finishedAt,
+    runtimeEvidence: {
+      entryScript: 'scripts/full-accept-robot.mjs',
+      cliInvocations: totalSubprocessCalls,
+      realSubprocessesExecuted,
+      sandboxVerified,
+    },
+    telemetry: {
+      totalSubprocessCalls,
+      passedCases,
+      failedCases,
+    },
+    cases,
+    metrics: {
+      totalDurationMs,
+      worstTop3LatencyMs,
+    },
+    anomalies,
+    verdict: failedCases === 0 ? 'PASS' : 'FAIL',
+  };
+
+  mkdirSync(dirname(absOut), { recursive: true });
+  writeFileSync(absOut, JSON.stringify(report, null, 2) + '\n', 'utf8');
+  return { report, reportPath: absOut };
+}
+
+const ROBOT_CLI_CONFIG = {
+  allowedFlags: ['out'],
+  valueFlags: ['out'],
+};
+
+if (isMainEntry(import.meta.url)) {
+  try {
+    const { flags } = parseCliArgs(process.argv.slice(2), ROBOT_CLI_CONFIG);
+    const { report, reportPath } = runFullAcceptRobot({
+      kitRoot: KIT_ROOT,
+      outPath: flags.out || '',
+    });
+    console.log(JSON.stringify(report, null, 2));
+    console.log(`STUDIO_QA_REPORT=${reportPath}`);
+    if (report.verdict !== 'PASS') process.exit(1);
+  } catch (err) {
+    const code = isCliArgError(err) ? err.code : undefined;
+    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    process.exit(isCliArgError(err) ? 2 : 1);
+  }
+}

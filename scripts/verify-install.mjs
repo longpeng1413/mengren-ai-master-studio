@@ -269,10 +269,52 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     };
     const tauriProj = join(sandboxBase, 'tauri-demo');
     mkdirSync(join(tauriProj, 'src-tauri'), { recursive: true });
+    mkdirSync(join(tauriProj, 'scripts'), { recursive: true });
     writeFileSync(join(tauriProj, 'src-tauri', 'tauri.conf.json'), '{"productName":"demo"}\n', 'utf8');
     writeFileSync(
+      join(tauriProj, 'scripts', 'e2e-robot.mjs'),
+      [
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "import { join, resolve } from 'node:path';",
+        "const reportPath = resolve(join(process.cwd(), '.audit', 'e2e-desktop-report.json'));",
+        "mkdirSync(resolve(join(process.cwd(), '.audit')), { recursive: true });",
+        'const report = {',
+        '  schema: 1,',
+        "  platform: 'desktop',",
+        "  scope: 'full-accept',",
+        '  startedAt: new Date().toISOString(),',
+        '  finishedAt: new Date().toISOString(),',
+        '  runtimeEvidence: {',
+        "    entryScript: 'scripts/e2e-robot.mjs',",
+        '    cliInvocations: 1,',
+        '    realSubprocessesExecuted: 1,',
+        '    sandboxVerified: true,',
+        '  },',
+        "  cases: [{ id: 'desktop-smoke', command: 'node scripts/e2e-robot.mjs', status: 'PASS', durationMs: 12 }],",
+        '  metrics: { totalDurationMs: 12, worstTop3LatencyMs: [12] },',
+        '  anomalies: [],',
+        "  verdict: 'PASS',",
+        '};',
+        "writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\\n', 'utf8');",
+        'console.log(`STUDIO_QA_REPORT=${reportPath}`);',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    writeFileSync(
       join(tauriProj, 'package.json'),
-      JSON.stringify({ name: 'tauri-demo', scripts: { test: 'node -e "process.exit(0)"', 'verify:accept': 'node -e "console.log(1)"' } }, null, 2),
+      JSON.stringify(
+        {
+          name: 'tauri-demo',
+          scripts: {
+            test: 'node -e "process.exit(0)"',
+            'verify:accept': 'node scripts/e2e-robot.mjs',
+            'verify:accept:desktop': 'node scripts/e2e-robot.mjs',
+          },
+        },
+        null,
+        2,
+      ),
       'utf8',
     );
     const bareCargo = callGate('pre-tool', {
@@ -338,16 +380,62 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
           fullyIdle: true,
         }).out || {},
       ).length === 0;
-    const verifiedRun = spawnSync(
+    const receiptPath = join(tauriProj, '.audit', 'runtime-verify-full-accept-desktop.json');
+    const generalReceiptPath = join(tauriProj, '.audit', 'runtime-verify-full-accept.json');
+    const cargoFakeRun = spawnSync(
       process.execPath,
-      [deliveryGateScript, '--run-verified', '--platform', 'desktop', '--project', tauriProj, '--', process.execPath, '-e', 'console.log("OK")'],
+      [deliveryGateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', tauriProj, '--', 'cargo', 'test'],
       { encoding: 'utf8', env: gateEnv, timeout: 15000 },
     );
+    const unitTestFakeBlocked =
+      cargoFakeRun.status !== 0 &&
+      `${cargoFakeRun.stdout || ''}\n${cargoFakeRun.stderr || ''}`.includes('UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY') &&
+      !existsSync(receiptPath) &&
+      !existsSync(generalReceiptPath);
+    const inlineFakeRun = spawnSync(
+      process.execPath,
+      [deliveryGateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', tauriProj, '--', 'node', '-e', 'console.log("OK")'],
+      { encoding: 'utf8', env: gateEnv, timeout: 15000 },
+    );
+    const inlineEvalFakeBlocked =
+      inlineFakeRun.status !== 0 &&
+      `${inlineFakeRun.stdout || ''}\n${inlineFakeRun.stderr || ''}`.includes('UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY') &&
+      !existsSync(receiptPath) &&
+      !existsSync(generalReceiptPath);
+    const verifiedRun = spawnSync(
+      process.execPath,
+      [deliveryGateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', tauriProj, '--', 'npm', 'run', 'verify:accept'],
+      { encoding: 'utf8', env: gateEnv, timeout: 30000 },
+    );
+    let verifiedSchema4Issued = false;
+    if (verifiedRun.status === 0 && existsSync(receiptPath)) {
+      try {
+        const receiptDoc = JSON.parse(readFileSync(receiptPath, 'utf8'));
+        verifiedSchema4Issued =
+          receiptDoc.schema === 4 &&
+          receiptDoc.ok === true &&
+          receiptDoc.qaAudit?.ok === true &&
+          receiptDoc.qaAudit?.violationCount === 0 &&
+          Array.isArray(receiptDoc.qaReportPaths) &&
+          receiptDoc.qaReportPaths.length > 0;
+      } catch {}
+    }
+    const desktopCopyAllowedAfterVerify =
+      verifiedSchema4Issued &&
+      callGate('pre-tool', {
+        workspacePaths: [tauriProj],
+        toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' } },
+      }).out?.decision === 'allow';
     callGate('post-tool', {
       workspacePaths: [tauriProj],
       conversationId: 'verify-parent-conv',
       toolCall: { name: 'manage_task', args: { Action: 'kill', TaskId: 'bg-task-1' } },
     });
+    const desktopCopyBlockedAfterKill =
+      callGate('pre-tool', {
+        workspacePaths: [tauriProj],
+        toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' } },
+      }).out?.decision === 'deny';
     const afterKillStop = callGate('stop', {
       workspacePaths: [tauriProj],
       conversationId: 'verify-parent-conv',
@@ -355,7 +443,8 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       fullyIdle: true,
     }).out;
     const killInvalidatesReceipt =
-      verifiedRun.status === 0 &&
+      verifiedSchema4Issued &&
+      desktopCopyBlockedAfterKill &&
       afterKillStop?.decision === 'continue' &&
       /VERIFY_ABORTED_BY_KILL|RECEIPT_INVALIDATED_BY_ABORT/.test(String(afterKillStop?.reason || ''));
     const pureQaAllowed =
@@ -371,6 +460,11 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       stopBlocked &&
       separationOfPowersBlocked &&
       subagentStopExempt &&
+      unitTestFakeBlocked &&
+      inlineEvalFakeBlocked &&
+      verifiedSchema4Issued &&
+      desktopCopyAllowedAfterVerify &&
+      desktopCopyBlockedAfterKill &&
       killInvalidatesReceipt &&
       pureQaAllowed;
     if (!gateOk) errors.push('DELIVERY_GATE_HOOK_SELF_TEST_FAILED');
@@ -384,6 +478,11 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       stopBlocked,
       separationOfPowersBlocked,
       subagentStopExempt,
+      unitTestFakeBlocked,
+      inlineEvalFakeBlocked,
+      verifiedSchema4Issued,
+      desktopCopyAllowedAfterVerify,
+      desktopCopyBlockedAfterKill,
       killInvalidatesReceipt,
       pureQaAllowed,
     };
@@ -392,7 +491,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   }
 
   if (!skipOfficialTests) {
-    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT} 项官方全量回归矩阵（原 28 项毕业回归 + 8 项接入/安全/多语言/CLI/联接回归 + 8 项反假绿 2.0 确定性审计回归 + 6 项原生多端与 Cargo Workspace 回归，预计 2~3 分钟）...\n`);
+    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT} 项官方全量回归矩阵（原 28 项毕业回归 + 8 项接入/安全/多语言/CLI/联接回归 + 15 项反假绿 3.0 确定性审计与跨平台执行回归 + 6 项原生多端与 Cargo Workspace 回归，预计 2~3 分钟）...\n`);
     const cleanEnv = { ...process.env };
     delete cleanEnv.NODE_TEST_CONTEXT;
     const t1 = join(paths.targetPluginDir, 'tests', 'a3-graduation-matrix.test.mjs');

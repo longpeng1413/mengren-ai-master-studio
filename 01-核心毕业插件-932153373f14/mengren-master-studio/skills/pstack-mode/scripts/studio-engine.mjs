@@ -61,6 +61,71 @@ function sha256Text(s) {
   return createHash('sha256').update(String(s ?? ''), 'utf8').digest('hex');
 }
 
+const WIN_CMD_SHIM_BASE_RE = /^(?:npm|npx|pnpm|pnpx|yarn|yarnpkg|corepack|gradlew|gradle)$/i;
+const WIN_CMD_EXT_RE = /\.(?:cmd|bat)$/i;
+const WIN_CMD_META_RE = /([()%!^"<>&|;, ])/g;
+
+function needsWindowsCmdWrapper(cmd, opts = {}) {
+  if (process.platform !== 'win32') return false;
+  if (opts && opts.shell) return false;
+  const raw = String(cmd || '').trim();
+  if (!raw) return false;
+  if (WIN_CMD_EXT_RE.test(raw)) return true;
+  return WIN_CMD_SHIM_BASE_RE.test(basename(raw));
+}
+
+function escapeWinCmdExecutable(cmd) {
+  return String(cmd ?? '').replace(WIN_CMD_META_RE, '^$1');
+}
+
+function escapeWinCmdArgument(arg) {
+  let s = String(arg ?? '');
+  s = s.replace(/(\\*)"/g, '$1$1\\"');
+  s = s.replace(/(\\*)$/, '$1$1');
+  s = `"${s}"`;
+  s = s.replace(WIN_CMD_META_RE, '^$1');
+  s = s.replace(WIN_CMD_META_RE, '^$1');
+  return s;
+}
+
+function buildWinCmdLine(cmd, args = []) {
+  return [escapeWinCmdExecutable(cmd), ...args.map(escapeWinCmdArgument)].join(' ');
+}
+
+export function spawnCommandCrossPlatform(cmd, args = [], opts = {}) {
+  const safeArgs = Array.isArray(args) ? args.map((a) => String(a ?? '')) : [];
+  const mergedOpts = { encoding: 'utf8', windowsHide: true, ...opts };
+  let res;
+  if (needsWindowsCmdWrapper(cmd, mergedOpts)) {
+    const cmdStr = String(cmd ?? '');
+    if (/[\r\n\0]/.test(cmdStr) || safeArgs.some((a) => /[\r\n\0]/.test(a))) {
+      const err = Object.assign(new Error('Command or arguments contain illegal control characters'), { code: 'EINVAL' });
+      res = { pid: 0, output: [null, '', ''], stdout: '', stderr: '', status: 1, signal: null, error: err };
+    } else {
+      const comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+      const cmdLine = buildWinCmdLine(cmdStr, safeArgs);
+      res = spawnSync(comspec, ['/d', '/s', '/c', `"${cmdLine}"`], {
+        ...mergedOpts,
+        shell: false,
+        windowsVerbatimArguments: true,
+      });
+    }
+  } else {
+    res = spawnSync(cmd, safeArgs, mergedOpts);
+  }
+  if (res && res.error && res.error.code !== 'ETIMEDOUT') {
+    const errCode = res.error.code || 'UNKNOWN';
+    const errMsg = res.error.message || String(res.error);
+    const tag = `[SPAWN_ERROR:${errCode}] ${errMsg}`;
+    const prevStderr = typeof res.stderr === 'string' ? res.stderr : '';
+    res.stderr = prevStderr ? `${prevStderr}\n${tag}` : tag;
+    if (res.status === null || res.status === undefined || res.status === 0) {
+      res.status = 1;
+    }
+  }
+  return res;
+}
+
 function atomicWriteJson(filePath, data) {
   mkdirSync(dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
@@ -3808,7 +3873,7 @@ function runSingleNodeTestSuite(root, relPath, requiredCases = [], verifyCmd = u
   const resolved = verifyCmd && Array.isArray(verifyArgs) && verifyArgs.length
     ? { cmd: verifyCmd, args: verifyArgs }
     : resolveDefaultRegressionRunner(root, relPath);
-  const run = spawnSync(resolved.cmd, resolved.args, {
+  const run = spawnCommandCrossPlatform(resolved.cmd, resolved.args, {
     cwd: root,
     env: cleanEnv,
     encoding: 'utf8',
@@ -3872,6 +3937,20 @@ export function freezeAndVerifyCandidate({
     invalidateTaskVerifyPass(auditDir, taskId, payload.code, failureKey, { stage: payload.stage });
     return payload;
   };
+
+  if (!allowPartialDebug) {
+    const cliSkipHit = detectCliSkipFilter(formatCommandTokensForClassify(verifyCmd, verifyArgs));
+    if (cliSkipHit) {
+      return failVerify({
+        ok: false,
+        stage: 'verify_preflight',
+        code: 'VERIFY_CLI_SKIP_FILTER_REJECTED',
+        command: [verifyCmd, ...verifyArgs],
+        matchedFilter: cliSkipHit.matched,
+        reason: `验证命令包含跳测过滤参数 (${cliSkipHit.matched})，严禁在正式冻结验证中跳过用例`,
+      });
+    }
+  }
 
   const hygiene = checkCommentHygiene(root);
   if (!hygiene.ok && !effectiveReadOnly) {
@@ -4009,7 +4088,7 @@ export function freezeAndVerifyCandidate({
   let res;
   let sandboxDiff = null;
   try {
-    res = spawnSync(execCmd, execArgs, {
+    res = spawnCommandCrossPlatform(execCmd, execArgs, {
       cwd: execCwd,
       env: cleanEnv,
       encoding: 'utf8',
@@ -4114,7 +4193,14 @@ export function freezeAndVerifyCandidate({
 
   const exitZero = res.status === 0 && !res.error;
   if (!exitZero) {
-    return recordFailureStrike('VERIFY_FAILED');
+    const spawnErrMeta = res?.error
+      ? {
+          spawnErrorCode: `SPAWN_ERROR_${res.error.code || 'UNKNOWN'}`,
+          stderr: scrubText(res.stderr),
+          reason: `命令启动失败 (SPAWN_ERROR_${res.error.code || 'UNKNOWN'}): ${res.error.message || String(res.error)}`,
+        }
+      : {};
+    return recordFailureStrike('VERIFY_FAILED', spawnErrMeta);
   }
 
   if (parsedRun.isTestRunner) {
@@ -4935,14 +5021,15 @@ function executeAndVerifyRegressionTest(root, relPath, verifyCmd, verifyArgs, re
 
   const cleanEnv = { ...process.env };
   delete cleanEnv.NODE_TEST_CONTEXT;
-  const run = spawnSync(cmd, args, {
+  const run = spawnCommandCrossPlatform(cmd, args, {
     cwd: root,
     env: cleanEnv,
     encoding: 'utf8',
     windowsHide: true,
   });
   if (run.status !== 0 || run.error) {
-    throw new Error(`LESSON_REGRESSION_TEST_FAILED:${normRel}:exit=${run.status ?? 1}`);
+    const errSuffix = run.error ? `:SPAWN_ERROR_${run.error.code || 'UNKNOWN'}` : '';
+    throw new Error(`LESSON_REGRESSION_TEST_FAILED:${normRel}:exit=${run.status ?? 1}${errSuffix}`);
   }
 
   const parsed = parseTestRunnerOutput({
@@ -5020,7 +5107,7 @@ function verifyCounterfactualReintroductionInSandbox(root, regRelPath, regAbsPat
     if (/^cargo(?:\.exe)?$/i.test(basename(String(cmd || '')))) {
       cleanEnv.CARGO_TARGET_DIR = join(sb, '.cargo-target');
     }
-    const run = spawnSync(cmd, args, {
+    const run = spawnCommandCrossPlatform(cmd, args, {
       cwd: sb,
       env: cleanEnv,
       encoding: 'utf8',
@@ -5294,6 +5381,300 @@ const SCRIPT_VERIFY_FILE_RE = /^(?:verify-.*|.*(?:robot|e2e|qa-gate|acceptance).
 const JS_PREV_REGEX_KEYWORDS = new Set([
   'return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'else', 'do', 'yield', 'await',
 ]);
+
+export const CLI_SKIP_FILTER_RE =
+  /(?:^|\s)(?:--?skip(?:-(?:tests?|unit-tests?|e2e))?(?:=|\s|$)|--test-skip-pattern(?:=|\s|$)|--test(?:Path|File)?IgnorePatterns?(?:=|\s|$)|--ignore(?:=|\s|$)|--deselect(?:=|\s|$)|--exclude-tests?(?:=|\s|$)|-x(?:\s+|=)(?::[\w:-]+:)?(?:test(?![/\\])[\w-]*|connected[\w-]*AndroidTest|check[\w-]*|lint[\w-]*)(?:\s|$)|-k(?:\s+|=)(?:["'][^"']*\bnot\b[^"']*["']|not\b))/i;
+
+export const RUNTIME_PROBE_CMD_RE =
+  /(?:\b(?:full[-_]?accept|accept[-_]?robot|e2e[-_]?robot|verify[:_-]accept|verify[:_-]full|ui[-_]?probe|chaos[-_]?monkey|playwright|cypress|puppeteer|webdriverio|wdio|appium|detox|maestro|tauri-driver|winappdriver|pywinauto|uiautomation|xdotool)\b|(?:^|[\s/\\:._-])(?:e2e|robot)(?:[\s/\\:._-]|$)|\badb\b(?:\s+-s\s+\S+)?\s+(?:shell|install|exec-out|forward|reverse|logcat|dumpsys|uiautomator|am\s+instrument)\b|\bgradlew?(?:\.bat)?\b[^\n]*\b(?::[\w:-]+:)?connected[A-Za-z0-9_]*AndroidTest\b|\bflutter\s+(?:drive|test\s+integration_test)\b|(?:^|[\s/\\"'`])verify-(?!unit\b|lint\b|fmt\b|format\b|typecheck\b|static\b|syntax\b)[a-z0-9][a-z0-9_-]*(?:\.(?:mjs|js|cjs|ts|py|sh|ps1|bat|cmd))?(?:[\s"'`]|$)|\b(?:curl|Invoke-RestMethod|Invoke-WebRequest)\b[^\n]*(?:https?:\/\/|localhost|127\.0\.0\.1))/i;
+
+export const STATIC_OR_UNIT_CMD_RE =
+  /(?:^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:(?:npx|bunx|(?:npm|pnpm|yarn|bun)\s+(?:exec|dlx|x))\s+(?:--\s+)?)?(?:cargo\s+(?:test|nextest|check|clippy|fmt|doc)\b|(?:\.[\\/])?gradlew?(?:\.bat)?\b[^\n]*\b(?::[\w:-]+:)?(?:test[A-Za-z0-9_]*UnitTest|testDebug|testRelease|check|lint[A-Za-z0-9_]*|ktlint[A-Za-z0-9_]*|detekt|compile[A-Za-z0-9_]*|assemble[A-Za-z0-9_]*)\b|(?:npm|pnpm|yarn|bun)\s+(?:(?:run\s+)?(?:test(?::unit|:ci)?|unit|lint|typecheck|check|format|fmt|compile))(?:\s|$)|node(?:\.exe)?\s+(?:[^\n]*\s)?(?:--test|-e|--eval)\b|(?:vitest|jest|mocha|ava|tap|tsc|eslint|biome|oxlint|prettier|ruff|mypy|pyright|flake8|pylint|ktlint|detekt|rustfmt|shellcheck)\b|go\s+(?:test|vet|fmt)\b|flutter\s+(?:analyze|test)\b|python3?\s+(?:-m\s+(?:unittest|py_compile|compileall|flake8|mypy|ruff|pytest)|-c)\b|pytest\b|(?:pwsh|powershell)(?:\.exe)?\s+(?:[^\n]*\s)?-(?:c|Command)\b|(?:dotnet\s+test|mvn\s+test|phpunit|rspec)\b))/i;
+
+const EXPLICIT_RUNTIME_OVERRIDE_CMD_RE =
+  /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:flutter\s+(?:drive|test\s+integration_test)\b|(?:\.[\\/])?gradlew?(?:\.bat)?\b[^\n]*\b(?::[\w:-]+:)?connected[A-Za-z0-9_]*AndroidTest\b|(?:python3?\s+-m\s+)?pytest\b[^\n]*(?:e2e|robot|accept|ui[-_]?probe))/i;
+
+const INLINE_EVAL_CMD_RE =
+  /\b(?:node(?:\.exe)?\s+(?:-e|--eval)\b|python3?\s+-c\b|(?:pwsh|powershell)(?:\.exe)?\s+(?:[^\n]*\s)?-(?:c|Command)\b)/i;
+
+const NOOP_SHELL_CMD_RE =
+  /^\s*(?:echo|printf|true|false|exit|noop|write-host|cmd\s+\/c\s+echo)\b/i;
+
+const STATIC_OR_UNIT_STEP_NAME_RE =
+  /(?:^|[\s:_-])(?:cargo\s*(?:fmt|clippy|check|test|nextest)|gradlew?\s*[^\n]*test\w*unittest|testdebugunittest|testreleaseunittest|unit[\s_-]*tests?|unittest|vitest|jest|mocha|pytest|node\s+--test|eslint|biome|ruff|mypy|flake8|ktlint|detekt|clippy|rustfmt|typecheck|tsc|lint|fmt|format|static[\s_-]*check|compile|test_[a-z0-9_]+|单元测试|静态检查|类型检查|代码格式)(?:[\s:_-]|$)/i;
+
+const RUNTIME_STEP_NAME_HINT_RE =
+  /(?:e2e|robot|full[-_]?accept|runtime|ui[-_]?probe|adb|device|emulator|window|viewport|render|launch|smoke|drag|pan|scroll|click|tap|swipe|ipc|http|ws|真机|实测|界面|启动)/i;
+
+const PLACEHOLDER_EVIDENCE_VAL_RE =
+  /^(?:none|null|nil|n\/a|na|unknown|undefined|mock|fake|dummy|stub|placeholder|todo|tbd|skipped|-|0)$/i;
+
+const REAL_RUNTIME_PLATFORM_RE =
+  /^(?:desktop|windows-desktop|win32|macos|linux|android|ios|web|server|full-accept(?:-[a-z0-9_-]+)?)$/i;
+
+const RUNTIME_EVIDENCE_STR_KEYS = new Set([
+  'adbDevice', 'adbSerial', 'deviceId', 'deviceSerial', 'androidDevice', 'emulatorId', 'emulatorSerial',
+  'windowTitle', 'windowHandle', 'hwnd', 'processName', 'appBinary', 'apkPath',
+  'endpoint', 'baseUrl', 'ipcChannel', 'screenshotPath', 'logcatPath', 'tracePath',
+]);
+
+const RUNTIME_EVIDENCE_NUM_KEYS = new Set([
+  'pid', 'cliInvocations', 'realSubprocessesExecuted', 'httpChecks', 'ipcChecks', 'ipcCalls',
+  'uiEvents', 'framesRendered', 'renderedFrames', 'totalFrames', 'screenshotsCaptured', 'actionsExecuted',
+  'windowsInspected', 'devicesVerified', 'processesSpawned', 'totalBackendReqs', 'totalBackendRequests',
+  'totalRequests', 'requestCount', 'wsFrames', 'wsMessagesObserved', 'totalObserved', 'observedRequests',
+]);
+
+const RUNTIME_EVIDENCE_BOOL_KEYS = new Set([
+  'sandboxVerified', 'realAppLaunched', 'realDeviceVerified', 'windowRendered',
+  'processAlive', 'adbConnected', 'uiTreeCaptured', 'e2eExecuted',
+]);
+
+const RUNTIME_TELEMETRY_POS_KEYS = new Set([
+  'totalBackendReqs', 'totalBackendRequests', 'totalRequests', 'requestCount',
+  'totalObserved', 'observedRequests', 'wsFrames', 'wsMessagesObserved',
+  'ipcCalls', 'uiEvents', 'httpChecks', 'networkEvents', 'capturedRequests', 'capturedEvents',
+]);
+
+const ANDROID_STRICT_DEVICE_KEYS = new Set([
+  'adbSerial', 'adbDevice', 'deviceSerial', 'androidDevice', 'emulatorId', 'emulatorSerial',
+]);
+
+const ANDROID_DEVICE_ID_KEYS = new Set([
+  'adbSerial', 'adbDevice', 'deviceId', 'deviceSerial', 'androidDevice', 'emulatorId', 'emulatorSerial',
+]);
+
+const POSITIVE_VIEWPORT_GFX_NUM_KEYS = new Set([
+  'filledRatio', 'fps', 'frameTimeP95Ms', 'renderMs', 'renderedFrames', 'totalFrames', 'drawCalls',
+]);
+
+const TRACE_RUNTIME_METRIC_KEYS = new Set([
+  'backendReqs', 'totalBackendReqs', 'ipcCalls', 'wsFrames', 'httpChecks', 'networkEvents',
+  'renderedFrames', 'totalFrames', 'filledRatio', 'leftBlankRatio', 'frameTimeP95Ms',
+  'frameMs', 'fps', 'renderMs', 'viewportWidth', 'viewportHeight', 'pixelDiff',
+  'scrollX', 'scrollY', 'scrollLeft', 'scrollTop', 'bars', 'barCount', 'earliest',
+  'deltaBars', 'advanced', 'adbSerial', 'adbDevice', 'deviceId',
+]);
+
+function formatCommandTokensForClassify(cmd, args = []) {
+  const parts = [cmd, ...(Array.isArray(args) ? args : [])]
+    .map((p) => String(p ?? '').trim())
+    .filter(Boolean)
+    .map((p) => (/\s/.test(p) && !/^["'].*["']$/.test(p) ? `"${p}"` : p));
+  return parts.join(' ');
+}
+
+function detectCliSkipFilter(cmdOrParts) {
+  const cmdStr = Array.isArray(cmdOrParts)
+    ? formatCommandTokensForClassify(cmdOrParts[0] || '', cmdOrParts.slice(1))
+    : String(cmdOrParts || '').trim();
+  if (!cmdStr) return null;
+  const m = CLI_SKIP_FILTER_RE.exec(cmdStr);
+  if (!m) return null;
+  return { matched: m[0].trim(), command: cmdStr };
+}
+
+function splitCompoundCommandSegments(cmdText) {
+  const s = String(cmdText || '').trim();
+  if (!s) return [];
+  const segs = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < s.length) {
+        cur += s[++i];
+      } else if (ch === quote) {
+        quote = '';
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if ((ch === '&' && s[i + 1] === '&') || (ch === '|' && s[i + 1] === '|')) {
+      if (cur.trim()) segs.push(cur.trim());
+      cur = '';
+      i++;
+      continue;
+    }
+    if (ch === ';' || ch === '\n') {
+      if (cur.trim()) segs.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segs.push(cur.trim());
+  return segs;
+}
+
+function classifySingleCommandSegment(seg) {
+  const s = String(seg || '').trim();
+  if (!s) return 'OTHER';
+  if (INLINE_EVAL_CMD_RE.test(s)) return 'STATIC_OR_UNIT';
+  if (EXPLICIT_RUNTIME_OVERRIDE_CMD_RE.test(s)) return 'RUNTIME_PROBE';
+  if (STATIC_OR_UNIT_CMD_RE.test(s)) return 'STATIC_OR_UNIT';
+  if (RUNTIME_PROBE_CMD_RE.test(s)) return 'RUNTIME_PROBE';
+  return 'OTHER';
+}
+
+export function classifyAcceptanceCommand(cmdText) {
+  const segs = splitCompoundCommandSegments(cmdText);
+  if (segs.length === 0) return 'OTHER';
+  const kinds = segs.map(classifySingleCommandSegment);
+  if (kinds.includes('RUNTIME_PROBE')) return 'RUNTIME_PROBE';
+  if (kinds.every((k) => k === 'STATIC_OR_UNIT')) return 'STATIC_OR_UNIT';
+  return 'OTHER';
+}
+
+function isNonPlaceholderString(v) {
+  if (typeof v !== 'string') return false;
+  const trimmed = v.trim();
+  return Boolean(trimmed) && !PLACEHOLDER_EVIDENCE_VAL_RE.test(trimmed);
+}
+
+function hasPositiveGfxStatsPayload(val) {
+  if (isPlainObject(val)) {
+    for (const [k, v] of Object.entries(val)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0 && /^(?:totalFrames|renderedFrames|fps|frameTimeP95Ms|p95Ms|p90Ms|p50Ms|avgFrameMs|renderMs|drawCalls)$/i.test(k)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (Array.isArray(val)) return val.some((item) => hasPositiveGfxStatsPayload(item));
+  if (isNonPlaceholderString(val)) {
+    return /(?:total\s+frames\s+rendered:\s*[1-9]\d*|fps[:=\s]+[1-9]|p95[:=\s]+[1-9])/i.test(val);
+  }
+  return false;
+}
+
+function hasPositiveViewportOrGfxMetric(node) {
+  if (!isPlainObject(node)) return false;
+  for (const [k, v] of Object.entries(node)) {
+    if (POSITIVE_VIEWPORT_GFX_NUM_KEYS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      return true;
+    }
+    if ((k === 'gfxinfo' || k === 'framestats') && hasPositiveGfxStatsPayload(v)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasPositiveRuntimeEvidenceObject(obj) {
+  if (!isPlainObject(obj)) return false;
+  for (const [k, v] of Object.entries(obj)) {
+    if (RUNTIME_EVIDENCE_STR_KEYS.has(k) && isNonPlaceholderString(v)) return true;
+    if (RUNTIME_EVIDENCE_NUM_KEYS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) return true;
+    if (RUNTIME_EVIDENCE_BOOL_KEYS.has(k) && v === true) return true;
+    if (Array.isArray(v) && v.length > 0 && /^(?:windows|screenshots|devices|httpChecks|ipcChecks|subprocesses|processes|probes)$/i.test(k)) {
+      if (v.some((item) => (typeof item === 'string' ? isNonPlaceholderString(item) : isPlainObject(item) && Object.keys(item).length > 0))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function extractCommandStringsFromNode(node, location) {
+  const out = [];
+  if (!isPlainObject(node)) return out;
+  const extraArgs = Array.isArray(node.args)
+    ? node.args
+    : Array.isArray(node.verifyArgs)
+      ? node.verifyArgs
+      : [];
+  for (const key of ['command', 'cmd', 'execCommand', 'verifyCommand']) {
+    const val = node[key];
+    if (typeof val === 'string' && val.trim()) {
+      const full = extraArgs.length > 0 ? formatCommandTokensForClassify(val, extraArgs) : val.trim();
+      out.push({ location: `${location}.${key}`, command: full });
+    } else if (Array.isArray(val) && val.length > 0 && val.every((x) => typeof x === 'string')) {
+      const full = formatCommandTokensForClassify(val[0], [...val.slice(1), ...extraArgs]);
+      if (full) out.push({ location: `${location}.${key}`, command: full });
+    }
+  }
+  if (Array.isArray(node.commands)) {
+    for (let i = 0; i < node.commands.length; i++) {
+      const item = node.commands[i];
+      if (typeof item === 'string' && item.trim()) {
+        out.push({ location: `${location}.commands[${i}]`, command: item.trim() });
+      }
+    }
+  } else if (typeof node.commands === 'string' && node.commands.trim()) {
+    out.push({ location: `${location}.commands`, command: node.commands.trim() });
+  }
+  return out;
+}
+
+function isStaticOrUnitStepNode(step) {
+  if (!isPlainObject(step)) return false;
+  const cmds = extractCommandStringsFromNode(step, 'step');
+  if (cmds.length > 0) {
+    const kinds = cmds.map((c) => classifyAcceptanceCommand(c.command));
+    if (kinds.includes('RUNTIME_PROBE')) return false;
+    if (kinds.every((k) => k === 'STATIC_OR_UNIT')) return true;
+  }
+  const desc = getNodeDescriptorText(step);
+  if (!desc) return false;
+  if (RUNTIME_STEP_NAME_HINT_RE.test(desc)) return false;
+  return STATIC_OR_UNIT_STEP_NAME_RE.test(desc);
+}
+
+function hasRealRuntimeTraceSamples(arr, parentNode) {
+  if (!Array.isArray(arr) || arr.length === 0) return false;
+  if (parentNode && isStaticOrUnitStepNode(parentNode)) return false;
+  for (const item of arr) {
+    if (!isPlainObject(item)) continue;
+    if (isStaticOrUnitStepNode(item)) continue;
+    if (typeof item.x === 'number' && Number.isFinite(item.x) && typeof item.y === 'number' && Number.isFinite(item.y)) {
+      return true;
+    }
+    for (const [k, v] of Object.entries(item)) {
+      if (!TRACE_RUNTIME_METRIC_KEYS.has(k)) continue;
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        if (k === 'filledRatio' || k === 'fps' || k === 'frameTimeP95Ms' || k === 'renderMs' || k === 'renderedFrames' || k === 'totalFrames' || k === 'backendReqs' || k === 'totalBackendReqs' || k === 'ipcCalls' || k === 'wsFrames' || k === 'httpChecks' || k === 'networkEvents' || k === 'viewportWidth' || k === 'viewportHeight') {
+          if (v > 0) return true;
+        } else {
+          return true;
+        }
+      }
+      if (typeof v === 'boolean' && k === 'advanced') return true;
+      if ((k === 'adbSerial' || k === 'adbDevice' || k === 'deviceId') && isNonPlaceholderString(v)) return true;
+    }
+  }
+  return false;
+}
+
+function isQaReportExplicitlyFailed(doc) {
+  return (
+    isPlainObject(doc) &&
+    (doc.ok === false ||
+      doc.passed === false ||
+      ['status', 'result', 'verdict', 'state'].some(
+        (k) => typeof doc[k] === 'string' && QA_FAIL_OR_SKIP_STATUS_RE.test(doc[k].trim()),
+      ))
+  );
+}
+
+function collectReportStepNodes(doc) {
+  if (!isPlainObject(doc)) return [];
+  const items = [];
+  for (const key of ['steps', 'cases', 'checks', 'suites']) {
+    if (Array.isArray(doc[key])) {
+      for (const el of doc[key]) {
+        if (isPlainObject(el)) items.push(el);
+      }
+    }
+  }
+  return items;
+}
 
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -5802,6 +6183,10 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
     const rootTelemetry = extractNodeTelemetry(doc, 2);
     const visited = new WeakSet();
     const auditedTraceArrays = new WeakSet();
+    const commandRecords = [];
+    const passedCommandRecords = [];
+    let hasRuntimeEvidence = false;
+    let hasStructuredRuntimeEvidence = false;
 
     const walk = (node, location, inheritedPass, ancestorTelemetry, parentObj, keyName) => {
       if (!node || typeof node !== 'object') return;
@@ -5809,9 +6194,15 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
       visited.add(node);
 
       if (Array.isArray(node)) {
-        if (QA_TRACE_ARRAY_KEY_RE.test(keyName || '') && !auditedTraceArrays.has(node)) {
-          auditedTraceArrays.add(node);
-          auditTraceSequence({ arr: node, parentNode: parentObj, source: entry.source, location, cfg, pushViolation });
+        if (QA_TRACE_ARRAY_KEY_RE.test(keyName || '')) {
+          if (inheritedPass && hasRealRuntimeTraceSamples(node, parentObj)) {
+            hasRuntimeEvidence = true;
+            hasStructuredRuntimeEvidence = true;
+          }
+          if (!auditedTraceArrays.has(node)) {
+            auditedTraceArrays.add(node);
+            auditTraceSequence({ arr: node, parentNode: parentObj, source: entry.source, location, cfg, pushViolation });
+          }
         }
         for (let i = 0; i < node.length; i++) {
           walk(node[i], `${location}[${i}]`, inheritedPass, ancestorTelemetry, node, '');
@@ -5820,6 +6211,69 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
       }
 
       const claimedPass = resolveNodeClaimedPass(node, inheritedPass);
+      const nodeNotExecuted =
+        node.skipped === true ||
+        node.isSkipped === true ||
+        node.bypassed === true ||
+        node.executed === false ||
+        node.ran === false ||
+        node.tested === false;
+      const canCreditRuntime = claimedPass && !nodeNotExecuted;
+
+      for (const cmdItem of extractCommandStringsFromNode(node, location)) {
+        const skipHit = detectCliSkipFilter(cmdItem.command);
+        if (skipHit) {
+          pushViolation({
+            code: 'CLI_SKIP_FILTER_IN_ACCEPTANCE',
+            subcode: 'CLI_SKIP_FILTER_DETECTED',
+            severity: 'FAIL',
+            source: entry.source,
+            location: cmdItem.location,
+            message: `验收报告命令中包含跳测过滤参数 (${skipHit.matched})，禁止在验收阶段跳过用例`,
+            fixHint: '移除 --skip / --ignore / --deselect / -x test / -k "not ..." 等跳过参数后重跑完整验收',
+            evidence: { command: cmdItem.command, matched: skipHit.matched },
+          });
+        }
+        const kind = classifyAcceptanceCommand(cmdItem.command);
+        const rec = { ...cmdItem, kind, credited: canCreditRuntime };
+        commandRecords.push(rec);
+        if (canCreditRuntime) {
+          passedCommandRecords.push(rec);
+          if (kind === 'RUNTIME_PROBE') {
+            hasRuntimeEvidence = true;
+          }
+        }
+      }
+
+      if (canCreditRuntime) {
+        for (const evKey of ['runtimeEvidence', 'runtimeProof', 'deviceEvidence']) {
+          if (hasPositiveRuntimeEvidenceObject(node[evKey])) {
+            hasRuntimeEvidence = true;
+            hasStructuredRuntimeEvidence = true;
+            break;
+          }
+        }
+        if (!hasStructuredRuntimeEvidence) {
+          if (hasPositiveViewportOrGfxMetric(node)) {
+            hasRuntimeEvidence = true;
+            hasStructuredRuntimeEvidence = true;
+          } else {
+            for (const [k, v] of Object.entries(node)) {
+              if (RUNTIME_TELEMETRY_POS_KEYS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+                hasRuntimeEvidence = true;
+                hasStructuredRuntimeEvidence = true;
+                break;
+              }
+              if (ANDROID_DEVICE_ID_KEYS.has(k) && isNonPlaceholderString(v)) {
+                hasRuntimeEvidence = true;
+                hasStructuredRuntimeEvidence = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+
       const localTelemetry = extractNodeTelemetry(node, 1);
       const effectiveTelemetry = localTelemetry.hasPositiveField
         ? localTelemetry
@@ -6206,6 +6660,173 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
     };
 
     walk(doc, 'root', resolveNodeClaimedPass(doc, false), rootTelemetry, null, '');
+
+    const rootExplicitlyFailed = isQaReportExplicitlyFailed(doc);
+
+    const linkedRawPaths = [];
+    if (isPlainObject(doc)) {
+      if (Array.isArray(doc.qaReportPaths)) {
+        for (const p of doc.qaReportPaths) {
+          if (typeof p === 'string' && p.trim()) linkedRawPaths.push(p.trim());
+        }
+      }
+      for (const k of ['qaReportPath', 'reportPath']) {
+        if (typeof doc[k] === 'string' && doc[k].trim()) linkedRawPaths.push(doc[k].trim());
+      }
+    }
+    if (!rootExplicitlyFailed && linkedRawPaths.length > 0) {
+      const baseDir = projectDir ? resolve(projectDir) : entry.kind === 'file' ? dirname(resolve(entry.source)) : process.cwd();
+      const visitedLinked = options?._visitedPaths instanceof Set ? options._visitedPaths : new Set();
+      const selfKey = entry.kind === 'file' ? normalizePathKey(entry.source) : '';
+      const nextVisited = new Set(visitedLinked);
+      if (selfKey) nextVisited.add(selfKey);
+      const resolvedLinked = [...new Set(linkedRawPaths.map((p) => (isAbsolute(p) ? resolve(p) : resolve(baseDir, p))))];
+
+      let linkedOk = resolvedLinked.length > 0;
+      for (const lp of resolvedLinked) {
+        if (nextVisited.has(normalizePathKey(lp))) {
+          linkedOk = false;
+          pushViolation({
+            code: 'UNIT_ONLY_FAKE_QA_REPORT',
+            subcode: 'LINKED_QA_REPORT_CYCLE',
+            severity: 'FAIL',
+            source: entry.source,
+            location: 'root.qaReportPaths',
+            message: `外链 QA 报告存在循环引用: ${lp}`,
+            fixHint: '引用真实独立的 QA 验收报告文件，禁止自引用或循环引用',
+            evidence: { path: lp },
+          });
+          continue;
+        }
+        if (!existsSync(lp)) {
+          linkedOk = false;
+          pushViolation({
+            code: 'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
+            subcode: 'LINKED_QA_REPORT_MISSING',
+            severity: 'FAIL',
+            source: entry.source,
+            location: 'root.qaReportPaths',
+            message: `外链 QA 报告文件不存在: ${lp}`,
+            fixHint: '确保 qaReportPaths 中所有 QA 报告已由真实机器人生成落盘',
+            evidence: { path: lp },
+          });
+          continue;
+        }
+        let linkedDoc;
+        try {
+          linkedDoc = JSON.parse(readFileSync(lp, 'utf8'));
+        } catch {
+          linkedOk = false;
+          pushViolation({
+            code: 'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
+            subcode: 'LINKED_QA_REPORT_INVALID_JSON',
+            severity: 'FAIL',
+            source: entry.source,
+            location: 'root.qaReportPaths',
+            message: `外链 QA 报告 JSON 解析失败: ${lp}`,
+            fixHint: '修复外链 QA 报告输出为合法 JSON 对象',
+            evidence: { path: lp },
+          });
+          continue;
+        }
+        if (isQaReportExplicitlyFailed(linkedDoc)) {
+          linkedOk = false;
+          pushViolation({
+            code: 'UNIT_ONLY_FAKE_QA_REPORT',
+            subcode: 'LINKED_QA_REPORT_NOT_PASSED',
+            severity: 'FAIL',
+            source: entry.source,
+            location: 'root.qaReportPaths',
+            message: `外层报告宣称通过，但外链 QA 报告处于失败/未通过态: ${lp}`,
+            fixHint: '修通失败用例并重新生成通过态 QA 报告后再签发外层回执',
+            evidence: { path: lp, ok: linkedDoc.ok, status: linkedDoc.status },
+          });
+        }
+      }
+
+      if (linkedOk) {
+        const linkedAudit = auditQaReport({
+          reportPaths: resolvedLinked,
+          projectDir: projectDir || baseDir,
+          auditDir,
+          options: { ...options, requireStructuredRuntimeEvidence: true, _visitedPaths: nextVisited },
+        });
+        if (!linkedAudit.ok || linkedAudit.violationCount > 0) {
+          linkedOk = false;
+          pushViolation({
+            code: 'UNIT_ONLY_FAKE_QA_REPORT',
+            subcode: 'LINKED_QA_REPORT_AUDIT_FAILED',
+            severity: 'FAIL',
+            source: entry.source,
+            location: 'root.qaReportPaths',
+            message: `外链 QA 报告未通过严格运行态审计 (${Object.keys(linkedAudit.summaryByCode).join(', ') || linkedAudit.code})`,
+            fixHint: '确保所有外链 QA 报告包含真实结构化运行态证据且 0 违规',
+            evidence: { paths: resolvedLinked, summaryByCode: linkedAudit.summaryByCode },
+          });
+        }
+      }
+
+      if (linkedOk && !hasRuntimeEvidence) {
+        const hasValidNonShellCmd =
+          passedCommandRecords.length > 0 &&
+          passedCommandRecords.every((c) => c.kind !== 'STATIC_OR_UNIT' && !NOOP_SHELL_CMD_RE.test(c.command));
+        if (hasValidNonShellCmd) {
+          hasRuntimeEvidence = true;
+          hasStructuredRuntimeEvidence = true;
+        }
+      }
+    }
+
+    const requireStructured = options?.requireStructuredRuntimeEvidence === true;
+    const effectiveHasRuntime = requireStructured ? hasStructuredRuntimeEvidence : hasRuntimeEvidence;
+
+    if (!rootExplicitlyFailed && !effectiveHasRuntime) {
+      const effectiveCmds = passedCommandRecords.length > 0 ? passedCommandRecords : commandRecords;
+      const staticOrUnitCmds = effectiveCmds.filter((c) => c.kind === 'STATIC_OR_UNIT');
+      const allCmdsStaticOrUnit = effectiveCmds.length > 0 && staticOrUnitCmds.length === effectiveCmds.length;
+      const stepNodes = collectReportStepNodes(doc);
+      const activeStepNodes = stepNodes.filter(
+        (s) =>
+          resolveNodeClaimedPass(s, true) &&
+          s.skipped !== true &&
+          s.isSkipped !== true &&
+          s.executed !== false &&
+          s.ran !== false,
+      );
+      const allStepsStaticOrUnit =
+        (activeStepNodes.length > 0 && activeStepNodes.every((s) => isStaticOrUnitStepNode(s))) ||
+        (stepNodes.length > 0 && stepNodes.every((s) => isStaticOrUnitStepNode(s)));
+      const declaredPlatform = isPlainObject(doc) && typeof doc.platform === 'string' ? doc.platform.trim() : '';
+      const declaredScope = isPlainObject(doc) && typeof doc.scope === 'string' ? doc.scope.trim() : '';
+      const platformNeedsRuntime =
+        REAL_RUNTIME_PLATFORM_RE.test(declaredPlatform) || /^full-accept$/i.test(declaredScope) || requireStructured;
+
+      const triggers = [];
+      if (allCmdsStaticOrUnit) triggers.push('ALL_COMMANDS_STATIC_OR_UNIT');
+      if (allStepsStaticOrUnit) triggers.push('ALL_STEPS_STATIC_OR_UNIT');
+      if (platformNeedsRuntime) triggers.push('PLATFORM_REPORT_MISSING_RUNTIME_EVIDENCE');
+
+      if (triggers.length > 0) {
+        pushViolation({
+          code: 'UNIT_ONLY_FAKE_QA_REPORT',
+          subcode: triggers[0],
+          severity: 'FAIL',
+          source: entry.source,
+          location: 'root',
+          message: 'QA 验收报告仅包含静态检查/单元测试或缺少真实运行态证据，禁止冒充真机/全功能验收通过',
+          fixHint: '运行项目全功能检测机器人并输出包含真实运行态探针命令、runtimeEvidence、非零遥测或逐过程采样轨迹的 QA 报告',
+          evidence: {
+            triggers,
+            totalCommands: commandRecords.length,
+            staticOrUnitCommands: staticOrUnitCmds.length,
+            stepCount: stepNodes.length,
+            declaredPlatform: declaredPlatform || null,
+            declaredScope: declaredScope || null,
+            sampleCommands: staticOrUnitCmds.slice(0, 5).map((c) => c.command),
+          },
+        });
+      }
+    }
   }
 
   const summaryByCode = summarizeViolationsByCode(violations);
@@ -6841,6 +7462,823 @@ function runDeliveryQaReportGate({ root, auditDir, taskId, qaReports = [], audit
   };
 }
 
+const ROBOT_SCRIPT_EXT_RE = /\.(?:mjs|js|cjs|ts|py|ps1|sh|bat|cmd)$/i;
+const APP_PLATFORM_ALIAS = {
+  desktop: 'desktop',
+  windows: 'desktop',
+  'windows-desktop': 'desktop',
+  win32: 'desktop',
+  macos: 'desktop',
+  linux: 'desktop',
+  android: 'android',
+  mobile: 'android',
+  ios: 'android',
+  web: 'web',
+  browser: 'web',
+  server: 'server',
+  backend: 'server',
+};
+
+function readStudioProjectProfile(root) {
+  const rootAbs = resolve(root);
+  const profilePath = join(rootAbs, '.agents', 'studio-project.json');
+  if (!existsSync(profilePath)) return null;
+  try {
+    const lst = lstatSync(profilePath);
+    if (lst.isSymbolicLink()) return null;
+    const realRoot = realpathSafe(rootAbs);
+    const realFile = realpathSafe(profilePath);
+    const rel = relative(realRoot, realFile);
+    if (rel.startsWith('..') || isAbsolute(rel)) return null;
+    const parsed = JSON.parse(readFileSync(profilePath, 'utf8'));
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function tokenizeShellCommand(cmdStr) {
+  const s = String(cmdStr || '').trim();
+  const tokens = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = '';
+      } else if (ch === '\\' && quote === '"' && i + 1 < s.length && (s[i + 1] === '"' || s[i + 1] === '\\')) {
+        cur += s[++i];
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) {
+        tokens.push(cur);
+        cur = '';
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function normalizeAppPlatformName(raw) {
+  const k = String(raw || '').trim().toLowerCase();
+  return APP_PLATFORM_ALIAS[k] || null;
+}
+
+function inferRobotCommandPlatform(cmdStr) {
+  const s = String(cmdStr || '').toLowerCase();
+  const hits = [];
+  if (/(?:android|mobile|apk|adb)/.test(s)) hits.push('android');
+  if (/(?:desktop|windows|tauri|electron|win32)/.test(s)) hits.push('desktop');
+  if (/(?:\bweb\b|browser)/.test(s)) hits.push('web');
+  if (/(?:\bserver\b|backend)/.test(s)) hits.push('server');
+  return hits.length === 1 ? hits[0] : 'all';
+}
+
+function isStubOrEmptyRobotScript(content) {
+  const stripped = String(content || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(?<!:)\/\/.*$/gm, '')
+    .replace(/^[ \t]*(?:#|REM\b|::).*$/gim, '')
+    .replace(/\r?\n/g, '\n');
+  const lines = stripped
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const joined = lines.join('\n');
+  if (joined.length < 20) return true;
+  const meaningful = lines.filter(
+    (l) =>
+      !/^(?:import\b|export\b|['"]use strict['"];?|@echo\s+off|set\s+-[euo]|const\s+\w+\s*=\s*require\()/i.test(l),
+  );
+  if (meaningful.length === 0) return true;
+  const hasRealAction = meaningful.some(
+    (l) =>
+      !/^(?:console\.(?:log|info|warn)|print|echo|Write-Host|process\.exit|exit|pass|return\b|true\b)/i.test(l),
+  );
+  return !hasRealAction;
+}
+
+function extractScriptPathTokenFromCommand(cmdStr) {
+  const tokens = tokenizeShellCommand(cmdStr);
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok || tok.startsWith('-')) continue;
+    if (i === 0 && /^(?:node|node\.exe|tsx|python|python3|py|pwsh|pwsh\.exe|powershell|powershell\.exe|bash|sh|cmd|cmd\.exe|npm|pnpm|yarn|bun|npx)$/i.test(tok)) {
+      continue;
+    }
+    if (ROBOT_SCRIPT_EXT_RE.test(tok)) {
+      return tok;
+    }
+  }
+  return null;
+}
+
+function readPackageScripts(root) {
+  const pkgPath = join(root, 'package.json');
+  if (!existsSync(pkgPath)) return {};
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    return isPlainObject(pkg?.scripts) ? pkg.scripts : {};
+  } catch {
+    return {};
+  }
+}
+
+function validateRobotCommandEntry(root, cmdStr, pkgScripts, depth = 0) {
+  const trimmed = String(cmdStr || '').trim();
+  if (!trimmed) return { ok: false, reason: 'EMPTY_COMMAND' };
+  const skipHit = detectCliSkipFilter(trimmed);
+  if (skipHit) return { ok: false, reason: `CONTAINS_CLI_SKIP_FILTER:${skipHit.matched}` };
+  if (classifyAcceptanceCommand(trimmed) === 'STATIC_OR_UNIT') {
+    return { ok: false, reason: 'STATIC_OR_UNIT_COMMAND_NOT_ROBOT' };
+  }
+
+  const pkgExecM = /^(?:(?:npm|pnpm|yarn|bun)\s+(?:exec|dlx|x)|npx|bunx)\s+(?:--\s+)?([\s\S]+)$/i.exec(trimmed);
+  if (pkgExecM && depth < 3) {
+    return validateRobotCommandEntry(root, pkgExecM[1].trim(), pkgScripts, depth + 1);
+  }
+
+  const pkgRunM = /^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([A-Za-z0-9:._-]+)(?:\s|$)/i.exec(trimmed);
+  if (pkgRunM && depth < 3) {
+    const scriptName = pkgRunM[1];
+    if (!Object.prototype.hasOwnProperty.call(pkgScripts, scriptName)) {
+      return { ok: false, reason: `PACKAGE_SCRIPT_MISSING:${scriptName}` };
+    }
+    const targetCmd = String(pkgScripts[scriptName] || '').trim();
+    const nested = validateRobotCommandEntry(root, targetCmd, pkgScripts, depth + 1);
+    if (!nested.ok) {
+      return { ok: false, reason: `PACKAGE_SCRIPT_INVALID(${scriptName}):${nested.reason}` };
+    }
+    return { ok: true, resolvedScriptPath: nested.resolvedScriptPath || null, expandedCommand: targetCmd };
+  }
+
+  const scriptTok = extractScriptPathTokenFromCommand(trimmed);
+  if (scriptTok) {
+    const normTok = scriptTok.replace(/\\/g, '/').replace(/^\.\//, '');
+    const absScript = isAbsolute(scriptTok) ? resolve(scriptTok) : resolve(root, normTok);
+    const relFromRoot = relative(resolve(root), absScript);
+    if (relFromRoot.startsWith('..') || isAbsolute(relFromRoot)) {
+      return { ok: false, reason: `SCRIPT_PATH_OUTSIDE_PROJECT:${scriptTok}` };
+    }
+    if (!existsSync(absScript)) {
+      return { ok: false, reason: `SCRIPT_FILE_MISSING:${normTok}` };
+    }
+    let st;
+    try {
+      st = statSync(absScript);
+    } catch {
+      return { ok: false, reason: `SCRIPT_UNREADABLE:${normTok}` };
+    }
+    if (!st.isFile()) {
+      return { ok: false, reason: `SCRIPT_NOT_A_FILE:${normTok}` };
+    }
+    let content = '';
+    try {
+      content = readFileSync(absScript, 'utf8');
+    } catch {
+      return { ok: false, reason: `SCRIPT_UNREADABLE:${normTok}` };
+    }
+    if (isStubOrEmptyRobotScript(content)) {
+      return { ok: false, reason: `EMPTY_OR_STUB_ROBOT_SCRIPT:${normTok}` };
+    }
+    return { ok: true, resolvedScriptPath: normTok };
+  }
+
+  if (classifyAcceptanceCommand(trimmed) === 'RUNTIME_PROBE') {
+    return { ok: true, resolvedScriptPath: null };
+  }
+  return { ok: false, reason: 'NOT_A_RECOGNIZED_RUNTIME_ROBOT_COMMAND' };
+}
+
+export function inspectProjectFullAcceptRobot(projectDir, profileOverride = null) {
+  const root = resolve(projectDir);
+  const profile = profileOverride || readStudioProjectProfile(root);
+  const rawEntries = [];
+  const seenKey = new Set();
+
+  const pushRaw = (cmd, platform, source) => {
+    const text = typeof cmd === 'string' ? cmd.trim() : '';
+    const plat = platform || inferRobotCommandPlatform(text);
+    const key = `${plat}::${text}`;
+    if (seenKey.has(key)) return;
+    seenKey.add(key);
+    rawEntries.push({ command: text, platform: plat, source });
+  };
+
+  if (isPlainObject(profile?.commands)) {
+    const robotCfg = profile.commands.robot;
+    if (typeof robotCfg === 'string') {
+      pushRaw(robotCfg, null, 'commands.robot');
+    } else if (Array.isArray(robotCfg)) {
+      for (const item of robotCfg) pushRaw(item, null, 'commands.robot');
+    } else if (isPlainObject(robotCfg)) {
+      for (const [k, v] of Object.entries(robotCfg)) {
+        const lk = String(k || '').toLowerCase();
+        const plat = lk === 'all' || lk === 'general' ? 'all' : normalizeAppPlatformName(lk);
+        if (!plat) continue;
+        if (typeof v === 'string') pushRaw(v, plat, `commands.robot.${k}`);
+        else if (Array.isArray(v)) {
+          for (const item of v) pushRaw(item, plat, `commands.robot.${k}`);
+        }
+      }
+    }
+
+    const fullAcceptCfg = profile.commands.fullAccept;
+    if (typeof fullAcceptCfg === 'string') pushRaw(fullAcceptCfg, null, 'commands.fullAccept');
+    else if (Array.isArray(fullAcceptCfg)) {
+      for (const item of fullAcceptCfg) pushRaw(item, null, 'commands.fullAccept');
+    }
+
+    const acceptCfg = profile.commands.accept;
+    if (typeof acceptCfg === 'string') pushRaw(acceptCfg, null, 'commands.accept');
+    else if (Array.isArray(acceptCfg)) {
+      for (const item of acceptCfg) pushRaw(item, null, 'commands.accept');
+    }
+
+    const byPlatCfg = profile.commands.fullAcceptByPlatform;
+    if (isPlainObject(byPlatCfg)) {
+      for (const [k, v] of Object.entries(byPlatCfg)) {
+        const plat = normalizeAppPlatformName(k);
+        if (!plat) continue;
+        if (typeof v === 'string') pushRaw(v, plat, `commands.fullAcceptByPlatform.${k}`);
+        else if (Array.isArray(v)) {
+          for (const item of v) pushRaw(item, plat, `commands.fullAcceptByPlatform.${k}`);
+        }
+      }
+    }
+  }
+
+  const pkgScripts = readPackageScripts(root);
+  const validEntries = [];
+  const invalidEntries = [];
+  const byPlatform = { all: [], desktop: [], android: [], web: [], server: [] };
+
+  for (const entry of rawEntries) {
+    const check = validateRobotCommandEntry(root, entry.command, pkgScripts);
+    if (check.ok) {
+      const validItem = {
+        ...entry,
+        ...(check.resolvedScriptPath ? { scriptPath: check.resolvedScriptPath } : {}),
+        ...(check.expandedCommand ? { expandedCommand: check.expandedCommand } : {}),
+      };
+      validEntries.push(validItem);
+      const bucket = byPlatform[entry.platform] || byPlatform.all;
+      bucket.push(validItem);
+    } else {
+      invalidEntries.push({ ...entry, reason: check.reason });
+    }
+  }
+
+  return {
+    configured: rawEntries.length > 0,
+    totalConfigured: rawEntries.length,
+    validEntries,
+    invalidEntries,
+    byPlatform,
+  };
+}
+
+function hasReleaseOrCandidateBuildCommand(profile) {
+  if (!isPlainObject(profile?.commands)) return false;
+  for (const key of ['release', 'candidateBuild']) {
+    const v = profile.commands[key];
+    if (typeof v === 'string' && v.trim()) return true;
+    if (Array.isArray(v) && v.some((x) => typeof x === 'string' && x.trim())) return true;
+  }
+  return false;
+}
+
+function detectProjectApplicationPlatforms(root, profile = null) {
+  const plats = new Set();
+  for (const p of probePlatformsFromRepo(root)) {
+    const norm = normalizeAppPlatformName(p);
+    if (norm) plats.add(norm);
+  }
+  if (existsSync(join(root, 'apps', 'desktop')) || existsSync(join(root, 'electron'))) plats.add('desktop');
+  if (existsSync(join(root, 'apps', 'android')) || existsSync(join(root, 'apps', 'android_app'))) plats.add('android');
+  if (existsSync(join(root, 'Dockerfile')) || existsSync(join(root, 'docker-compose.yml'))) plats.add('server');
+
+  if (isPlainObject(profile)) {
+    for (const arr of [profile.platforms, profile.targetPlatforms]) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        const norm = normalizeAppPlatformName(item);
+        if (norm) plats.add(norm);
+      }
+    }
+    const stack = Array.isArray(profile.techStack) ? profile.techStack.map((x) => String(x || '').toLowerCase()) : [];
+    if (stack.some((t) => /(?:tauri|electron|flutter|webview|wpf|winforms|qt|win32)/i.test(t))) plats.add('desktop');
+    if (stack.some((t) => /(?:android|kotlin|jetpack|adb|apk)/i.test(t))) plats.add('android');
+    if (stack.some((t) => /(?:react|vue|svelte|next\.js|nuxt|browser|web\b)/i.test(t))) plats.add('web');
+    if (stack.some((t) => /(?:express|fastify|nestjs|fastapi|django|flask|spring|backend|server)/i.test(t))) plats.add('server');
+
+    const byPlat = profile?.commands?.fullAcceptByPlatform;
+    if (isPlainObject(byPlat)) {
+      for (const [k, v] of Object.entries(byPlat)) {
+        const norm = normalizeAppPlatformName(k);
+        if (norm && ((typeof v === 'string' && v.trim()) || (Array.isArray(v) && v.some((x) => String(x || '').trim())))) {
+          plats.add(norm);
+        }
+      }
+    }
+    if (isPlainObject(profile?.commands?.robot)) {
+      for (const [k, v] of Object.entries(profile.commands.robot)) {
+        const norm = normalizeAppPlatformName(k);
+        if (norm && ((typeof v === 'string' && v.trim()) || (Array.isArray(v) && v.some((x) => String(x || '').trim())))) {
+          plats.add(norm);
+        }
+      }
+    }
+  }
+  return [...plats];
+}
+
+function resolveProjectRobotRequirement(root, override = undefined) {
+  const profile = readStudioProjectProfile(root);
+  const robotReadiness = inspectProjectFullAcceptRobot(root, profile);
+  const appPlatforms = detectProjectApplicationPlatforms(root, profile);
+  const hasReleaseOrCandidate = hasReleaseOrCandidateBuildCommand(profile);
+  const required =
+    override === true ||
+    (override !== false &&
+      Boolean(profile) &&
+      (robotReadiness.configured || appPlatforms.length > 0 || hasReleaseOrCandidate));
+  return { profile, robotReadiness, appPlatforms, hasReleaseOrCandidate, required };
+}
+
+function hasRealAndroidDeviceEvidence(doc) {
+  if (!doc || typeof doc !== 'object') return false;
+  const visited = new WeakSet();
+  let hasRealDeviceSerial = false;
+  let hasRuntimeSignal = false;
+  const isAndroidDoc =
+    isPlainObject(doc) &&
+    ((typeof doc.platform === 'string' && /android/i.test(doc.platform)) ||
+      (Array.isArray(doc.coveredPlatforms) && doc.coveredPlatforms.some((p) => /android/i.test(String(p || '')))));
+
+  const scan = (node, inheritedPass) => {
+    if (!node || typeof node !== 'object' || visited.has(node)) return;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) scan(item, inheritedPass);
+      return;
+    }
+    const claimedPass = resolveNodeClaimedPass(node, inheritedPass);
+    const skipped =
+      node.skipped === true ||
+      node.isSkipped === true ||
+      node.bypassed === true ||
+      node.executed === false ||
+      node.ran === false ||
+      node.tested === false;
+    if (!claimedPass || skipped) return;
+
+    if (hasPositiveViewportOrGfxMetric(node)) {
+      hasRuntimeSignal = true;
+    }
+    for (const evKey of ['runtimeEvidence', 'runtimeProof', 'deviceEvidence']) {
+      const evObj = node[evKey];
+      if (isPlainObject(evObj)) {
+        for (const [ek, ev] of Object.entries(evObj)) {
+          if (ANDROID_STRICT_DEVICE_KEYS.has(ek) && isNonPlaceholderString(ev)) {
+            hasRealDeviceSerial = true;
+          }
+          if (ek === 'deviceId' && isAndroidDoc && isNonPlaceholderString(ev)) {
+            hasRealDeviceSerial = true;
+          }
+        }
+        if (hasPositiveRuntimeEvidenceObject(evObj)) hasRuntimeSignal = true;
+      }
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (ANDROID_STRICT_DEVICE_KEYS.has(k) && isNonPlaceholderString(v)) {
+        hasRealDeviceSerial = true;
+      }
+      if (k === 'deviceId' && isAndroidDoc && isNonPlaceholderString(v)) {
+        hasRealDeviceSerial = true;
+      }
+      if (RUNTIME_TELEMETRY_POS_KEYS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        hasRuntimeSignal = true;
+      }
+      if (
+        (k === 'command' || k === 'cmd') &&
+        typeof v === 'string' &&
+        /(?:\badb\b(?:\s+-s\s+\S+)?\s+(?:shell|install|am\s+instrument|dumpsys|uiautomator)\b|\b(?::[\w:-]+:)?connected[A-Za-z0-9_]*AndroidTest\b)/i.test(v)
+      ) {
+        hasRuntimeSignal = true;
+      }
+      if (v && typeof v === 'object') scan(v, claimedPass);
+    }
+  };
+  scan(doc, resolveNodeClaimedPass(doc, true));
+  return hasRealDeviceSerial && hasRuntimeSignal;
+}
+
+const RECEIPT_FUTURE_SKEW_MS = 5_000;
+
+function extractReceiptQaReportPaths(rDoc, rootAbs) {
+  const raw = [];
+  if (Array.isArray(rDoc?.qaReportPaths)) {
+    for (const p of rDoc.qaReportPaths) {
+      if (typeof p === 'string' && p.trim()) raw.push(p.trim());
+    }
+  }
+  for (const k of ['qaReportPath', 'reportPath']) {
+    if (typeof rDoc?.[k] === 'string' && rDoc[k].trim()) raw.push(rDoc[k].trim());
+  }
+  return [...new Set(raw.map((p) => (isAbsolute(p) ? resolve(p) : resolve(rootAbs, p))))];
+}
+
+function commandMatchesRegisteredRobot(cmdStr, validRobotEntries = []) {
+  const norm = String(cmdStr || '').trim().replace(/\s+/g, ' ');
+  if (!norm || !Array.isArray(validRobotEntries) || validRobotEntries.length === 0) return false;
+  for (const entry of validRobotEntries) {
+    const regCmd = String(entry?.command || '').trim().replace(/\s+/g, ' ');
+    if (regCmd && (norm === regCmd || norm.startsWith(`${regCmd} `))) return true;
+    const expCmd = String(entry?.expandedCommand || '').trim().replace(/\s+/g, ' ');
+    if (expCmd && (norm === expCmd || norm.startsWith(`${expCmd} `))) return true;
+    const scriptRel = String(entry?.scriptPath || '').trim().replace(/\\/g, '/');
+    if (scriptRel && norm.replace(/\\/g, '/').includes(scriptRel)) return true;
+  }
+  return false;
+}
+
+function validateRuntimeReceiptCore(
+  rDoc,
+  {
+    root,
+    auditDir = '',
+    passDoc = null,
+    currentHashes = null,
+    maxSourceMtimeMs = 0,
+    qaAuditOptions = {},
+    mode = 'binding',
+    validRobotEntries = [],
+    nowMs = Date.now(),
+  } = {},
+) {
+  const rootAbs = resolve(root);
+  if (!isPlainObject(rDoc)) return { ok: false, reason: 'RECEIPT_NON_OBJECT' };
+  if (
+    rDoc.ok !== true ||
+    Number(rDoc.exitCode) !== 0 ||
+    rDoc.invalidated === true ||
+    Boolean(rDoc.abortedSignal) ||
+    rDoc.timedOut === true ||
+    rDoc.fatalOutputHit === true
+  ) {
+    return { ok: false, reason: 'RECEIPT_NOT_PASS_OR_ABORTED' };
+  }
+
+  let verifiedAtMs = 0;
+  if (rDoc.verifiedAtMs !== undefined && rDoc.verifiedAtMs !== null) {
+    const ts = Number(rDoc.verifiedAtMs);
+    if (!Number.isFinite(ts) || ts <= 0) {
+      return { ok: false, reason: 'RECEIPT_INVALID_TIMESTAMP' };
+    }
+    if (ts > nowMs + RECEIPT_FUTURE_SKEW_MS) {
+      return { ok: false, reason: 'RECEIPT_FUTURE_TIMESTAMP' };
+    }
+    verifiedAtMs = ts;
+  }
+  if (typeof rDoc.verifiedAt === 'string' && rDoc.verifiedAt.trim()) {
+    const parsedIso = Date.parse(rDoc.verifiedAt);
+    if (Number.isFinite(parsedIso) && parsedIso > nowMs + RECEIPT_FUTURE_SKEW_MS) {
+      return { ok: false, reason: 'RECEIPT_FUTURE_TIMESTAMP' };
+    }
+    if (!verifiedAtMs && Number.isFinite(parsedIso) && parsedIso > 0) {
+      verifiedAtMs = parsedIso;
+    }
+  }
+
+  const hasManifest = typeof rDoc.manifestSha256 === 'string' && rDoc.manifestSha256.trim().length >= 8;
+  if (hasManifest && passDoc?.manifestSha256 && rDoc.manifestSha256 !== passDoc.manifestSha256) {
+    return { ok: false, reason: 'RECEIPT_MANIFEST_DRIFT' };
+  }
+  if (isPlainObject(rDoc.frozenFiles) && currentHashes && diffHashMaps(rDoc.frozenFiles, currentHashes).drifted.length > 0) {
+    return { ok: false, reason: 'RECEIPT_FROZEN_FILES_DRIFT' };
+  }
+  if (!hasManifest && verifiedAtMs > 0 && maxSourceMtimeMs > 0 && maxSourceMtimeMs > verifiedAtMs + 1500) {
+    return { ok: false, reason: 'RECEIPT_STALE_SOURCE_DRIFT' };
+  }
+  const hasFreshnessBinding =
+    hasManifest ||
+    (typeof rDoc.treeDigest === 'string' && rDoc.treeDigest.trim().length >= 8) ||
+    (typeof rDoc.integritySig === 'string' && rDoc.integritySig.trim().length >= 8) ||
+    (typeof rDoc.signature === 'string' && rDoc.signature.trim().length >= 8);
+  if (!hasFreshnessBinding) {
+    return { ok: false, reason: 'RECEIPT_MISSING_FRESHNESS_BINDING' };
+  }
+
+  for (const key of ['command', 'cmd', 'execCommand', 'verifyCommand']) {
+    if (!Object.prototype.hasOwnProperty.call(rDoc, key)) continue;
+    const val = rDoc[key];
+    const validVal =
+      (typeof val === 'string' && val.trim().length > 0) ||
+      (Array.isArray(val) && val.length > 0 && val.some((x) => typeof x === 'string' && x.trim().length > 0));
+    if (!validVal) {
+      return { ok: false, reason: 'RECEIPT_EMPTY_COMMAND' };
+    }
+  }
+
+  const cmdItems = extractCommandStringsFromNode(rDoc, 'receipt');
+  const effectiveMode = mode === 'full-accept' || /^full-accept$/i.test(String(rDoc.scope || '').trim()) ? 'full-accept' : 'binding';
+  if (effectiveMode === 'full-accept' && cmdItems.length === 0) {
+    return { ok: false, reason: 'RECEIPT_MISSING_COMMAND' };
+  }
+
+  for (const rc of cmdItems) {
+    const skipHit = detectCliSkipFilter(rc.command);
+    if (skipHit) {
+      return { ok: false, reason: `RECEIPT_COMMAND_HAS_CLI_SKIP_FILTER:${skipHit.matched}`, command: rc.command };
+    }
+    const kind = classifyAcceptanceCommand(rc.command);
+    if (kind === 'STATIC_OR_UNIT') {
+      return { ok: false, reason: 'RECEIPT_COMMAND_IS_STATIC_OR_UNIT', command: rc.command };
+    }
+    if (NOOP_SHELL_CMD_RE.test(rc.command)) {
+      return { ok: false, reason: 'RECEIPT_COMMAND_IS_NOOP_SHELL', command: rc.command };
+    }
+  }
+
+  const primaryCmd = cmdItems[0]?.command || '';
+  if (effectiveMode === 'full-accept') {
+    const primaryKind = classifyAcceptanceCommand(primaryCmd);
+    if (primaryKind !== 'RUNTIME_PROBE' && !commandMatchesRegisteredRobot(primaryCmd, validRobotEntries)) {
+      return { ok: false, reason: 'RECEIPT_COMMAND_NOT_RUNTIME_PROBE', command: primaryCmd };
+    }
+  }
+
+  if (isPlainObject(rDoc.qaAudit) && (rDoc.qaAudit.ok !== true || Number(rDoc.qaAudit.violationCount ?? 0) > 0)) {
+    return { ok: false, reason: 'RECEIPT_QA_AUDIT_FAILED', command: primaryCmd };
+  }
+
+  const resolvedReportPaths = extractReceiptQaReportPaths(rDoc, rootAbs);
+  const loadedQaDocs = [];
+  if (resolvedReportPaths.length > 0) {
+    const missingReports = resolvedReportPaths.filter((p) => !existsSync(p));
+    if (missingReports.length > 0) {
+      return { ok: false, reason: `RECEIPT_QA_REPORT_MISSING:${missingReports.join(',')}`, command: primaryCmd };
+    }
+    for (const rp of resolvedReportPaths) {
+      let linkedDoc;
+      try {
+        linkedDoc = JSON.parse(readFileSync(rp, 'utf8'));
+      } catch {
+        return { ok: false, reason: `RECEIPT_QA_REPORT_INVALID_JSON:${rp}`, command: primaryCmd };
+      }
+      if (!isPlainObject(linkedDoc)) {
+        return { ok: false, reason: `RECEIPT_QA_REPORT_NON_OBJECT:${rp}`, command: primaryCmd };
+      }
+      if (isQaReportExplicitlyFailed(linkedDoc)) {
+        return { ok: false, reason: `RECEIPT_QA_REPORT_NOT_PASSED:${rp}`, command: primaryCmd };
+      }
+      loadedQaDocs.push(linkedDoc);
+    }
+    const liveQaAudit = auditQaReport({
+      reportPaths: resolvedReportPaths,
+      projectDir: rootAbs,
+      auditDir,
+      options: { ...qaAuditOptions, requireStructuredRuntimeEvidence: true },
+    });
+    if (!liveQaAudit.ok || liveQaAudit.violationCount > 0) {
+      return {
+        ok: false,
+        reason: `RECEIPT_QA_REPORT_FAKE_GREEN:${Object.keys(liveQaAudit.summaryByCode).join(',') || liveQaAudit.code}`,
+        command: primaryCmd,
+      };
+    }
+  } else if (effectiveMode === 'full-accept') {
+    if (Number(rDoc.schema || 0) < 4) {
+      return { ok: false, reason: 'RECEIPT_LEGACY_SCHEMA_REQUIRES_VERIFIED_QA_REPORT', command: primaryCmd };
+    }
+    const selfDoc = { ...rDoc, scope: 'full-accept' };
+    delete selfDoc.qaAudit;
+    const selfAudit = auditQaReport({
+      reports: [{ source: 'receipt-inline', data: selfDoc }],
+      projectDir: rootAbs,
+      auditDir,
+      options: { ...qaAuditOptions, requireStructuredRuntimeEvidence: true },
+    });
+    if (!selfAudit.ok || selfAudit.violationCount > 0) {
+      return {
+        ok: false,
+        reason: `RECEIPT_MISSING_VERIFIED_QA_EVIDENCE:${Object.keys(selfAudit.summaryByCode).join(',') || selfAudit.code}`,
+        command: primaryCmd,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    command: primaryCmd,
+    verifiedAtMs,
+    resolvedReportPaths,
+    loadedQaDocs,
+  };
+}
+
+function evaluateFullAcceptRobotReceipts({
+  root,
+  auditDir,
+  passDoc,
+  currentHashes,
+  impactedPlatforms = [],
+  validRobotEntries = [],
+  qaAuditOptions = {},
+}) {
+  const rootAbs = resolve(root);
+  const dirs = [...new Set([resolve(auditDir), join(rootAbs, '.audit')].filter((d) => existsSync(d)))];
+  const candidateFiles = [];
+  const seenFiles = new Set();
+  for (const d of dirs) {
+    let names = [];
+    try {
+      names = readdirSync(d);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (!/^runtime-verify-full-accept(?:-[a-z0-9_-]+)?\.json$/i.test(name)) continue;
+      const full = join(d, name);
+      const key = normalizePathKey(full);
+      if (seenFiles.has(key)) continue;
+      seenFiles.add(key);
+      let st;
+      try {
+        st = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      candidateFiles.push({ path: full, name, mtimeMs: st.mtimeMs });
+    }
+  }
+
+  if (candidateFiles.length === 0) {
+    return {
+      ok: false,
+      code: 'DELIVERY_MISSING_OR_INVALID_FULL_ACCEPT_RECEIPT',
+      validReceipts: [],
+      rejectedReceipts: [],
+      coveredPlatforms: new Set(),
+      coversPlatform: () => false,
+      reason: '缺少全功能检测机器人真回执 (.audit/runtime-verify-full-accept*.json)，禁止签发交付合格',
+    };
+  }
+
+  let maxSourceMtimeMs = 0;
+  for (const rel of Object.keys(currentHashes || {})) {
+    try {
+      const m = statSync(join(rootAbs, rel)).mtimeMs;
+      if (m > maxSourceMtimeMs) maxSourceMtimeMs = m;
+    } catch {}
+  }
+
+  const validReceipts = [];
+  const rejectedReceipts = [];
+  const coveredPlatforms = new Set();
+  const nowMs = Date.now();
+
+  for (const fileItem of candidateFiles) {
+    let rDoc;
+    try {
+      rDoc = JSON.parse(readFileSync(fileItem.path, 'utf8'));
+    } catch {
+      rejectedReceipts.push({ path: fileItem.path, reason: 'RECEIPT_INVALID_JSON' });
+      continue;
+    }
+    const coreCheck = validateRuntimeReceiptCore(rDoc, {
+      root: rootAbs,
+      auditDir,
+      passDoc,
+      currentHashes,
+      maxSourceMtimeMs,
+      qaAuditOptions,
+      mode: 'full-accept',
+      validRobotEntries,
+      nowMs,
+    });
+    if (!coreCheck.ok) {
+      rejectedReceipts.push({
+        path: fileItem.path,
+        reason: coreCheck.reason,
+        ...(coreCheck.command ? { command: coreCheck.command } : {}),
+      });
+      continue;
+    }
+
+    const cmdStr = coreCheck.command;
+    const recPlatforms = new Set();
+    const platStr = typeof rDoc.platform === 'string' ? rDoc.platform.trim().toLowerCase() : '';
+    if (platStr === 'full-accept') {
+      recPlatforms.add('all');
+    } else if (platStr.startsWith('full-accept-')) {
+      const norm = normalizeAppPlatformName(platStr.slice('full-accept-'.length));
+      if (norm) recPlatforms.add(norm);
+    } else {
+      const norm = normalizeAppPlatformName(platStr);
+      if (norm) recPlatforms.add(norm);
+    }
+    if (Array.isArray(rDoc.coveredPlatforms)) {
+      for (const cp of rDoc.coveredPlatforms) {
+        const norm = normalizeAppPlatformName(cp);
+        if (norm) recPlatforms.add(norm);
+      }
+    }
+    const inferredPlat = inferRobotCommandPlatform(cmdStr);
+    if (inferredPlat !== 'all') recPlatforms.add(inferredPlat);
+
+    const androidEvidenceOk =
+      rDoc.androidRuntimeEvidenceOk !== false &&
+      (coreCheck.loadedQaDocs.some((d) => hasRealAndroidDeviceEvidence(d)) || hasRealAndroidDeviceEvidence(rDoc));
+
+    for (const p of recPlatforms) coveredPlatforms.add(p);
+    validReceipts.push({
+      path: fileItem.path,
+      schema: rDoc.schema || null,
+      command: cmdStr,
+      platform: rDoc.platform || null,
+      coveredPlatforms: [...recPlatforms],
+      qaReportPaths: coreCheck.resolvedReportPaths,
+      androidRuntimeEvidenceOk: androidEvidenceOk,
+      verifiedAtMs: coreCheck.verifiedAtMs || fileItem.mtimeMs,
+    });
+  }
+
+  if (validReceipts.length === 0) {
+    return {
+      ok: false,
+      code: 'DELIVERY_MISSING_OR_INVALID_FULL_ACCEPT_RECEIPT',
+      validReceipts: [],
+      rejectedReceipts,
+      coveredPlatforms,
+      coversPlatform: () => false,
+      reason: `全功能检测机器人回执全部无效或未通过反假绿终审 (${rejectedReceipts.map((r) => `${basename(r.path)}:${r.reason}`).join('; ')})`,
+    };
+  }
+
+  const coversPlatform = (plat) => {
+    const norm = normalizeAppPlatformName(plat);
+    if (!norm) return validReceipts.length > 0;
+    if (norm === 'android') {
+      return validReceipts.some(
+        (r) =>
+          (r.coveredPlatforms.includes('android') || r.coveredPlatforms.includes('all')) &&
+          r.androidRuntimeEvidenceOk === true,
+      );
+    }
+    return coveredPlatforms.has(norm) || coveredPlatforms.has('all');
+  };
+
+  const requiredAppPlatforms = [...new Set(impactedPlatforms.map(normalizeAppPlatformName).filter(Boolean))];
+  const uncoveredAppPlatforms = requiredAppPlatforms.filter((plat) => !coversPlatform(plat));
+  if (uncoveredAppPlatforms.length > 0) {
+    const hasMissingAndroid = uncoveredAppPlatforms.includes('android');
+    return {
+      ok: false,
+      code: 'DELIVERY_MISSING_OR_INVALID_FULL_ACCEPT_RECEIPT',
+      validReceipts,
+      rejectedReceipts,
+      coveredPlatforms,
+      uncoveredAppPlatforms,
+      coversPlatform,
+      reason: hasMissingAndroid
+        ? `受影响应用平台未获有效全功能回执覆盖 (${uncoveredAppPlatforms.join(', ')})，且 Android 端必须具备真实设备标识与运行证据（严禁仅凭布尔开关放行）`
+        : `受影响应用平台未获有效全功能检测机器人回执覆盖 (${uncoveredAppPlatforms.join(', ')})`,
+    };
+  }
+
+  return {
+    ok: true,
+    validReceipts,
+    rejectedReceipts,
+    coveredPlatforms,
+    coversPlatform,
+    summary: {
+      ok: true,
+      validReceiptCount: validReceipts.length,
+      receipts: validReceipts.map((r) => ({
+        path: r.path,
+        schema: r.schema,
+        command: r.command,
+        coveredPlatforms: r.coveredPlatforms,
+        androidRuntimeEvidenceOk: r.androidRuntimeEvidenceOk,
+      })),
+    },
+  };
+}
+
 export function auditOrBootstrapVerifySkill({
   projectDir,
   appName = '',
@@ -6850,9 +8288,27 @@ export function auditOrBootstrapVerifySkill({
   updateOnDrift = false,
   scanFakeGreenScripts = true,
   scriptPaths = [],
+  requireRobot = false,
 }) {
   if (!projectDir) throw new Error('VERIFY_SKILL_PROJECT_REQUIRED');
   const root = resolve(projectDir);
+  const { robotReadiness, appPlatforms, required: shouldRequireRobot } = resolveProjectRobotRequirement(
+    root,
+    requireRobot ? true : undefined,
+  );
+  const buildMissingRobotFailure = (basePayload) => ({
+    ...basePayload,
+    ok: false,
+    code: 'MISSING_FULL_ACCEPT_ROBOT',
+    robotReadiness,
+    appPlatforms,
+    reason:
+      robotReadiness.invalidEntries.length > 0
+        ? `已登记的全功能检测机器人配置无效 (${robotReadiness.invalidEntries.map((x) => `${x.command}:${x.reason}`).join('; ')})`
+        : '应用型项目缺少有效的全功能检测机器人配置 (commands.robot / commands.fullAccept)',
+    fixHint:
+      '请在 .agents/studio-project.json 的 commands.robot 或 commands.fullAccept 中登记真实存在、非空壳且非纯单测的全功能检测机器人脚本并落地对应脚本文件。',
+  });
   const resolvedApp =
     appName ||
     basename(root)
@@ -6898,7 +8354,7 @@ export function auditOrBootstrapVerifySkill({
 
   if (!existsSync(skillMdPath)) {
     if (!bootstrapIfMissing) {
-      return { ok: false, exists: false, code: 'VERIFY_SKILL_MISSING', detectedEntry };
+      return { ok: false, exists: false, code: 'VERIFY_SKILL_MISSING', detectedEntry, robotReadiness };
     }
     mkdirSync(join(skillDir, 'features'), { recursive: true });
     mkdirSync(dirname(helperScriptAbs), { recursive: true });
@@ -6950,7 +8406,7 @@ export function auditOrBootstrapVerifySkill({
         'utf8',
       );
     }
-    return {
+    const bootResult = {
       ok: true,
       exists: true,
       bootstrapped: true,
@@ -6958,7 +8414,12 @@ export function auditOrBootstrapVerifySkill({
       featureMapPath,
       helperScriptRel,
       detectedEntry,
+      robotReadiness,
     };
+    if (shouldRequireRobot && robotReadiness.validEntries.length === 0) {
+      return buildMissingRobotFailure(bootResult);
+    }
+    return bootResult;
   }
 
   const skillText = readFileSync(skillMdPath, 'utf8');
@@ -7015,9 +8476,10 @@ export function auditOrBootstrapVerifySkill({
         featureMapPath,
         helperScriptRel,
         scriptAudit,
+        robotReadiness,
       };
     }
-    return {
+    const updatedRes = {
       ok: true,
       exists: true,
       updated: true,
@@ -7026,7 +8488,12 @@ export function auditOrBootstrapVerifySkill({
       featureMapPath,
       helperScriptRel,
       ...(scriptAudit ? { scriptAudit } : {}),
+      robotReadiness,
     };
+    if (shouldRequireRobot && robotReadiness.validEntries.length === 0) {
+      return buildMissingRobotFailure(updatedRes);
+    }
+    return updatedRes;
   }
 
   const scriptAudit = scanFakeGreenScripts ? scanVerifyScriptsForFakeGreen({ projectDir: root, scriptPaths }) : null;
@@ -7040,6 +8507,7 @@ export function auditOrBootstrapVerifySkill({
       featureMapPath,
       helperScriptRel: existsSync(helperScriptAbs) ? helperScriptRel : null,
       ...(scriptAudit ? { scriptAudit } : {}),
+      robotReadiness,
     };
   }
 
@@ -7053,10 +8521,11 @@ export function auditOrBootstrapVerifySkill({
       featureMapPath,
       helperScriptRel: existsSync(helperScriptAbs) ? helperScriptRel : null,
       scriptAudit,
+      robotReadiness,
     };
   }
 
-  return {
+  const okRes = {
     ok: true,
     exists: true,
     code: 'OK',
@@ -7065,7 +8534,12 @@ export function auditOrBootstrapVerifySkill({
     featureMapPath,
     helperScriptRel: existsSync(helperScriptAbs) ? helperScriptRel : null,
     ...(scriptAudit ? { scriptAudit } : {}),
+    robotReadiness,
   };
+  if (shouldRequireRobot && robotReadiness.validEntries.length === 0) {
+    return buildMissingRobotFailure(okRes);
+  }
+  return okRes;
 }
 
 export function buildBossDeliveryReport({
@@ -9861,7 +11335,7 @@ function runScriptLevelMutationProbe({
       );
       const env = { ...process.env };
       delete env.NODE_TEST_CONTEXT;
-      const r = spawnSync(cmd0, mappedArgs, { cwd: mutSb, env, encoding: 'utf8', windowsHide: true, timeout: 20_000 });
+      const r = spawnCommandCrossPlatform(cmd0, mappedArgs, { cwd: mutSb, env, encoding: 'utf8', windowsHide: true, timeout: 20_000 });
       return { status: r.status ?? 1, triggered: existsSync(trigFile), survived: (r.status ?? 1) === 0 };
     };
 
@@ -11984,7 +13458,7 @@ function verifyEntrypointCounterfactualReintroductionInSandbox({
       remappedCommand = [passDoc.command[0], ...mappedArgs];
       const env = { ...process.env };
       delete env.NODE_TEST_CONTEXT;
-      const testRun = spawnSync(passDoc.command[0], mappedArgs, {
+      const testRun = spawnCommandCrossPlatform(passDoc.command[0], mappedArgs, {
         cwd: sb,
         env,
         encoding: 'utf8',
@@ -14149,7 +15623,7 @@ function runSandboxOutputMutationProbe({
       } else {
         delete env.NODE_V8_COVERAGE;
       }
-      const r = spawnSync(cmd0, mappedArgs, { cwd: mutSb, env, encoding: 'utf8', windowsHide: true, timeout: 15_000 });
+      const r = spawnCommandCrossPlatform(cmd0, mappedArgs, { cwd: mutSb, env, encoding: 'utf8', windowsHide: true, timeout: 15_000 });
       return { status: r.status ?? 1, triggered: existsSync(trigFile), survived: (r.status ?? 1) === 0 };
     };
 
@@ -15269,7 +16743,7 @@ function verifyRequirementCounterfactualReintroductionInSandbox({
       remappedCommand = [passDoc.command[0], ...mappedArgs];
       const env = { ...process.env };
       delete env.NODE_TEST_CONTEXT;
-      const testRun = spawnSync(passDoc.command[0], mappedArgs, { cwd: sb, env, encoding: 'utf8', windowsHide: true, timeout: 15_000 });
+      const testRun = spawnCommandCrossPlatform(passDoc.command[0], mappedArgs, { cwd: sb, env, encoding: 'utf8', windowsHide: true, timeout: 15_000 });
       if (testRun.status !== 0 && !testRun.error) {
         return { verified: true, blockedBy: 'test_suite', reintroducedExitCode: testRun.status ?? 1, checkedAt: new Date().toISOString() };
       }
@@ -15537,14 +17011,18 @@ export function loadAndVerifyRequirementBindingManifest({
         }
         try {
           const rDoc = JSON.parse(readFileSync(abs, 'utf8'));
-          const hasValidDigestOrSig =
-            (typeof rDoc?.treeDigest === 'string' && rDoc.treeDigest.trim().length >= 8) ||
-            (typeof rDoc?.manifestSha256 === 'string' && rDoc.manifestSha256.trim().length >= 8) ||
-            (typeof rDoc?.signature === 'string' && rDoc.signature.trim().length >= 8);
-          const manifestMatches =
-            !rDoc?.manifestSha256 || !passDoc?.manifestSha256 || rDoc.manifestSha256 === passDoc.manifestSha256;
-          if (rDoc?.ok !== true || Number(rDoc?.exitCode) !== 0 || !hasValidDigestOrSig || !manifestMatches) {
-            itemErrors.push(`runtimeReceipt 校验失败 (需 ok=true, exitCode=0 且含有效 treeDigest/signature): ${rp}`);
+          const receiptMode = /^runtime-verify-full-accept(?:-[a-z0-9_-]+)?\.json$/i.test(basename(abs))
+            ? 'full-accept'
+            : 'binding';
+          const coreCheck = validateRuntimeReceiptCore(rDoc, {
+            root: rootAbs,
+            auditDir,
+            passDoc,
+            currentHashes: frozenFiles,
+            mode: receiptMode,
+          });
+          if (!coreCheck.ok) {
+            itemErrors.push(`runtimeReceipt 校验失败 (${coreCheck.reason}): ${rp}`);
             receiptAllOk = false;
           }
         } catch {
@@ -15627,6 +17105,7 @@ export function evaluateTaskDelivery({
   auditQaReports = true,
   qaAuditOptions = {},
   bindingManifestPath = '',
+  requireFullAcceptRobot = undefined,
 }) {
   if (!projectDir || !taskId) throw new Error('DELIVERY_ARGS_REQUIRED');
   const root = resolve(projectDir);
@@ -15980,6 +17459,25 @@ export function evaluateTaskDelivery({
       reason: bindingManifest.reason,
     };
   }
+
+  const {
+    robotReadiness,
+    appPlatforms,
+    required: effectiveRequireFullAcceptRobot,
+  } = resolveProjectRobotRequirement(root, requireFullAcceptRobot);
+  if (effectiveRequireFullAcceptRobot && robotReadiness.validEntries.length === 0) {
+    return {
+      ok: false,
+      code: 'DELIVERY_MISSING_FULL_ACCEPT_ROBOT',
+      taskId,
+      robotReadiness,
+      appPlatforms,
+      reason:
+        robotReadiness.invalidEntries.length > 0
+          ? `项目已登记的全功能检测机器人无效 (${robotReadiness.invalidEntries.map((x) => `${x.command}:${x.reason}`).join('; ')})，禁止签发交付合格`
+          : '应用型项目未在 .agents/studio-project.json 中登记有效的全功能检测机器人 (commands.robot / commands.fullAccept)，禁止签发交付合格',
+    };
+  }
   const executedTestSources = allExecutedFiles
     .map((rel) => {
       const full = join(root, rel);
@@ -16061,6 +17559,18 @@ export function evaluateTaskDelivery({
       impactedPlatforms.push(plat);
     }
   }
+  const fullAcceptRobotCheck = effectiveRequireFullAcceptRobot
+    ? evaluateFullAcceptRobotReceipts({
+        root,
+        auditDir,
+        passDoc,
+        currentHashes,
+        impactedPlatforms,
+        validRobotEntries: robotReadiness.validEntries,
+        qaAuditOptions,
+      })
+    : null;
+
   const unverifiedPlatforms = [];
   const platformBindings = {};
   for (const plat of impactedPlatforms) {
@@ -16072,9 +17582,11 @@ export function evaluateTaskDelivery({
         : join(root, explicitPlatProof.evidencePath);
       explicitPathOk = isValidExplicitEvidenceFile(fullEv, taskId, passDoc.manifestSha256, contract.revision || 1);
     }
+    const robotCoversPlat = Boolean(fullAcceptRobotCheck?.ok && fullAcceptRobotCheck.coversPlatform(plat));
     const covered =
       explicitPathOk &&
       (bindingManifest.boundPlatforms.has(plat) ||
+        robotCoversPlat ||
         (declaredEntrypoints.length > 0 && (plat === 'cli' || plat === 'desktop-or-cli')
           ? entrypointCheck.ok
           : checkPlatformCoveredByEvidence(
@@ -16092,7 +17604,11 @@ export function evaluateTaskDelivery({
         verified: true,
         candidateManifestSha256: passDoc.manifestSha256,
         executedTests: allExecutedFiles,
-        ...(bindingManifest.boundPlatforms.has(plat) ? { verificationSource: 'engineering_binding_manifest' } : {}),
+        ...(bindingManifest.boundPlatforms.has(plat)
+          ? { verificationSource: 'engineering_binding_manifest' }
+          : robotCoversPlat
+            ? { verificationSource: 'full_accept_robot_receipt' }
+            : {}),
         ...(declaredEntrypoints.length > 0 && (plat === 'cli' || plat === 'desktop-or-cli')
           ? { verifiedEntrypoints: entrypointCheck.results.map((r) => r.rawSpec) }
           : {}),
@@ -17085,6 +18601,17 @@ function evaluateNativeRequirementsPerClause({
     ...unverifiedReqs.map((r) => `需求待验证:${r}`),
   ];
   if (unverifiedPlatforms.length > 0) {
+    if (effectiveRequireFullAcceptRobot && fullAcceptRobotCheck && !fullAcceptRobotCheck.ok) {
+      return {
+        ok: false,
+        code: fullAcceptRobotCheck.code,
+        taskId,
+        robotReadiness,
+        unverifiedPlatforms,
+        rejectedReceipts: fullAcceptRobotCheck.rejectedReceipts,
+        reason: fullAcceptRobotCheck.reason,
+      };
+    }
     return {
       ok: false,
       code: 'DELIVERY_PLATFORM_UNVERIFIED',
@@ -17116,6 +18643,17 @@ function evaluateNativeRequirementsPerClause({
       requirementEvidencePath,
       pendingVerificationItems,
       reason: `验收单中存在未被本轮真实测试输入、断言与读回结果证据覆盖的需求项: ${unverifiedReqs.join(', ')}`,
+    };
+  }
+
+  if (effectiveRequireFullAcceptRobot && fullAcceptRobotCheck && !fullAcceptRobotCheck.ok) {
+    return {
+      ok: false,
+      code: fullAcceptRobotCheck.code,
+      taskId,
+      robotReadiness,
+      rejectedReceipts: fullAcceptRobotCheck.rejectedReceipts,
+      reason: fullAcceptRobotCheck.reason,
     };
   }
 
@@ -17166,6 +18704,7 @@ function evaluateNativeRequirementsPerClause({
     pendingDecisions,
     metrics: measuredMetrics,
     ...(bindingManifest.present ? { bindingManifestPath: bindingManifest.manifestPath } : {}),
+    ...(fullAcceptRobotCheck?.ok ? { fullAcceptRobotVerification: fullAcceptRobotCheck.summary } : {}),
     ...(qaGate.summary ? { qaAudit: qaGate.summary } : {}),
     bossBriefLines,
   };
@@ -17460,6 +18999,7 @@ const STUDIO_CLI_BOOL_FLAGS = new Set([
   'amend', 'read-only', 'partial-debug', 'allow-partial-debug',
   'bootstrap', 'update-map', 'scan-fake-green', 'audit-qa-reports', 'clean-replay',
   'auto-entrypoint-probe', 'pure-lf', 'can-write', 'can-exec', 'help',
+  'require-robot', 'require-full-accept-robot',
 ]);
 
 const STUDIO_CLI_BOOL_VALUE_RE = /^(?:true|false|1|0|yes|no|on|off)$/i;
@@ -17475,10 +19015,10 @@ const STUDIO_CLI_COMMAND_USAGE = {
   resume: 'resume [--project <dir>] --coord-dir <dir> --resource <res> --owner <owner> [--can-write] [--can-exec]',
   'backfill-lesson': 'backfill-lesson [--project <dir>] [--contract <path> | --task-id <id>] --defect-id <id> --symptom "<症状>" --root-cause "<根因>" --regression-test <rel> --first-failure <rel> --fix-pass <rel>',
   'sync-regressions': 'sync-regressions [--project <dir>] --defect-id <id> --regression-test <rel> [--verify-cmd <exe> --verify-arg <arg>]',
-  'audit-verify-skill': 'audit-verify-skill [--project <dir>] [--bootstrap] [--update-map] [--scan-fake-green true|false] [--script <path> ...]',
+  'audit-verify-skill': 'audit-verify-skill [--project <dir>] [--bootstrap] [--update-map] [--scan-fake-green true|false] [--require-robot true|false] [--script <path> ...]',
   'audit-qa-report': 'audit-qa-report [--project <dir>] [--report <path> ...] [<reportPath> ...] [--max-unresolved-ratio 0.10] [--min-progress-ratio 0.50] [--max-consecutive-stalls 3] [--min-bars-baseline 50] [--max-left-blank-ratio 0.15] [--min-filled-ratio 0.90]',
   'record-interaction': 'record-interaction [--project <dir>] (--contract <path> | --task-id <id>) --kind <kind> [--detail "<说明>"]',
-  'verify-delivery': 'verify-delivery [--project <dir>] (--contract <path> | --task-id <id>) [--bindings <path>] [--clean-replay] [--qa-report <path> ...] [--audit-qa-reports true|false]',
+  'verify-delivery': 'verify-delivery [--project <dir>] (--contract <path> | --task-id <id>) [--bindings <path>] [--clean-replay] [--qa-report <path> ...] [--audit-qa-reports true|false] [--require-full-accept-robot true|false]',
   'verify-bundle': 'verify-bundle <bundleDir> <manifestPath> [--pure-lf] [--min-files <n>]',
   'auto-cycle': 'auto-cycle [--project <dir>] (--contract <path> | --task-id <id>) --request "<需求>" --cmd <exe> [--arg <a1> ...]',
 };
@@ -17897,6 +19437,7 @@ function runCli(argv) {
         updateOnDrift: parseBoolFlag(flags['update-map'], false),
         scanFakeGreenScripts: parseBoolFlag(flags['scan-fake-green'], true),
         scriptPaths: multi.script || [],
+        requireRobot: parseBoolFlag(flags['require-robot'], false),
       });
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) process.exit(1);
@@ -17980,6 +19521,10 @@ function runCli(argv) {
         qaReports: [...(multi['qa-report'] || []), ...(multi.report || [])],
         auditQaReports: parseBoolFlag(flags['audit-qa-reports'], true),
         bindingManifestPath: typeof flags.bindings === 'string' ? flags.bindings : '',
+        requireFullAcceptRobot:
+          flags['require-full-accept-robot'] !== undefined
+            ? parseBoolFlag(flags['require-full-accept-robot'], false)
+            : undefined,
       });
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) process.exit(1);

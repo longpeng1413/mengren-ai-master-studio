@@ -2,7 +2,13 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFile
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discoverFullAcceptSuites, ensureWorkspaceBaseline } from './studio-delivery-gate-hook.mjs';
+import {
+  detectProjectRealPlatforms,
+  discoverFullAcceptSuites,
+  ensureWorkspaceBaseline,
+  resolveProjectRobotReadiness,
+} from './studio-delivery-gate-hook.mjs';
+import { resolveCurrentStudioBaselineId, upgradeProject } from './studio-project-bootstrap.mjs';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const BOOTSTRAP_SCRIPT = join(THIS_DIR, 'studio-project-bootstrap.mjs');
@@ -29,6 +35,8 @@ const CODE_PROJECT_MARKERS = [
   'go.mod',
   'pom.xml',
   'build.gradle',
+  'build.gradle.kts',
+  'src-tauri',
   'manifest.json',
 ];
 
@@ -50,7 +58,7 @@ function resolveStudioLabel() {
       if (doc?.version) return `v${doc.version}`;
     }
   } catch {}
-  return 'v1.6.0';
+  return 'v1.7.0';
 }
 
 function isCodeProject(dir) {
@@ -256,7 +264,20 @@ export function summarizeWorkspace(ws) {
   const profileCheck = validateSafeSubpath(root, '.agents/studio-project.json');
   if (profileCheck.allowed && profileCheck.exists && profileCheck.lst?.isFile()) {
     try {
-      const p = JSON.parse(readFileSync(profileCheck.abs, 'utf8'));
+      let p = JSON.parse(readFileSync(profileCheck.abs, 'utf8'));
+      const currentBaseline = resolveCurrentStudioBaselineId();
+      if (process.env.STUDIO_AUTO_UPGRADE_ON_SESSION === '1' && p.studioVersion !== currentBaseline) {
+        try {
+          const upgraded = upgradeProject(root);
+          if (upgraded?.profile) p = upgraded.profile;
+        } catch (err) {
+          logSessionDiag({
+            event: 'auto-upgrade-error',
+            workspaceDir: root,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
       const lessonsCheck = validateSafeSubpath(root, '.audit/lessons-regression-index.json');
       let lessonsCount = 0;
       if (lessonsCheck.allowed && lessonsCheck.exists && lessonsCheck.lst?.isFile()) {
@@ -270,13 +291,26 @@ export function summarizeWorkspace(ws) {
       const studioLabel = resolveStudioLabel();
       let gateNote = '';
       let cbPrefix = '';
+      let baselinePrefix = '';
+      if (!p.studioVersion || p.studioVersion !== currentBaseline) {
+        baselinePrefix = `⚠ [Studio Baseline Outdated] 项目基线 (${scrubSummary(p.studioVersion || 'unknown', 32)}) 落后于全局最新版 (${currentBaseline})，请先执行：node "${BOOTSTRAP_SCRIPT}" --upgrade "${root}"\n`;
+      }
       try {
         const baseInfo = ensureWorkspaceBaseline(root);
         if (hasPendingCircuitBreaker(root, baseInfo)) {
           cbPrefix = '⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（严禁跳过交付，请先逐项补齐验收！）\n';
         }
-        const fullSuites = discoverFullAcceptSuites(root, p);
-        const suiteText = fullSuites.length > 0 ? `；全功能测试机器人(必跑): ${fullSuites.join(' / ')}` : '';
+        const realPlatforms = detectProjectRealPlatforms(root, p);
+        const readiness = resolveProjectRobotReadiness(root, p, [], realPlatforms);
+        let suiteText = '';
+        if (readiness.status === 'READY' && readiness.validEntries.length > 0) {
+          suiteText = `；全功能测试机器人(必跑): ${readiness.validEntries.join(' / ')}`;
+        } else if (readiness.status === 'MISSING_ROBOT') {
+          suiteText = `；🚫 缺少全功能检测机器人：打包/发版/装机/投桌面已物理锁死（缺失端: ${readiness.missingPlatforms.join(', ')}）`;
+        } else {
+          const fullSuites = discoverFullAcceptSuites(root, p);
+          if (fullSuites.length > 0) suiteText = `；全功能测试机器人(必跑): ${fullSuites.join(' / ')}`;
+        }
         const pendingAlert =
           baseInfo?.state?.lastRuntimeVerifyFailed
             ? `；⚠ 上轮真机探针失败(${scrubSummary(baseInfo.state.lastRuntimeVerifyFailure || '', 60)})，未修通前禁止交付`
@@ -289,7 +323,7 @@ export function summarizeWorkspace(ws) {
           error: err instanceof Error ? err.message : String(err),
         });
       }
-      return `${cbPrefix}[Studio Context Loaded] 项目「${scrubSummary(p.projectName || 'unknown', 60)}」(${root}) 已接入研发体系 ${studioLabel}。技术栈: ${(p.techStack || []).join('/') || '通用'}；验证技能: ${p.verifySkill?.skillMdRel || '见 .agents/'}；历史经验数: ${lessonsCount}；检查点${cpTag}: ${cp.summary}${gateNote}。开工请直接读项目 AGENTS.md/CLAUDE.md 与 .agents/studio-project.json，无需让老板复述背景。`;
+      return `${cbPrefix}${baselinePrefix}[Studio Context Loaded] 项目「${scrubSummary(p.projectName || 'unknown', 60)}」(${root}) 已接入研发体系 ${studioLabel}。技术栈: ${(p.techStack || []).join('/') || '通用'}；验证技能: ${p.verifySkill?.skillMdRel || '见 .agents/'}；历史经验数: ${lessonsCount}；检查点${cpTag}: ${cp.summary}${gateNote}。开工请直接读项目 AGENTS.md/CLAUDE.md 与 .agents/studio-project.json，无需让老板复述背景。`;
     } catch {
       return `[Studio Context Warning] 项目 (${root}) 的 .agents/studio-project.json 无法解析，开工请先检查配置文件。`;
     }

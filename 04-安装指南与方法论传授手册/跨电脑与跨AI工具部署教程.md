@@ -27,13 +27,13 @@
    > 是否一并安装「推荐中文体验规则」（模型难度建议 / 斜杠指令中文翻译 / 成品定位，绝不覆盖已有 GEMINI.md）？[Y/n]
    - 希望拥有全中文大白话播报、难度选模型建议与斜杠指令翻译：直接按 **回车**（或输入 `Y` 回车）。
    - 如果对方已有自己的全局交流习惯，只想装核心研发体系：输入 `N` 回车。
-3. 等待约 2～3 分钟（脚本会完整跑完 50 项官方防作弊、原生多端、多语言安全与反假绿 2.0 确定性审计回归测试，黑框中会实时显示进度），安装器会自动完成全部 6 件事：
-   1. **验源码指纹**：逐字节核对 `01-核心毕业插件-6c509b05fac6` 全部 30 个文件与整树哈希 `6c509b05fac6...`，防传输损坏；
+3. 等待约 2～3 分钟（脚本会完整跑完 57 项官方防作弊、原生多端、多语言安全与反假绿 3.0 确定性审计回归测试，黑框中会实时显示进度），安装器会自动完成全部 6 件事：
+   1. **验源码指纹**：逐字节核对 `01-核心毕业插件-932153373f14` 全部 30 个文件与整树哈希 `932153373f14...`，防传输损坏；
    2. **自动备份旧环境**：把目标电脑原有的同名插件、`hooks.json`、同名规则完整备份到 `~/.gemini/antigravity/backups/studio-portable-pre-install-<时间戳>/`；
    3. **安装并自动适配本机用户路径**：把核心插件装入 `~/.gemini/config/plugins/mengren-master-studio/`。若当前电脑路径与原始冻结路径不同（例如换了 Windows 用户名或 macOS/Linux），安装器会自动把目标副本里 `hooks/hooks.json` 的安全护栏路径适配到当前电脑的真实位置，而核心引擎 `studio-engine.mjs` 等 28 个核心文件保持与复审冻结版逐字节一致；
    4. **部署全局自动化配套层**：写入 `tools/studio-project-bootstrap.mjs`、`tools/studio-session-start-hook.mjs`、`tools/studio-delivery-gate-hook.mjs`、`tools/studio-universal-guard.mjs`、`rules/studio-lifecycle-and-bootstrap.md`，并以**安全合并**方式把 `mengren-studio-session-context` 与 `mengren-studio-delivery-gate` 写入 `~/.gemini/config/hooks.json`（保留用户原本的其他 hooks）；
    5. **按需写入推荐规则**：若选择了 `Y`，安装 3 条体验规则；仅当目标电脑原本**没有** `~/.gemini/config/GEMINI.md` 时才写入推荐模板，**已有 `GEMINI.md` 绝不覆盖**；
-   6. **运行安装后全量自检**：校验核心引擎指纹 `10494a894171...`、实测 `PreToolUse` 护栏、实测 `GateStateV3` 五岗物理分权与 10 项防绕过攻防自检、实测 `SessionStart` 钩子与断点状态、以及实跑 **50/50 官方全量回归测试**！任何一步不通过会自动回滚。
+   6. **运行安装后全量自检**：校验核心引擎指纹 `35d42965513e...`、实测 `PreToolUse` 护栏、实测 `GateStateV3` 零绕过 8 大硬锁与 15 项物理分权攻防自检、实测 `SessionStart` 钩子与断点状态、以及实跑 **57/57 官方全量回归测试**！任何一步不通过会自动回滚。
 4. 看到 `[成功] 安装并全部自检通过！` 后，**完全关闭并重新打开 Antigravity** 即可生效。
 
 ### 方式 B：命令行 / macOS / Linux 安装
@@ -66,13 +66,31 @@ node scripts/verify-install.mjs
 - `.agents/rules/studio-governance.md`（项目级承接规则与边界）
 - `.agents/skills/verify-<项目名>/SKILL.md` 与 `features/README.md`（专属验证入口与功能地图）
 - `.audit/lessons-regression-index.json`（本项目独立的历史错误经验库）
+- `.audit/agent_collab_log.md` 与 `.audit/decisions.tsv`（钩子全自动群聊直播台与 6 列常驻决策审计账本，升级时 100% 保留既有记录）
 - `.git/info/exclude` 写入 `.audit/`（防止本地审计账本污染 Git 仓库，且不改动原 `.gitignore`）
 - 若项目原本无 `AGENTS.md`，自动生成兼容 Antigravity / Codex / Claude Code 的通用 `AGENTS.md`。
 
 > **零侵入保证**：以上过程不修改项目一行原有业务代码、不改版本号、不碰 `private/` / `private-signing/` / `secrets/` 等敏感目录。
 
-### 2. 一次性批量接入整盘已有旧项目
-如果另一台电脑上已经有十几个旧项目放在某个总目录（如 `D:\Projects` 或 `~/workspace`），可以运行：
+### 2. 全盘项目一键体检与深度无损升级（v1.7.0 新增）
+如果电脑上已有多个旧项目需要盘点基线是否滞后、是否缺少全功能检测机器人、是否存在旧版可疑回执，或需要批量无损升级至最新基线（100% 保留手写规则与私密边界、零触碰 `private/` 与链接），可以运行：
+
+```bash
+# 1. 只读全盘体检（不写盘，区分活跃源码仓 / 纯文档仓 / 快照外壳）
+npm run audit:projects -- "<你的开发总目录>"
+
+# 2. 深度无损一键升级（支持先加 --dry-run 预览）
+npm run upgrade:projects -- "<你的开发总目录>"
+
+# 3. 也可在安装或更新体系时一键联动升级旧项目
+node scripts/update.mjs --with-recommended-rules --yes --upgrade-projects "<你的开发总目录>"
+
+# 4. 运行本仓官方全功能检测机器人（7 大真进程闭环用例 + audit-qa-report 0 违规）
+npm run verify:accept
+```
+
+### 3. 一次性批量初始化整盘新/旧项目
+如果另一台电脑上已经有十几个旧项目放在某个总目录（如 `D:\Projects` 或 `~/workspace`），也可以运行：
 
 ```bash
 # 先预览会发现哪些项目（不写入任何文件）
@@ -138,4 +156,4 @@ node scripts/install-universal.mjs --action uninstall --target claude,codex
    - Antigravity 的 `SessionStart` 钩子只有在会话绑定了真实项目工作区目录时，启动瞬间才知道你打开了哪个项目；未绑定工作区时，由全局规则 `studio-lifecycle-and-bootstrap.md` 兜底，你在对话里说出项目位置后 AI 一样会自动读取并接入。
 5. **怎样验证两台电脑装的核心引擎完全一致？**
    - 分别运行 **`一键检查环境.bat`**（或 `node scripts/verify-install.mjs`），核对输出的 `engineSha256` 均为：
-     `10494a8941715f4771df5d68e080f826a069f1c2c7edb2983ee4341047854440`，且 `officialRegressionTests.pass >= 50`、`fail: 0`。
+     `35d42965513eed5b273c44e1f73c652d28d29c15613353b69f97639acafddad5`，且 `officialRegressionTests.pass >= 57`、`fail: 0`。

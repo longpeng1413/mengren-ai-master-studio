@@ -1216,7 +1216,7 @@ if (isMainEntry(import.meta.url)) {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.help) {
       console.log([
-        '猛人大师研发工坊 · 全平台多软件一键安装器 (v1.7.0)',
+        '猛人大师研发工坊 · 全平台多软件一键安装器 (v1.7.1)',
         '用法: node scripts/install-universal.mjs [选项]',
         '  --action  install | status | uninstall | export-web (默认: install)',
         `  --target  auto | all | ${SUPPORTED_TARGETS.join(',')} (默认: auto 自动识别本机已装软件)`,

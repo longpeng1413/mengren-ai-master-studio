@@ -2,6 +2,23 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v1.7.1] - 2026-12-23（`.audit/agent_collab_log.md` 升级微信群聊剧本对话体实时监工 + `log-decision.mjs` 对话体与 `--message`/`--badge` 支持 + 全功能机器人双向校验与插件目录唯一断言加固，核心基线 `0303bfa59f59`）
+
+### 核心升级（核心插件 30 文件纯 LF 冻结重签 · 官方回归 57/57 全绿 + 全仓 6 套件 `npm test` 与 7 项真进程机器人闭环）
+- **核心插件基线重签（30 文件，纯 LF，其中 28 个核心文件逐字节一致，2 个路径自适应文件）**：
+  - 整树 SHA-256：`0303bfa59f59257d2dc48691936338cf71b18b6b7af4f0d1349b46c1b7bf679b`（短指纹 `0303bfa59f59`，承接 `v1.7.0` 基线 `932153373f14`）
+  - 核心引擎 `studio-engine.mjs` SHA-256 保持不变：`35d42965513eed5b273c44e1f73c652d28d29c15613353b69f97639acafddad5`（短指纹 `35d42965513e`）
+- **1. `.audit/agent_collab_log.md` 从表格交接单升级为「微信群聊剧本对话体」（`studio-delivery-gate-hook.mjs`）**：
+  - **真群聊沉浸式体验**：每条协作事件以中文角色头像、发送者/接收者与状态徽标呈现，右侧分屏实时看清五岗真实对话、派单原话与门禁交锋；
+  - **高保真事件提取与 UUID 双向映射**：精准提取 `invoke_subagent` 大写 `Prompt`/`Role`/`TypeName`、`swarm` 的 `brief` 与 `send_message` 真实发言，并维护子智能体 UUID 与中文角色名的双向映射；
+  - **防刷屏与安全防护**：命中分歧自动去重高亮，多行正文彻底脱敏并转义防 Markdown 代码块逃逸，同时无缝兼容 `v1` 旧表格历史记录追加不破坏既有账本。
+- **2. `log-decision.mjs --mode collab` 同步升级群聊对话体**：
+  - 核心插件内 `skills/pstack-audit-log/scripts/log-decision.mjs`、`skills/pstack-audit-log/SKILL.md` 与 `plugin.json` 同步升级至 `v1.7.1`，`--mode collab` 默认按微信群聊剧本对话体追加并新增 `--message` 与 `--badge` 参数。
+- **3. 合并 3 项 QA 加固门禁**：
+  - 全功能检测机器人（`scripts/full-accept-robot.mjs`）`C1` 升级为 `PACKAGE-SHA256SUMS.txt` 与磁盘文件双向文件集一致性校验（零多文件、零漏文件、零错哈希）；
+  - `findDynamicPluginRoot` 增加唯一 `01-核心毕业插件-*` 目录断言，防止残留双插件目录引发幽灵基线；
+  - `.agents/skills/verify-mengren-ai-master-studio/SKILL.md` 用例数与基线标识同步对齐，全仓文档、离线/在线与桌面三端 HTML 手册逐字节一致重签。
+
 ## [v1.7.0] - 2026-12-23（零绕过 8 大硬锁 + 反假绿 3.0 封杀纯单测假回执与假 QA 报告 + `schema: 4` 深排序防伪回执 + 语音脑暴快速对齐 & 钩子全自动群聊直播/常驻决策账本 + 全盘项目体检与无损升级器 + 本仓全功能检测机器人 + Windows Node v24 跨平台子进程根治，核心基线 `932153373f14`）
 
 ### 核心升级（核心插件 30 文件纯 LF 冻结重签 · 官方回归 57/57 全绿 + 27 组物理铁门红队测试 + 6 套件全仓 `npm test` 闭环）

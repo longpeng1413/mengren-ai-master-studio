@@ -31,6 +31,7 @@ const MAX_CONSECUTIVE_STOP_BLOCKS = 3;
 const MAX_BG_SUSPEND_COUNT = 3;
 const MAX_BG_SUSPEND_IDLE_MS = 15 * 60 * 1000;
 const PENDING_SUBAGENT_TTL_MS = 30 * 60 * 1000;
+const MAX_SUBAGENT_CONV_MAP = 60;
 const TRANSCRIPT_SNIFF_BYTES = 65536;
 const TRANSCRIPT_SNIFF_LINES = 16;
 
@@ -86,10 +87,37 @@ const COLLAB_DIVERGENCE_RE = /(?:分歧|驳回|否决|拒绝|风险|阻塞|红�
 const STUDIO_ENGINE_CORE_SUBCMD_RE = /\b(intake|audit-verify-skill|freeze-and-verify|audit-qa-report|sync-regressions|backfill-lesson|verify-delivery|auto-cycle|verify-bundle)\b/i;
 
 export const COLLAB_LOG_HEADER =
-  '# AI 大师团队实时协作群聊直播（自动维护）\n\n' +
-  '> 编辑器右侧分屏打开本文件，即可零打扰实时围观五岗大师派单、分歧讨论与验证结论。\n\n' +
-  '| 时间 | 发起岗 | 接收岗 | 动作 / 议题 | 分歧 / 风险点 | 结论 |\n' +
-  '| :--- | :--- | :--- | :--- | :--- | :--- |\n';
+  '# 💬 AI 大师团队实时群聊直播（自动维护）\n\n' +
+  '> 编辑器右侧分屏打开本文件，即可零打扰实时围观五岗大师派单原话、分歧交锋与门禁实测结论。\n\n' +
+  '---\n';
+
+export const ROLE_DISPLAY_MAP = {
+  'pstack-mode': '👔 研发总管 (pstack-mode)',
+  'pstack-architect': '🏗️ 首席架构师 (pstack-architect)',
+  'pstack-builder': '🛠️ 主力研发大师 (pstack-builder)',
+  'pstack-qa-monkey': '🐒 真机混乱猴子 (pstack-qa-monkey)',
+  'pstack-comment-sicko': '🌿 代码除草园丁 (pstack-comment-sicko)',
+  'studio-engine.mjs': '⚙️ 确定性治理引擎 (studio-engine.mjs)',
+  'studio-engine': '⚙️ 确定性治理引擎 (studio-engine.mjs)',
+  'studio-delivery-gate': '🛡️ 交付终审门禁 (studio-delivery-gate)',
+  swarm: '🐝 并发编排集群 (swarm)',
+  run_workflow: '🐝 并发编排集群 (swarm)',
+  all: '📢 全员群',
+  subagent: '🤖 协作子智能体',
+  peer: '🤖 协作子智能体',
+};
+
+const ENGINE_SUBCMD_LABELS = {
+  intake: '建单立合同',
+  'audit-verify-skill': '审计验证技能',
+  'freeze-and-verify': '冻结代码并真实验证',
+  'audit-qa-report': '机械反假绿审计',
+  'sync-regressions': '固化回归门禁',
+  'backfill-lesson': '反事实经验回填',
+  'verify-delivery': '整单交付终审',
+  'auto-cycle': '全自动闭环巡检',
+  'verify-bundle': '交付打包校验',
+};
 
 export const DECISIONS_TSV_HEADER = 'timestamp\tagent\ttask\tdecision\tverification_cmd\tresult\n';
 
@@ -596,12 +624,33 @@ function createEmptyState(workspaceDir) {
     circuitBreaker: { tripped: false, trippedAt: 0, totalTrips: 0, unresolvedBlockers: [], treeDigest: null },
     parentConversationId: null,
     knownSubagentConversationIds: [],
+    subagentRoleByConvId: {},
     writerConversationIds: [],
     pendingSubagentCalls: [],
     lastGreenClearedAt: 0,
     stopBlockCount: 0,
     lastStopBlockFingerprint: null,
   };
+}
+
+function upsertSubagentRoleMap(state, entries) {
+  if (!state.subagentRoleByConvId || typeof state.subagentRoleByConvId !== 'object') {
+    state.subagentRoleByConvId = {};
+  }
+  let changed = false;
+  for (const [cid, role] of entries) {
+    if (typeof cid !== 'string' || !cid || typeof role !== 'string' || !role) continue;
+    if (state.subagentRoleByConvId[cid] !== role) {
+      state.subagentRoleByConvId[cid] = role;
+      changed = true;
+    }
+  }
+  const mapEntries = Object.entries(state.subagentRoleByConvId);
+  if (mapEntries.length > MAX_SUBAGENT_CONV_MAP) {
+    state.subagentRoleByConvId = Object.fromEntries(mapEntries.slice(-MAX_SUBAGENT_CONV_MAP));
+    changed = true;
+  }
+  return changed;
 }
 
 export function loadGateState(statePath, workspaceDir) {
@@ -633,6 +682,9 @@ export function loadGateState(statePath, workspaceDir) {
   merged.deliveredTargets = Array.isArray(parsed.deliveredTargets) ? [...parsed.deliveredTargets] : [];
   merged.lastLiveInstallAt = Number(parsed.lastLiveInstallAt || 0);
   merged.knownSubagentConversationIds = Array.isArray(parsed.knownSubagentConversationIds) ? [...parsed.knownSubagentConversationIds] : [];
+  const rawRoleMap = parsed.subagentRoleByConvId && typeof parsed.subagentRoleByConvId === 'object' ? parsed.subagentRoleByConvId : {};
+  merged.subagentRoleByConvId = {};
+  upsertSubagentRoleMap(merged, Object.entries(rawRoleMap));
   merged.writerConversationIds = Array.isArray(parsed.writerConversationIds) ? [...parsed.writerConversationIds] : [];
   merged.pendingSubagentCalls = Array.isArray(parsed.pendingSubagentCalls)
     ? parsed.pendingSubagentCalls.filter((x) => x && typeof x === 'object' && Number(x.startedAt || 0) > 0)
@@ -711,6 +763,108 @@ export function scrubCollabText(raw, maxLen = 240) {
   return clean;
 }
 
+function scrubCollabInline(raw, maxLen = 200) {
+  let clean = redactSensitiveText(raw)
+    .replace(/```/g, "'''")
+    .replace(/[\t\r\n]+/g, ' ')
+    .trim();
+  if (maxLen > 0 && clean.length > maxLen) {
+    clean = `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+  }
+  return clean;
+}
+
+export function formatRoleDisplay(rawRole, state = null) {
+  const raw = String(rawRole ?? '').trim();
+  if (!raw) return ROLE_DISPLAY_MAP['pstack-mode'];
+  if (state && typeof state === 'object') {
+    if (state.parentConversationId && raw === state.parentConversationId) {
+      return '👔 研发总管（主会话） (pstack-mode)';
+    }
+    const mappedRole = state.subagentRoleByConvId?.[raw];
+    if (typeof mappedRole === 'string' && mappedRole.trim()) {
+      return formatRoleDisplay(mappedRole, null);
+    }
+  }
+  const key = raw.toLowerCase().replace(/^@/, '');
+  if (ROLE_DISPLAY_MAP[key]) return ROLE_DISPLAY_MAP[key];
+  const canon = normalizeSubagentRole(raw);
+  if (canon && ROLE_DISPLAY_MAP[canon]) return ROLE_DISPLAY_MAP[canon];
+  if (SINGLE_UUID_RE.test(raw)) {
+    return `🤖 协作子智能体 (${raw.slice(0, 8)})`;
+  }
+  return scrubCollabInline(raw, 60) || ROLE_DISPLAY_MAP['pstack-mode'];
+}
+
+export function formatCollabBody(raw, maxLen = 600) {
+  let clean = redactSensitiveText(raw)
+    .replace(/\r\n|\r/g, '\n')
+    .replace(/```/g, "'''")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (!clean) return '';
+  if (maxLen > 0 && clean.length > maxLen) {
+    clean = `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+  }
+  return clean
+    .split('\n')
+    .map((line) => (line.trim() === '' ? '>' : `> ${line}`))
+    .join('\n');
+}
+
+function formatCollabTimestamp(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return new Date().toISOString().slice(0, 19).replace('T', ' ');
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(text)) return text;
+  const isoMatch = text.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})/);
+  if (isoMatch) return `${isoMatch[1]} ${isoMatch[2]}`;
+  const parsed = new Date(text);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 19).replace('T', ' ');
+  }
+  return scrubCollabInline(text, 64) || new Date().toISOString().slice(0, 19).replace('T', ' ');
+}
+
+export function formatCollabMessageBlock(entry = {}, state = null) {
+  const effectiveState = state || entry.state || null;
+  const ts = formatCollabTimestamp(entry.timestamp);
+  const fromDisplay = formatRoleDisplay(entry.from || 'pstack-mode', effectiveState);
+  const toDisplay = formatRoleDisplay(entry.to || 'all', effectiveState);
+  const badge = scrubCollabInline(entry.badge || '💬 协作', 48) || '💬 协作';
+
+  const rawTitle = entry.title != null ? String(entry.title).trim() : '';
+  const rawMessage = entry.message != null ? String(entry.message).trim() : '';
+  const rawAction = entry.action != null ? String(entry.action).trim() : '';
+
+  const quoteLines = [];
+  if (rawTitle || rawMessage) {
+    const cleanTitle = rawTitle ? scrubCollabInline(rawTitle, 160) : '';
+    const cleanBody = rawMessage ? formatCollabBody(rawMessage, 600) : '';
+    if (cleanTitle) quoteLines.push(`> **${cleanTitle}**`);
+    if (cleanBody) quoteLines.push(cleanBody);
+  } else {
+    const fallbackBody = formatCollabBody(rawAction || '-', 600);
+    quoteLines.push(fallbackBody || '> -');
+  }
+  const quoteBlock = quoteLines.length > 0 ? quoteLines.join('\n') : '> -';
+
+  const cleanDiff = scrubCollabInline(entry.diff ?? '', 200);
+  const cleanConclusion = scrubCollabInline(entry.conclusion || '-', 160) || '-';
+
+  const lines = [
+    '',
+    `### [${ts}] ${fromDisplay} → ${toDisplay} · ${badge}`,
+    '',
+    quoteBlock,
+    '',
+  ];
+  if (cleanDiff && cleanDiff !== '-') {
+    lines.push(`- ⚠️ **分歧 / 风险**：${cleanDiff}`);
+  }
+  lines.push(`- 📌 **结论**：${cleanConclusion}`);
+  return `${lines.join('\n')}\n`;
+}
+
 export function sanitizeTsvCell(raw, maxLen = 240) {
   let clean = redactSensitiveText(raw).replace(/[\t\r\n]+/g, ' ').trim();
   if (maxLen > 0 && clean.length > maxLen) {
@@ -763,19 +917,25 @@ export function appendCollabLog(workspaceDir, entry = {}) {
     const auditDir = join(root, '.audit');
     mkdirSync(auditDir, { recursive: true });
     const filePath = join(auditDir, 'agent_collab_log.md');
+    let needsLeadingNewline = false;
     if (existsSync(filePath)) {
       const st = lstatSync(filePath);
       if (st.isSymbolicLink() || !st.isFile()) return false;
+      if (st.size > 0) {
+        const buf = Buffer.alloc(1);
+        const fd = openSync(filePath, 'r');
+        try {
+          const bytesRead = readSync(fd, buf, 0, 1, st.size - 1);
+          if (bytesRead > 0 && buf[0] !== 0x0a) needsLeadingNewline = true;
+        } finally {
+          closeSync(fd);
+        }
+      }
     } else {
       appendFileSync(filePath, COLLAB_LOG_HEADER, 'utf8');
     }
-    const ts = scrubCollabText(entry.timestamp || new Date().toISOString(), 64) || new Date().toISOString();
-    const from = scrubCollabText(entry.from || 'pstack-mode', 60) || 'pstack-mode';
-    const to = scrubCollabText(entry.to || 'all', 60) || 'all';
-    const action = scrubCollabText(entry.action || '-', 240) || '-';
-    const diff = scrubCollabText(entry.diff || '-', 200) || '-';
-    const conclusion = scrubCollabText(entry.conclusion || '-', 160) || '-';
-    appendFileSync(filePath, `| ${ts} | ${from} | ${to} | ${action} | ${diff} | ${conclusion} |\n`, 'utf8');
+    const block = formatCollabMessageBlock(entry, entry.state || null);
+    appendFileSync(filePath, (needsLeadingNewline ? '\n' : '') + block, 'utf8');
     return true;
   } catch (err) {
     logGateEvent({ event: 'collab-log-io-error', workspaceDir, error: err instanceof Error ? err.message : String(err) });
@@ -2298,7 +2458,7 @@ export function normalizeSubagentRole(raw) {
 
 function extractSubagentRoleFromArgs(args) {
   if (!args || typeof args !== 'object') return null;
-  for (const key of ['TypeName', 'subagent_type', 'subagentType', 'agent', 'role', 'Role', 'name']) {
+  for (const key of ['TypeName', 'SubagentType', 'subagent_type', 'subagentType', 'agent', 'role', 'Role', 'name']) {
     const role = normalizeSubagentRole(args[key]);
     if (role) return role;
   }
@@ -2461,6 +2621,11 @@ export function syncSubagentsFromTranscript(state, payload, fp) {
     const mergedIds = [...new Set([...(state.knownSubagentConversationIds || []), ...discoveredChildIds])].slice(-60);
     if (mergedIds.length !== (state.knownSubagentConversationIds || []).length) {
       state.knownSubagentConversationIds = mergedIds;
+      mutated = true;
+    }
+  }
+  if (childRoleMap.size > 0) {
+    if (upsertSubagentRoleMap(state, [...childRoleMap.entries()].map(([cid, disp]) => [cid, disp?.role]))) {
       mutated = true;
     }
   }
@@ -4434,18 +4599,41 @@ export function evaluatePostToolGate(payload) {
 
   if (isSendMessage) {
     safeRecordCollab('send-message', () => {
-      const fromRole =
+      const msgState = loadGateState(resolveWorkspaceStatePath(workspaceDir), workspaceDir);
+      const convId = getConversationId(payload);
+      const isSub =
+        isSubagentFromTranscript(payload) ||
+        Boolean(convId && msgState.knownSubagentConversationIds?.includes(convId));
+      let fromRole =
         normalizeSubagentRole(payload?.subagentName || payload?.subagentType || payload?.agent_type || '') ||
-        (isSubagentFromTranscript(payload) ? 'subagent' : 'pstack-mode');
-      const toRole = String(args?.Recipient || args?.recipient || args?.to || 'peer');
-      const msgText = String(args?.Message || args?.message || args?.content || '');
+        (convId && msgState.subagentRoleByConvId?.[convId]) ||
+        '';
+      if (!fromRole) {
+        if (isSub) {
+          const nowTs = Date.now();
+          const activePendingRoles = [
+            ...new Set(
+              (msgState.pendingSubagentCalls || [])
+                .filter((p) => p?.role && nowTs - Number(p.startedAt || 0) <= PENDING_SUBAGENT_TTL_MS)
+                .map((p) => p.role),
+            ),
+          ];
+          fromRole = activePendingRoles.length === 1 ? activePendingRoles[0] : 'subagent';
+        } else {
+          fromRole = 'pstack-mode';
+        }
+      }
+      const rawRecipient = String(args?.Recipient || args?.recipient || args?.to || 'peer').trim() || 'peer';
+      const msgText = String(args?.Message || args?.message || args?.content || '').trim();
       const hasDiv = COLLAB_DIVERGENCE_RE.test(msgText);
       appendCollabLog(workspaceDir, {
         from: fromRole,
-        to: toRole,
-        action: msgText ? `消息: ${msgText}` : `消息 (${toolName})`,
-        diff: hasError ? String(payload.error) : (hasDiv ? msgText : '-'),
-        conclusion: hasError ? 'ERROR' : (hasDiv ? '已标分歧/风险' : '已送达'),
+        to: rawRecipient,
+        badge: hasError ? '❌ 发送失败' : hasDiv ? '⚠️ 含分歧/风险' : '💬 消息',
+        message: msgText || `(${toolName})`,
+        diff: hasError ? String(payload.error) : '-',
+        conclusion: hasError ? 'ERROR' : hasDiv ? '已标分歧/风险' : '已送达',
+        state: msgState,
       });
     });
     return {};
@@ -4453,20 +4641,21 @@ export function evaluatePostToolGate(payload) {
 
   if (isWorkflowSwarm) {
     safeRecordCollab('workflow-swarm', () => {
-      const summary = String(
-        args?.workflow || args?.name || args?.prompt || args?.task || args?.description || toolName,
-      );
+      const title = String(args?.title || args?.name || args?.workflow || args?.action || toolName).trim() || toolName;
+      const body = String(args?.brief || args?.Description || args?.description || args?.prompt || args?.task || '').trim();
       appendCollabLog(workspaceDir, {
         from: 'pstack-mode',
         to: toolName,
-        action: `并发编排: ${summary}`,
+        badge: hasError ? '❌ 并发编排失败' : '🐝 并发编排',
+        title,
+        message: body && body !== title ? body : '',
         diff: hasError ? String(payload.error) : '-',
         conclusion: hasError ? 'FAILED' : 'OK',
       });
       appendDecisionTsv(workspaceDir, {
         agent: 'pstack-mode',
-        task: toolName,
-        decision: `执行并发编排: ${summary}`,
+        task: title,
+        decision: body && body !== title ? `执行并发编排: ${title} — ${body}` : `执行并发编排: ${title}`,
         verificationCmd: toolName,
         result: hasError ? 'FAILED' : 'OK',
       });
@@ -4517,6 +4706,9 @@ export function evaluatePostToolGate(payload) {
     }
 
     const role = extractSubagentRoleFromArgs(args);
+    if (childIds.length > 0 && role) {
+      upsertSubagentRoleMap(state, childIds.map((cid) => [cid, role]));
+    }
     prunePendingSubagents(state, now);
     if (state.pendingSubagentCalls.length > 0) {
       const idx = role ? state.pendingSubagentCalls.findIndex((p) => p.role === role) : 0;
@@ -4545,21 +4737,23 @@ export function evaluatePostToolGate(payload) {
     safeRecordCollab('subagent', () => {
       const targetRole =
         role ||
-        String(args?.SubagentType || args?.subagent_type || args?.name || args?.agent || 'subagent');
-      const taskSummary = String(
-        args?.Task || args?.Description || args?.description || args?.prompt || args?.TaskName || toolName,
-      );
+        String(args?.TypeName || args?.SubagentType || args?.subagent_type || args?.Role || args?.role || args?.agent || args?.name || 'subagent');
+      const shortTitle = String(args?.Role || args?.TaskName || args?.Description || args?.description || '').trim();
+      const promptText = String(args?.Prompt ?? args?.prompt ?? args?.Task ?? args?.task ?? '').trim();
       const subErr = hasSubagentResultError(payload) || hasError;
       appendCollabLog(workspaceDir, {
         from: 'pstack-mode',
         to: targetRole,
-        action: `派单: ${taskSummary}`,
+        badge: subErr ? '❌ 派单失败' : '📋 派单',
+        title: shortTitle && shortTitle !== promptText ? shortTitle : '',
+        message: promptText || shortTitle || toolName,
         diff: subErr ? String(payload?.error || '子智能体执行异常') : '-',
         conclusion: subErr ? 'FAILED' : 'OK',
+        state,
       });
       appendDecisionTsv(workspaceDir, {
         agent: targetRole,
-        task: taskSummary,
+        task: shortTitle || promptText || toolName,
         decision: `子智能体执行 (${targetRole})`,
         verificationCmd: toolName,
         result: subErr ? 'FAILED' : 'OK',
@@ -4756,17 +4950,20 @@ export function evaluatePostToolGate(payload) {
         const engineMatch = /studio-engine\.mjs/i.test(cmd) ? cmd.match(STUDIO_ENGINE_CORE_SUBCMD_RE) : null;
         if (engineMatch) {
           const subcmd = engineMatch[1].toLowerCase();
+          const subcmdLabel = ENGINE_SUBCMD_LABELS[subcmd] || subcmd;
           appendCollabLog(workspaceDir, {
             from: 'pstack-mode',
             to: 'studio-engine.mjs',
-            action: `治理引擎 ${subcmd}`,
+            badge: hasError ? '❌ 治理门禁失败' : '⚙️ 治理引擎',
+            title: `治理引擎 ${subcmd}（${subcmdLabel}）`,
+            message: cmd,
             diff: hasError ? String(payload.error) : '-',
             conclusion: hasError ? 'FAILED' : 'OK',
           });
           appendDecisionTsv(workspaceDir, {
             agent: 'studio-engine.mjs',
             task: subcmd,
-            decision: `执行治理引擎 ${subcmd}`,
+            decision: `执行治理引擎 ${subcmd}（${subcmdLabel}）`,
             verificationCmd: cmd,
             result: hasError ? 'FAILED' : 'OK',
           });
@@ -4786,7 +4983,9 @@ export function evaluatePostToolGate(payload) {
               appendCollabLog(workspaceDir, {
                 from: isProjectVerify ? 'pstack-qa-monkey' : 'pstack-builder',
                 to: 'pstack-mode',
-                action: `${isProjectVerify ? '项目验证' : '自动化测试'}: ${cmd}`,
+                badge: failed ? '❌ 验证失败' : '✅ 验证通过',
+                title: isProjectVerify ? '项目验证' : '自动化测试',
+                message: cmd,
                 diff: failed ? String(payload.error || state.lastRuntimeVerifyFailure || 'EXIT_NON_ZERO') : '-',
                 conclusion: failed ? 'FAILED' : 'PASS',
               });
@@ -4849,8 +5048,10 @@ function applyStopBlockWithCircuitBreaker(state, statePath, workspaceDir, fp, bl
     appendCollabLog(workspaceDir, {
       from: 'studio-delivery-gate',
       to: 'pstack-mode',
-      action: `Stop 终审触发熔断 (#${state.circuitBreaker.totalTrips})`,
-      diff: blockers.slice(0, 3).join(' ; '),
+      badge: `🔥 触发熔断 (#${state.circuitBreaker.totalTrips})`,
+      title: `Stop 终审触发熔断 (#${state.circuitBreaker.totalTrips})`,
+      message: blockers.slice(0, 5).map((b, i) => `- ${i + 1}. ${b}`).join('\n'),
+      diff: '-',
       conclusion: 'CIRCUIT_BREAKER_TRIPPED',
     });
     appendDecisionTsv(workspaceDir, {
@@ -4874,8 +5075,10 @@ function applyStopBlockWithCircuitBreaker(state, statePath, workspaceDir, fp, bl
   appendCollabLog(workspaceDir, {
     from: 'studio-delivery-gate',
     to: 'pstack-mode',
-    action: `Stop 终审拦截 (${state.stopBlockCount}/${MAX_CONSECUTIVE_STOP_BLOCKS})`,
-    diff: blockers.slice(0, 3).join(' ; '),
+    badge: `🛑 终审拦截 (${state.stopBlockCount}/${MAX_CONSECUTIVE_STOP_BLOCKS})`,
+    title: `Stop 终审拦截 (${state.stopBlockCount}/${MAX_CONSECUTIVE_STOP_BLOCKS})`,
+    message: blockers.slice(0, 5).map((b, i) => `- ${i + 1}. ${b}`).join('\n'),
+    diff: '-',
     conclusion: 'BLOCKED',
   });
   appendDecisionTsv(workspaceDir, {
@@ -6106,7 +6309,9 @@ export function runVerifiedRuntimeCommand({
   appendCollabLog(root, {
     from: 'pstack-qa-monkey',
     to: 'pstack-mode',
-    action: `运行态验收 (${receiptKey}): ${cmdStr}`,
+    badge: passed ? '✅ 验收通过' : '❌ 验收拒签',
+    title: `运行态验收 (${receiptKey})`,
+    message: cmdStr,
     diff: passed ? '-' : String(rejectReason || rejectError || evFail || `exitCode=${exitCode}`),
     conclusion: passed ? 'PASS' : 'FAILED',
   });

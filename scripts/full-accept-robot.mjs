@@ -50,13 +50,18 @@ function findDynamicPluginRoot(kitRoot) {
   const matches = readdirSync(kitRoot, { withFileTypes: true })
     .filter((ent) => ent.isDirectory() && /^01-核心毕业插件-([0-9a-f]{12})$/i.test(ent.name))
     .map((ent) => ent.name)
-    .sort()
-    .reverse();
-  if (matches.length === 0) return null;
+    .sort();
+  if (matches.length !== 1) {
+    throw new Error(
+      `EXPECTED_UNIQUE_PLUGIN_DIR: expected 1 01-核心毕业插件-* directory, found ${matches.length}${matches.length > 0 ? ` (${matches.join(', ')})` : ''}`,
+    );
+  }
   const dirName = matches[0];
   const pluginDir = join(kitRoot, dirName, 'mengren-master-studio');
-  if (!existsSync(pluginDir)) return null;
-  return { dirName, shortId: dirName.slice(-12).toLowerCase(), pluginDir };
+  if (!existsSync(pluginDir)) {
+    throw new Error(`MISSING_PLUGIN_SUBDIR: ${dirName}/mengren-master-studio not found`);
+  }
+  return { dirName, shortId: dirName.slice(-12).toLowerCase(), pluginDir, matchCount: 1 };
 }
 
 function walkFilesPure(dir, base = dir, out = []) {
@@ -99,14 +104,18 @@ function formatSubprocessCommand(bin, args, kitRoot) {
   return [displayBin, ...args.map((a) => formatArgForReport(a, kitRoot))].join(' ');
 }
 
+const SUMS_REL_PATH = '05-校验清单与安全声明/PACKAGE-SHA256SUMS.txt';
+const SUMS_IGNORED_NOISE_RE = /(?:^|\/)(?:\.DS_Store|Thumbs\.db|desktop\.ini)$|\.log$/i;
+
 function verifyPackageSha256Sums(kitRoot) {
   const sumsPath = join(kitRoot, '05-校验清单与安全声明', 'PACKAGE-SHA256SUMS.txt');
   if (!existsSync(sumsPath)) {
-    return { ok: false, checked: 0, mismatches: ['PACKAGE_SHA256SUMS_NOT_FOUND'] };
+    return { ok: false, checked: 0, diskCount: 0, mismatches: ['PACKAGE_SHA256SUMS_NOT_FOUND'] };
   }
   const lines = readFileSync(sumsPath, 'utf8').split(/\r?\n/);
   let checked = 0;
   const mismatches = [];
+  const listedSet = new Set();
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
@@ -115,17 +124,36 @@ function verifyPackageSha256Sums(kitRoot) {
     checked++;
     const expected = match[1].toLowerCase();
     const rel = match[2].trim();
+    const relNorm = rel.replace(/\\/g, '/');
+    if (listedSet.has(relNorm)) {
+      mismatches.push(`DUPLICATE_IN_SUMS:${relNorm}`);
+      continue;
+    }
+    listedSet.add(relNorm);
     const abs = join(kitRoot, ...rel.split(/[\\/]+/));
     if (!existsSync(abs)) {
-      mismatches.push(`MISSING:${rel.replace(/\\/g, '/')}`);
+      mismatches.push(`MISSING:${relNorm}`);
       continue;
     }
     const actual = sha256File(abs).toLowerCase();
     if (actual !== expected) {
-      mismatches.push(`HASH_MISMATCH:${rel.replace(/\\/g, '/')}`);
+      mismatches.push(`HASH_MISMATCH:${relNorm}`);
     }
   }
-  return { ok: checked > 0 && mismatches.length === 0, checked, mismatches: mismatches.slice(0, 15) };
+  const diskFiles = walkFilesPure(kitRoot).filter(
+    (f) => f.rel !== SUMS_REL_PATH && !SUMS_IGNORED_NOISE_RE.test(f.rel),
+  );
+  for (const f of diskFiles) {
+    if (!listedSet.has(f.rel)) {
+      mismatches.push(`UNTRACKED_IN_SUMS:${f.rel}`);
+    }
+  }
+  return {
+    ok: checked > 0 && mismatches.length === 0,
+    checked,
+    diskCount: diskFiles.length,
+    mismatches: mismatches.slice(0, 15),
+  };
 }
 
 export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds = null } = {}) {
@@ -185,7 +213,13 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
     };
   };
 
-  const pluginMeta = findDynamicPluginRoot(kitRoot);
+  let pluginMeta = null;
+  let pluginRootError = null;
+  try {
+    pluginMeta = findDynamicPluginRoot(kitRoot);
+  } catch (err) {
+    pluginRootError = err instanceof Error ? err.message : String(err);
+  }
   const engineScript = pluginMeta
     ? join(pluginMeta.pluginDir, 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs')
     : '';
@@ -211,9 +245,12 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
     const subprocesses = [];
     let exitCode = 1;
     let commandStr = `node --check ${relEngineScript}`;
-    if (!pluginMeta) {
-      assertions.push({ name: 'dynamic_plugin_dir_found', ok: false, detail: 'missing 01-核心毕业插件-*' });
-    } else {
+    assertions.push({
+      name: 'plugin_dir_unique_one',
+      ok: Boolean(pluginMeta && pluginMeta.matchCount === 1),
+      detail: pluginMeta ? pluginMeta.dirName : pluginRootError || 'missing 01-核心毕业插件-*',
+    });
+    if (pluginMeta) {
       const pluginFiles = walkFilesPure(pluginMeta.pluginDir);
       const crlfFiles = [];
       for (const f of pluginFiles) {
@@ -252,6 +289,7 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
         name: 'package_sha256sums_consistent',
         ok: sumsRes.ok,
         checked: sumsRes.checked,
+        diskCount: sumsRes.diskCount,
         mismatches: sumsRes.mismatches,
       });
 
@@ -852,7 +890,11 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
           workspacePaths: [proj],
           toolCall: {
             name: 'invoke_subagent',
-            args: { SubagentType: 'pstack-architect', Task: `评审接口 ${fakeSecret} ${fakeUserPath}` },
+            args: {
+              TypeName: 'pstack-architect',
+              Role: '架构评审',
+              Prompt: `请评审接口设计方案 ${fakeSecret} ${fakeUserPath}`,
+            },
           },
         }),
         env: gateEnv,
@@ -874,14 +916,19 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
       const hookCaptureOk =
         postSub.status === 0 &&
         postMsg.status === 0 &&
-        collabAfterPost.includes('pstack-architect') &&
-        collabAfterPost.includes('已标分歧/风险') &&
+        collabAfterPost.includes('# 💬 AI 大师团队实时群聊直播（自动维护）') &&
+        collabAfterPost.includes('👔 研发总管 (pstack-mode) → 🏗️ 首席架构师 (pstack-architect) · 📋 派单') &&
+        collabAfterPost.includes('> **架构评审**') &&
+        collabAfterPost.includes('请评审接口设计方案') &&
+        !collabAfterPost.includes('派单: invoke_subagent') &&
+        collabAfterPost.includes('⚠️ 含分歧/风险') &&
+        collabAfterPost.includes('- 📌 **结论**：已标分歧/风险') &&
         collabAfterPost.includes('<USER_HOME>') &&
         !collabAfterPost.includes('probeSecret9988') &&
         !collabAfterPost.includes('probeuser') &&
         !collabAfterPost.includes('probeBearerToken77') &&
         decAfterPost.includes('pstack-architect') &&
-        decAfterPost.includes('invoke_subagent');
+        decAfterPost.includes('架构评审');
       assertions.push({
         name: 'post_tool_captures_and_redacts_subagent_and_message',
         ok: hookCaptureOk,
@@ -898,6 +945,7 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
           '--from', 'pstack-architect',
           '--to', 'pstack-builder',
           '--action', '评审 A|B 协议',
+          '--message', '建议按方案 B 落地\n保持后端幂等去重',
           '--diff', '是否写入独立目录',
           '--conclusion', '统一落盘 .audit/',
         ],
@@ -922,8 +970,12 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
       const cliOk =
         cliCollab.status === 0 &&
         cliDec.status === 0 &&
-        collabBeforeUpgrade.includes('评审 A｜B 协议') &&
-        collabBeforeUpgrade.includes('统一落盘 .audit/') &&
+        !collabBeforeUpgrade.includes('\r') &&
+        collabBeforeUpgrade.includes('🏗️ 首席架构师 (pstack-architect) → 🛠️ 主力研发大师 (pstack-builder)') &&
+        collabBeforeUpgrade.includes('> **评审 A|B 协议**') &&
+        collabBeforeUpgrade.includes('> 建议按方案 B 落地\n> 保持后端幂等去重') &&
+        collabBeforeUpgrade.includes('- ⚠️ **分歧 / 风险**：是否写入独立目录') &&
+        collabBeforeUpgrade.includes('- 📌 **结论**：统一落盘 .audit/') &&
         decBeforeUpgrade.includes("'=SUM(1,2) 安全落盘") &&
         decBeforeUpgrade.includes('c7-cli-check');
       assertions.push({

@@ -6,7 +6,7 @@ description: 【重装/过夜档】无人值守 TSV 决策审计账本技能（�
 # 无人值守 TSV 决策审计账本 (`pstack-audit-log`)
 
 日常全任务常驻双账本由全局钩子全自动实时维护（无需手工补记）：
-- **群聊实时直播**（`.audit/agent_collab_log.md`）：记录五岗派单、分歧裁决与验证结论，编辑器右侧分屏打开即可零打扰监工；
+- **群聊实时直播**（`.audit/agent_collab_log.md`）：以微信群聊剧本对话体记录五岗派单原话、分歧交锋与门禁实测结论，编辑器右侧分屏打开即可零打扰监工；
 - **6 列决策审计快照**（`.audit/decisions.tsv`）：按 `timestamp | agent | task | decision | verification_cmd | result` 留存关键动作与门禁结果；
 - **过夜独立账本**（`.audit/<task-slug>.tsv`）：长线无人值守任务仍保留独立追加式审计文件，供明早 1 分钟复盘。
 
@@ -31,10 +31,11 @@ node "C:\Users\Administrator\.gemini\config\plugins\mengren-master-studio\skills
   --mode decision --project "<项目路径>" --agent "pstack-architect" `
   --task "缓存淘汰策略" --decision "选用 LRU+TTL 双阈值" --verify-cmd "npm test" --result "PASS"
 
-# 补记群聊直播分歧裁决（.audit/agent_collab_log.md）
+# 补记群聊直播分歧裁决（.audit/agent_collab_log.md，微信群聊剧本对话体，支持 --message 多行原话）
 node "C:\Users\Administrator\.gemini\config\plugins\mengren-master-studio\skills\pstack-audit-log\scripts\log-decision.mjs" `
   --mode collab --project "<项目路径>" --from "pstack-architect" --to "pstack-builder" `
-  --action "评审接口幂等键方案" --diff "是否暴露客户端自定义 key" --conclusion "后端生成请求指纹，不增前端参数"
+  --action "评审接口幂等键方案" --message "建议由后端基于请求指纹自动去重，不向前端暴露额外参数开关。" `
+  --diff "是否暴露客户端自定义 key" --conclusion "后端生成请求指纹，不增前端参数"
 ```
 
 ## 3. 交差前诚实性自审

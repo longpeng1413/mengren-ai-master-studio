@@ -14,6 +14,9 @@ import {
   captureWorkspaceGitFingerprint,
   evaluatePostToolGate,
   evaluateStopGate,
+  formatCollabBody,
+  formatCollabMessageBlock,
+  formatRoleDisplay,
   runVerifiedRuntimeCommand,
   sanitizeTsvCell,
   scrubCollabText,
@@ -143,19 +146,23 @@ test('1. PostToolUse captures subagent, send_message, swarm, studio-engine, veri
     assert.ok(!collab.includes('\r'), 'agent_collab_log.md must be pure LF');
     assert.ok(!decisions.includes('\r'), 'decisions.tsv must be pure LF');
 
-    assert.match(collab, /pstack-architect/);
-    assert.match(collab, /设计账本模块接口/);
-    assert.match(collab, /已标分歧\/风险/);
-    assert.match(collab, /确认收悉并按后台幂等处理/);
-    assert.match(collab, /multi-slice-qa/);
-    assert.match(collab, /治理引擎 intake/);
-    assert.match(collab, /项目验证: npm run verify:smoke/);
-    assert.match(collab, /Stop 终审拦截/);
-    assert.match(collab, /CIRCUIT_BREAKER_TRIPPED/);
+    assert.ok(collab.startsWith(COLLAB_LOG_HEADER));
+    assert.match(collab, /### \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] 👔 研发总管 \(pstack-mode\) → 🏗️ 首席架构师 \(pstack-architect\) · 📋 派单/);
+    assert.match(collab, /> 设计账本模块接口/);
+    assert.match(collab, /⚠️ 含分歧\/风险/);
+    assert.match(collab, /- 📌 \*\*结论\*\*：已标分歧\/风险/);
+    assert.match(collab, /> 确认收悉并按后台幂等处理/);
+    assert.match(collab, /🐝 并发编排/);
+    assert.match(collab, /> \*\*multi-slice-qa\*\*/);
+    assert.match(collab, /治理引擎 intake（建单立合同）/);
+    assert.match(collab, /> \*\*项目验证\*\*\n> npm run verify:smoke/);
+    assert.match(collab, /🛑 终审拦截 \(1\/3\)/);
+    assert.match(collab, /🔥 触发熔断 \(#1\)/);
+    assert.match(collab, /- 📌 \*\*结论\*\*：CIRCUIT_BREAKER_TRIPPED/);
 
     const tsvLines = decisions.trim().split('\n');
     assert.equal(tsvLines[0], DECISIONS_TSV_HEADER.trim());
-    assert.ok(tsvLines.some((l) => l.includes('pstack-architect') && l.includes('invoke_subagent')));
+    assert.ok(tsvLines.some((l) => l.includes('pstack-architect') && l.includes('设计账本模块接口') && l.includes('invoke_subagent')));
     assert.ok(tsvLines.some((l) => l.includes('swarm') && l.includes('multi-slice-qa')));
     assert.ok(tsvLines.some((l) => l.includes('studio-engine.mjs') && l.includes('intake')));
     assert.ok(tsvLines.some((l) => l.includes('npm run verify:smoke')));
@@ -446,10 +453,219 @@ test('8. log-decision.mjs supports legacy, decision, and collab modes with redac
     const collabContent = readFileSync(join(root, '.audit', 'agent_collab_log.md'), 'utf8');
     assert.ok(!collabContent.includes('\r'));
     assert.ok(collabContent.startsWith(COLLAB_LOG_HEADER));
-    assert.ok(collabContent.includes('评审 A｜B 方案 Bearer ***'));
-    assert.ok(collabContent.includes('<USER_HOME>/app'));
+    assert.ok(collabContent.includes('🏗️ 首席架构师 (pstack-architect) → 🛠️ 主力研发大师 (pstack-builder)'));
+    assert.ok(collabContent.includes('> 评审 A|B 方案 Bearer ***'));
+    assert.ok(collabContent.includes('- ⚠️ **分歧 / 风险**：是否落盘 <USER_HOME>/app'));
+    assert.ok(collabContent.includes('- 📌 **结论**：统一落盘 .audit/'));
     assert.equal(collabContent.includes('topSecretToken999'), false);
     assert.equal(collabContent.includes('devuser'), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('9. invoke_subagent with uppercase Prompt/Role/TypeName captures full prompt text and never falls back to bare toolName', () => {
+  const root = makeSandbox('collab-prompt-');
+  const stateDir = makeSandbox('collab-prompt-state-');
+  try {
+    initBareGitProject(root, true);
+    withGateEnv(stateDir, {}, () => {
+      evaluatePostToolGate({
+        workspacePaths: [root],
+        conversationId: '11111111-2222-3333-4444-555555555555',
+        toolCall: {
+          name: 'invoke_subagent',
+          args: {
+            TypeName: 'pstack-builder',
+            Role: '主力研发执行',
+            Prompt: '请完成 v1.7.1 群聊对话体改造\n并确保零 CRLF 回归',
+          },
+        },
+        result: '{"conversationId":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}',
+      });
+    });
+
+    const collab = readFileSync(join(root, '.audit', 'agent_collab_log.md'), 'utf8');
+    const decisions = readFileSync(join(root, '.audit', 'decisions.tsv'), 'utf8');
+    assert.ok(!collab.includes('\r'));
+    assert.ok(collab.includes('👔 研发总管 (pstack-mode) → 🛠️ 主力研发大师 (pstack-builder) · 📋 派单'));
+    assert.ok(collab.includes('> **主力研发执行**\n> 请完成 v1.7.1 群聊对话体改造\n> 并确保零 CRLF 回归'));
+    assert.equal(collab.includes('派单: invoke_subagent'), false);
+    assert.ok(decisions.includes('pstack-builder\t主力研发执行\t'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('10. send_message maps parent/child/unknown UUIDs cleanly and avoids duplicating divergence body', () => {
+  const root = makeSandbox('collab-uuid-');
+  const stateDir = makeSandbox('collab-uuid-state-');
+  const parentUuid = '11111111-1111-4111-8111-111111111111';
+  const builderUuid = '22222222-2222-4222-8222-222222222222';
+  const qaUuid = '33333333-3333-4333-8333-333333333333';
+  const unknownUuid = '9abcdef0-4444-4444-8444-444444444444';
+  try {
+    initBareGitProject(root, true);
+    withGateEnv(stateDir, {}, () => {
+      evaluatePostToolGate({
+        workspacePaths: [root],
+        conversationId: parentUuid,
+        toolCall: {
+          name: 'invoke_subagent',
+          args: { TypeName: 'pstack-builder', Prompt: '实现模块 A' },
+        },
+        result: `Created the following subagent: {"conversationId":"${builderUuid}"}`,
+      });
+      evaluatePostToolGate({
+        workspacePaths: [root],
+        conversationId: parentUuid,
+        toolCall: {
+          name: 'invoke_subagent',
+          args: { TypeName: 'pstack-qa-monkey', Prompt: '真机巡检模块 A' },
+        },
+        result: `Created the following subagent: {"conversationId":"${qaUuid}"}`,
+      });
+      evaluatePostToolGate({
+        workspacePaths: [root],
+        conversationId: builderUuid,
+        toolCall: {
+          name: 'send_message',
+          args: { Recipient: parentUuid, Message: '发现阻塞风险：构建脚本未校验单目录唯一性' },
+        },
+      });
+      evaluatePostToolGate({
+        workspacePaths: [root],
+        conversationId: qaUuid,
+        toolCall: {
+          name: 'send_message',
+          args: { Recipient: builderUuid, Message: '已复核修复补丁，无异常' },
+        },
+      });
+      evaluatePostToolGate({
+        workspacePaths: [root],
+        conversationId: parentUuid,
+        toolCall: {
+          name: 'send_message',
+          args: { Recipient: unknownUuid, Message: '请同步最新状态' },
+        },
+      });
+    });
+
+    const collab = readFileSync(join(root, '.audit', 'agent_collab_log.md'), 'utf8');
+    assert.ok(collab.includes('🛠️ 主力研发大师 (pstack-builder) → 👔 研发总管（主会话） (pstack-mode) · ⚠️ 含分歧/风险'));
+    assert.ok(collab.includes('🐒 真机混乱猴子 (pstack-qa-monkey) → 🛠️ 主力研发大师 (pstack-builder) · 💬 消息'));
+    assert.ok(collab.includes('👔 研发总管 (pstack-mode) → 🤖 协作子智能体 (9abcdef0) · 💬 消息'));
+    assert.equal(collab.includes(parentUuid), false);
+    assert.equal(collab.includes(builderUuid), false);
+    assert.equal(collab.includes(unknownUuid), false);
+
+    const riskPhrase = '发现阻塞风险：构建脚本未校验单目录唯一性';
+    assert.equal(collab.split(riskPhrase).length - 1, 1, 'divergence body must appear only once, not duplicated in diff');
+    assert.equal(collab.includes('- ⚠️ **分歧 / 风险**：发现阻塞风险'), false);
+    assert.equal(formatRoleDisplay(unknownUuid), '🤖 协作子智能体 (9abcdef0)');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('11. formatCollabBody redacts multiline secrets, escapes triple backticks, and appends cleanly after legacy v1 table', () => {
+  const root = makeSandbox('collab-v1-compat-');
+  try {
+    initBareGitProject(root, true);
+    const fakeKey = ['sk', 'live', '9876543210abcdef'].join('-');
+    const raw = `第一行 token=abc999\r\n\r\n\r\n\`\`\`js\r\nconst k = "${fakeKey}";\r\n\`\`\`\r\n路径 /Users/tester/app`;
+    const body = formatCollabBody(raw, 500);
+    assert.equal(body.includes('\r'), false);
+    assert.equal(body.includes('```'), false);
+    assert.ok(body.includes("'''js"));
+    assert.ok(body.includes('token=***'));
+    assert.ok(body.includes('<USER_HOME>/app'));
+    assert.equal(body.includes('abc999'), false);
+    assert.equal(body.includes(fakeKey), false);
+    assert.equal(body.includes('\n>\n>\n'), false, '3+ consecutive newlines must collapse to single blank quote line');
+    assert.ok(body.split('\n').every((l) => l === '>' || l.startsWith('> ')));
+
+    const truncated = formatCollabBody('a'.repeat(50), 20);
+    assert.ok(truncated.endsWith('…'));
+
+    const legacyTable =
+      '| 时间 | 发起岗 | 接收岗 | 动作 / 议题 | 分歧 / 风险点 | 结论 |\n' +
+      '| :--- | :--- | :--- | :--- | :--- | :--- |\n' +
+      '| 2026-01-01T00:00:00.000Z | pstack-mode | pstack-builder | 旧版记录 | - | OK |';
+    mkdirSync(join(root, '.audit'), { recursive: true });
+    const collabPath = join(root, '.audit', 'agent_collab_log.md');
+    writeFileSync(collabPath, legacyTable, 'utf8');
+
+    const ok = appendCollabLog(root, {
+      timestamp: '2026-12-23T16:47:23.000Z',
+      from: 'pstack-architect',
+      to: 'pstack-builder',
+      badge: '📋 派单',
+      title: 'v2 追加兼容测试',
+      message: '确保紧跟旧表行时不串行',
+      conclusion: 'OK',
+    });
+    assert.equal(ok, true);
+    const combined = readFileSync(collabPath, 'utf8');
+    assert.ok(
+      combined.includes('| 2026-01-01T00:00:00.000Z | pstack-mode | pstack-builder | 旧版记录 | - | OK |\n\n### [2026-12-23 16:47:23]'),
+      'v2 block must have a blank line separating it from legacy v1 table row',
+    );
+    const blockPreview = formatCollabMessageBlock({ timestamp: '2026-12-23T16:47:23.000Z', action: '兼容旧参数' });
+    assert.ok(blockPreview.includes('> 兼容旧参数'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('12. log-decision.mjs --mode collab supports --message standalone and --action + --message with pure LF', () => {
+  const root = makeSandbox('collab-cli-msg-');
+  try {
+    const r1 = spawnSync(
+      process.execPath,
+      [
+        LOG_DECISION_SCRIPT,
+        '--mode', 'collab',
+        '--project', root,
+        '--from', 'pstack-builder',
+        '--to', 'pstack-mode',
+        '--message', '独立消息体\n包含代码 ```sh\necho ok\n``` 与 Bearer secretTok12345',
+        '--conclusion', '已汇报',
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(r1.status, 0, r1.stderr);
+
+    const r2 = spawnSync(
+      process.execPath,
+      [
+        LOG_DECISION_SCRIPT,
+        '--mode', 'collab',
+        '--project', root,
+        '--from', 'pstack-architect',
+        '--to', 'pstack-builder',
+        '--action', '接口定稿',
+        '--message', '首行说明\n次行约束',
+        '--diff', '边界字段命名',
+        '--conclusion', '定稿通过',
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(r2.status, 0, r2.stderr);
+
+    const content = readFileSync(join(root, '.audit', 'agent_collab_log.md'), 'utf8');
+    assert.equal(content.includes('\r'), false, 'output must remain pure LF');
+    assert.ok(content.startsWith(COLLAB_LOG_HEADER));
+    assert.ok(content.includes('🛠️ 主力研发大师 (pstack-builder) → 👔 研发总管 (pstack-mode) · 💬 协作'));
+    assert.ok(content.includes("> 独立消息体\n> 包含代码 '''sh\n> echo ok\n> ''' 与 Bearer ***"));
+    assert.equal(content.includes('secretTok12345'), false);
+    assert.equal(content.includes('```'), false);
+    assert.ok(content.includes('🏗️ 首席架构师 (pstack-architect) → 🛠️ 主力研发大师 (pstack-builder) · ⚠️ 分歧/风险'));
+    assert.ok(content.includes('> **接口定稿**\n> 首行说明\n> 次行约束'));
+    assert.ok(content.includes('- ⚠️ **分歧 / 风险**：边界字段命名'));
+    assert.ok(content.includes('- 📌 **结论**：定稿通过'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

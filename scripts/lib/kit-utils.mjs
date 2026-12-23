@@ -15,9 +15,9 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const PLUGIN_VERSION = '1.7.0';
+export const PLUGIN_VERSION = '1.7.1';
 export const EXPECTED_TREE_SHA =
-  '932153373f14fdcbb80c15fe5a3d0696ea4cf2b76f3e662d8343860e02ac5a7f';
+  '0303bfa59f59257d2dc48691936338cf71b18b6b7af4f0d1349b46c1b7bf679b';
 export const PLUGIN_SHORT_ID = EXPECTED_TREE_SHA.slice(0, 12);
 export const PLUGIN_DIR_NAME = `01-核心毕业插件-${PLUGIN_SHORT_ID}`;
 export const APPROVED_MANIFEST_NAME = `approved-plugin-files-sha256-${PLUGIN_SHORT_ID}.json`;

@@ -129,7 +129,13 @@ const CORE_GOVERNANCE_PATH_RE = /(?:studio-engine\.mjs|studio-delivery-gate-hook
 
 const SHARED_FRONTEND_PATH_RE = /^(?:app\/src|src|frontend|client|ui|components|pages|views|web\/src)\//i;
 
-const HARD_FORMAL_RELEASE_RE = /(?:(?:^|[\s"'\\/])(?:release(?:[_-][a-z0-9._-]+)?\.(?:sh|ps1|py|mjs|js|cjs|ts|bat|cmd)|deploy(?:[_-][a-z0-9._-]+)?\.(?:sh|ps1|py|mjs|js|cjs|ts|bat|cmd)|(?:package|pack|bundle)[_-][a-z0-9._-]+\.(?:sh|ps1|py|mjs|js|cjs|ts|bat|cmd)|installer[\\/]build(?:[_-][a-z0-9._-]+)?\.(?:ps1|sh|py|bat|cmd|mjs|js))(?=$|[\s"'&|;])|\b(?:publish-release|npm\s+publish|gh\s+release\s+create|build-release(?:[-_.a-z0-9]*)?|(?:npm|pnpm|yarn)\s+(?:run\s+)?build:release|iscc(?:\.exe)?\b|makensis(?:\.exe)?\b|msiexec(?:\.exe)?\b[^\r\n]*\s\/[ipx]\b|tauri\s+build(?![^\r\n]*(?:--no-bundle|--debug))\b|gradle(?:w)?\b[^\r\n]*\b(?:assembleRelease|bundleRelease)\b|flutter\s+build\s+(?:apk|appbundle|windows|macos|linux)\b[^\r\n]*--release\b))/i;
+const HARD_FORMAL_RELEASE_RE = /(?:(?:^|[\s"'\\/])(?:release(?:[_-][a-z0-9._-]+)?\.(?:sh|ps1|py|mjs|js|cjs|ts|bat|cmd)|deploy(?:[_-][a-z0-9._-]+)?\.(?:sh|ps1|py|mjs|js|cjs|ts|bat|cmd)|(?:server|backend|api|desktop|android|web|windows|mobile|client|all)[_-](?:deploy|release)(?:[_-][a-z0-9._-]+)?\.(?:sh|ps1|py|mjs|js|cjs|ts|bat|cmd)|(?:package|pack|bundle)[_-][a-z0-9._-]+\.(?:sh|ps1|py|mjs|js|cjs|ts|bat|cmd)|installer[\\/]build(?:[_-][a-z0-9._-]+)?\.(?:ps1|sh|py|bat|cmd|mjs|js))(?=$|[\s"'&|;])|\b(?:publish-release|npm\s+publish|gh\s+release\s+create|build-release(?:[-_.a-z0-9]*)?|(?:npm|pnpm|yarn)\s+(?:run\s+)?build:release|iscc(?:\.exe)?\b|makensis(?:\.exe)?\b|msiexec(?:\.exe)?\b[^\r\n]*\s\/[ipx]\b|tauri\s+build(?![^\r\n]*(?:--no-bundle|--debug))\b|gradle(?:w)?\b[^\r\n]*\b(?:assembleRelease|bundleRelease)\b|flutter\s+build\s+(?:apk|appbundle|windows|macos|linux)\b[^\r\n]*--release\b))/i;
+
+const MULTI_PLATFORM_RELEASE_RE = /(?:^|[^a-z0-9])(?:all|multi|full|monorepo|workspace)(?=$|[^a-z0-9])/i;
+
+const SERVER_PLATFORM_TOKEN_RE = /(?:^|[^a-z0-9])(?:server|backend|systemd|deploy[_-]api|api[_-]deploy|api[_-]server|api[_-]test|api[_-]service)(?=$|[^a-z0-9])/i;
+
+const SHELL_PASSIVE_CONTEXT_FIRST_WORDS = new Set(['cd', 'pushd', 'popd', 'set-location', 'sl', 'chdir', 'export', 'unset']);
 
 const GRAY_BUILD_SCRIPT_RE = /(?:^|[\s"'\\/])(?:android-build|windows-build|desktop-build|build-all|build)\.(?:sh|ps1|py|bat|cmd|mjs|js|cjs)(?=$|[\s"'&|;])/i;
 const CANDIDATE_FLAG_RE = /(?:--test\b|--debug\b|--candidate\b|--no-release\b|--no-bundle\b|\bSTUDIO_TEST_BUILD=1\b)/i;
@@ -413,8 +419,8 @@ function splitShellSegments(cmd) {
 function extractSegmentHead(seg) {
   let rest = String(seg || '').trim();
   const envPrefixTokens = [];
-  while (/^[A-Za-z_]\w*=\S+\s+/.test(rest) || /^[&.]\s+/.test(rest)) {
-    const envM = rest.match(/^([A-Za-z_]\w*=\S+)\s+/);
+  while (/^[A-Za-z_]\w*=(?:"(?:\\.|[^"])*"|'[^']*'|\S+)\s+/.test(rest) || /^[&.]\s+/.test(rest)) {
+    const envM = rest.match(/^([A-Za-z_]\w*=(?:"(?:\\.|[^"])*"|'[^']*'|\S+))\s+/);
     if (envM) {
       envPrefixTokens.push(envM[1]);
       rest = rest.slice(envM[0].length);
@@ -621,7 +627,18 @@ function createEmptyState(workspaceDir) {
     activeVerifyRun: null,
     subagents: createEmptySubagents(),
     bgSuspend: { count: 0, firstAt: 0, lastAt: 0, lastToolAt: 0 },
-    circuitBreaker: { tripped: false, trippedAt: 0, totalTrips: 0, unresolvedBlockers: [], treeDigest: null },
+    circuitBreaker: {
+      tripped: false,
+      trippedAt: 0,
+      totalTrips: 0,
+      unresolvedBlockers: [],
+      requiredPlatforms: [],
+      failedPlatforms: [],
+      passedPlatforms: [],
+      pendingPlatforms: [],
+      blockingReasons: [],
+      treeDigest: null,
+    },
     parentConversationId: null,
     knownSubagentConversationIds: [],
     subagentRoleByConvId: {},
@@ -672,10 +689,16 @@ export function loadGateState(statePath, workspaceDir) {
     }
   }
   merged.bgSuspend = { ...base.bgSuspend, ...(parsed.bgSuspend && typeof parsed.bgSuspend === 'object' ? parsed.bgSuspend : {}) };
+  const rawCb = parsed.circuitBreaker && typeof parsed.circuitBreaker === 'object' ? parsed.circuitBreaker : {};
   merged.circuitBreaker = {
     ...base.circuitBreaker,
-    ...(parsed.circuitBreaker && typeof parsed.circuitBreaker === 'object' ? parsed.circuitBreaker : {}),
-    unresolvedBlockers: Array.isArray(parsed.circuitBreaker?.unresolvedBlockers) ? [...parsed.circuitBreaker.unresolvedBlockers] : [],
+    ...rawCb,
+    unresolvedBlockers: Array.isArray(rawCb.unresolvedBlockers) ? [...rawCb.unresolvedBlockers] : [],
+    requiredPlatforms: Array.isArray(rawCb.requiredPlatforms) ? [...rawCb.requiredPlatforms] : [],
+    failedPlatforms: Array.isArray(rawCb.failedPlatforms) ? [...rawCb.failedPlatforms] : [],
+    passedPlatforms: Array.isArray(rawCb.passedPlatforms) ? [...rawCb.passedPlatforms] : [],
+    pendingPlatforms: Array.isArray(rawCb.pendingPlatforms) ? [...rawCb.pendingPlatforms] : [],
+    blockingReasons: Array.isArray(rawCb.blockingReasons) ? [...rawCb.blockingReasons] : [],
   };
   merged.mutatedFiles = Array.isArray(parsed.mutatedFiles) ? [...parsed.mutatedFiles] : [];
   merged.builtPlatforms = Array.isArray(parsed.builtPlatforms) ? [...parsed.builtPlatforms] : [];
@@ -1137,12 +1160,29 @@ export function detectProjectRealPlatforms(root, profile = null) {
 
   const hasServerFs =
     existsSync(join(root, 'server')) ||
+    existsSync(join(root, 'backend')) ||
     existsSync(join(root, 'Dockerfile')) ||
     existsSync(join(root, 'docker-compose.yml'));
   const hasServerProfile =
     profilePlats.some((p) => p.includes('server') || p.includes('backend')) ||
     profileStack.some((t) => /(?:express|fastify|nestjs|fastapi|django|flask|spring)/i.test(t));
   if (hasServerFs || hasServerProfile) plats.add('server');
+
+  const byPlatCfg = profile?.commands?.fullAcceptByPlatform;
+  if (byPlatCfg && typeof byPlatCfg === 'object') {
+    for (const p of ['desktop', 'android', 'web', 'server']) {
+      const val = byPlatCfg[p];
+      const hasCmd =
+        (typeof val === 'string' && val.trim().length > 0) ||
+        (Array.isArray(val) && val.some((c) => typeof c === 'string' && c.trim().length > 0));
+      if (hasCmd) plats.add(p);
+    }
+  }
+  for (const entry of collectRobotConfigEntries(profile)) {
+    if (entry.platform && ['desktop', 'android', 'web', 'server'].includes(entry.platform)) {
+      plats.add(entry.platform);
+    }
+  }
 
   return [...plats];
 }
@@ -1152,8 +1192,8 @@ function classifySuiteTargetPlatforms(entryText) {
   const matched = [];
   if (/(?:android|mobile|apk|adb)/.test(s)) matched.push('android');
   if (/(?:desktop|windows|tauri|electron|win32)/.test(s)) matched.push('desktop');
-  if (/(?:\bweb\b|browser)/.test(s)) matched.push('web');
-  if (/(?:\bserver\b|backend)/.test(s)) matched.push('server');
+  if (/(?:(?:^|[^a-z0-9])web(?=$|[^a-z0-9])|browser)/.test(s)) matched.push('web');
+  if (SERVER_PLATFORM_TOKEN_RE.test(s)) matched.push('server');
   return matched;
 }
 
@@ -2346,8 +2386,8 @@ function detectPlatformFromText(text) {
   const plats = new Set();
   if (/(?:android|apk|aab|adb\b|gradle|mobile|autotest|手机)/i.test(s)) plats.add('android');
   if (/(?:tauri\s+build|cargo\s+(?:build|b|rustc)|\.exe\b|ui-probe|webview2|desktop|windows|src-tauri|桌面)/i.test(s)) plats.add('desktop');
-  if (/(?:\bweb\b|playwright|cypress|browser|localhost:\d+)/i.test(s)) plats.add('web');
-  if (/(?:\bserver\b|backend|api-test|systemd)/i.test(s)) plats.add('server');
+  if (/(?:(?:^|[^a-z0-9])web(?=$|[^a-z0-9])|playwright|cypress|browser|localhost:\d+)/i.test(s)) plats.add('web');
+  if (SERVER_PLATFORM_TOKEN_RE.test(s)) plats.add('server');
   return [...plats];
 }
 
@@ -2356,8 +2396,19 @@ function detectPlatformFromPath(relPath) {
   const plats = new Set();
   if (/(?:android|kotlin|gradle|\.kt$)/i.test(s)) plats.add('android');
   if (/(?:src-tauri|\.rs$|electron|desktop|(?:^|\/)apps\/windows(?:\/|$))/i.test(s)) plats.add('desktop');
-  if (/(?:^server\/|\/server\/)/i.test(s)) plats.add('server');
+  if (SERVER_PLATFORM_TOKEN_RE.test(s)) plats.add('server');
   return [...plats];
+}
+
+function isPassiveShellContextSegment(head, seg) {
+  const text = String(seg || '');
+  if (/\$\(|`|[<>]/.test(text)) return false;
+  if (!head.firstWord) return true;
+  if (SHELL_PASSIVE_CONTEXT_FIRST_WORDS.has(head.firstWord)) return true;
+  if (head.firstWord === 'set' && !/[|&;<>]/.test(text)) return true;
+  if (/^[A-Za-z_]\w*=\S*$/.test(head.rawHead) && !head.argsRest.trim()) return true;
+  if (/^\$env:[A-Za-z_]\w*$/i.test(head.rawHead) && /^\s*=/.test(head.argsRest)) return true;
+  return false;
 }
 
 function buildInspectableCommandText(head) {
@@ -2374,18 +2425,35 @@ function buildInspectableCommandText(head) {
 
 export function classifyBuildOrReleaseCommand(cmd, profile = null) {
   const raw = String(cmd || '').trim();
-  if (!raw) return { kind: 'none', strictNoOverride: false, platforms: [] };
+  if (!raw) {
+    return {
+      kind: 'none',
+      strictNoOverride: false,
+      platforms: [],
+      scopedSinglePlatform: null,
+      hasUnscopedReleaseSegment: false,
+      executableSegmentCount: 0,
+    };
+  }
 
   const releaseCfg = Array.isArray(profile?.commands?.release) ? profile.commands.release.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean) : [];
   const candidateCfg = Array.isArray(profile?.commands?.candidateBuild) ? profile.commands.candidateBuild.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean) : [];
 
   let best = { kind: 'none', strictNoOverride: false, platforms: [] };
   const allPlats = new Set();
+  let hasUnscopedReleaseSegment = false;
+  let hasUnsafeScopedSyntax = /\$\(|`/.test(raw) || /[<>]/.test(stripQuotedText(raw));
+  let executableSegmentCount = 0;
 
   for (const seg of unwrapSubshellCommands(raw)) {
+    if (/\$\(|`/.test(seg) || /[<>]/.test(stripQuotedText(seg))) {
+      hasUnsafeScopedSyntax = true;
+    }
     const head = extractSegmentHead(seg);
     const { firstWord, argsRest } = head;
-    if (!firstWord) continue;
+    if (isPassiveShellContextSegment(head, seg)) continue;
+
+    executableSegmentCount++;
 
     if (NON_BUILD_FIRST_WORDS.has(firstWord)) continue;
     if (firstWord === 'git') {
@@ -2400,7 +2468,7 @@ export function classifyBuildOrReleaseCommand(cmd, profile = null) {
     const inspectText = buildInspectableCommandText(head);
     const inspectLower = inspectText.toLowerCase();
 
-    const segPlats = detectPlatformFromText(inspectText);
+    const segPlats = [...new Set([...detectPlatformFromText(inspectText), ...detectPlatformFromText(seg)])];
     const matchesCfgRelease = releaseCfg.some((rc) => inspectLower.includes(rc));
     const matchesCfgCandidate = candidateCfg.some((cc) => inspectLower.includes(cc));
 
@@ -2424,6 +2492,12 @@ export function classifyBuildOrReleaseCommand(cmd, profile = null) {
     if (segKind !== 'none') {
       for (const p of segPlats) allPlats.add(p);
       if (
+        segKind === 'formal_release' &&
+        (segPlats.length === 0 || MULTI_PLATFORM_RELEASE_RE.test(inspectText) || MULTI_PLATFORM_RELEASE_RE.test(seg))
+      ) {
+        hasUnscopedReleaseSegment = true;
+      }
+      if (
         (segKind === 'formal_release' && best.kind !== 'formal_release') ||
         (segKind === 'formal_release' && strictNoOverride && !best.strictNoOverride) ||
         (segKind === 'candidate_build' && best.kind === 'none')
@@ -2433,8 +2507,36 @@ export function classifyBuildOrReleaseCommand(cmd, profile = null) {
     }
   }
 
-  best.platforms = [...allPlats];
-  return best;
+  const platforms = [...allPlats];
+  const scopedSinglePlatform =
+    best.kind === 'formal_release' &&
+    !hasUnscopedReleaseSegment &&
+    !hasUnsafeScopedSyntax &&
+    platforms.length === 1 &&
+    executableSegmentCount === 1
+      ? platforms[0]
+      : null;
+
+  return {
+    ...best,
+    platforms,
+    scopedSinglePlatform,
+    hasUnscopedReleaseSegment,
+    executableSegmentCount,
+  };
+}
+
+export function resolveFormalReleaseTargetPlatforms(buildCls, workspaceDir, profile, state, fp, realPlatforms = null) {
+  if (buildCls?.scopedSinglePlatform) {
+    return [buildCls.scopedSinglePlatform];
+  }
+  const actualReal = Array.isArray(realPlatforms) ? realPlatforms : detectProjectRealPlatforms(workspaceDir, profile);
+  let relPlats = (Array.isArray(buildCls?.platforms) ? buildCls.platforms : []).filter(
+    (p) => actualReal.length === 0 || actualReal.includes(p),
+  );
+  if (relPlats.length === 0) relPlats = computeRequiredPlatforms(workspaceDir, profile, state, fp);
+  if (relPlats.length === 0) relPlats = [...actualReal];
+  return relPlats;
 }
 
 function unquoteJsonScalar(raw) {
@@ -3614,24 +3716,216 @@ function requiresRuntimeVerify(root, profile, state, requiredPlats = []) {
   return false;
 }
 
-function isCircuitBreakerTripped(workspaceDir, state) {
-  if (state?.circuitBreaker?.tripped === true) return true;
-  const cbPath = join(workspaceDir, '.audit', 'gate-circuit-breaker.json');
+function parseTimestampMs(val) {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
+  if (typeof val === 'string' && val.trim()) {
+    const asNum = Number(val);
+    if (Number.isFinite(asNum) && asNum > 0) return asNum;
+    const parsed = Date.parse(val);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+export function readCircuitBreakerStatus(workspaceDir, state = null) {
+  const stateCb = state?.circuitBreaker && typeof state.circuitBreaker === 'object' ? state.circuitBreaker : null;
+  const stateTripped = stateCb?.tripped === true;
+  const stateTrippedAtMs = parseTimestampMs(stateCb?.trippedAtMs || stateCb?.trippedAt);
+  const stateHasV2Fields =
+    Array.isArray(stateCb?.requiredPlatforms) &&
+    (stateCb.requiredPlatforms.length > 0 ||
+      (Array.isArray(stateCb?.failedPlatforms) && stateCb.failedPlatforms.length > 0) ||
+      (Array.isArray(stateCb?.passedPlatforms) && stateCb.passedPlatforms.length > 0) ||
+      (Array.isArray(stateCb?.pendingPlatforms) && stateCb.pendingPlatforms.length > 0));
+
+  const baseStatus = {
+    tripped: stateTripped,
+    corrupt: false,
+    corruptReason: null,
+    schema: stateTripped ? (stateHasV2Fields ? 2 : 1) : 0,
+    trippedAtMs: stateTripped ? stateTrippedAtMs : 0,
+    requiredPlatforms: Array.isArray(stateCb?.requiredPlatforms) ? [...stateCb.requiredPlatforms] : [],
+    failedPlatforms: Array.isArray(stateCb?.failedPlatforms) ? [...stateCb.failedPlatforms] : [],
+    passedPlatforms: Array.isArray(stateCb?.passedPlatforms) ? [...stateCb.passedPlatforms] : [],
+    pendingPlatforms: Array.isArray(stateCb?.pendingPlatforms) ? [...stateCb.pendingPlatforms] : [],
+    blockingReasons: Array.isArray(stateCb?.blockingReasons) ? [...stateCb.blockingReasons] : [],
+    unresolvedBlockers: Array.isArray(stateCb?.unresolvedBlockers) ? [...stateCb.unresolvedBlockers] : [],
+  };
+
+  if (!workspaceDir) return baseStatus;
+  const auditDir = join(workspaceDir, '.audit');
+  let auditLst;
+  try {
+    auditLst = lstatSync(auditDir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return baseStatus;
+    return { ...baseStatus, tripped: true, corrupt: true, corruptReason: 'STAT_FAILED', schema: 0 };
+  }
+  if (auditLst.isSymbolicLink() || !auditLst.isDirectory()) {
+    return { ...baseStatus, tripped: true, corrupt: true, corruptReason: 'SYMLINK_OR_NON_FILE', schema: 0 };
+  }
+
+  const cbPath = join(auditDir, 'gate-circuit-breaker.json');
   let lst;
   try {
     lst = lstatSync(cbPath);
   } catch (err) {
-    if (err && err.code === 'ENOENT') return false;
-    return true;
+    if (err && err.code === 'ENOENT') return baseStatus;
+    return { ...baseStatus, tripped: true, corrupt: true, corruptReason: 'STAT_FAILED', schema: 0 };
   }
-  if (lst.isSymbolicLink() || !lst.isFile()) return true;
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    return { ...baseStatus, tripped: true, corrupt: true, corruptReason: 'SYMLINK_OR_NON_FILE', schema: 0 };
+  }
+  let doc = null;
   try {
-    const doc = safeJsonParse(readFileSync(cbPath, 'utf8'), null);
-    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return true;
-    return doc.tripped === true;
+    doc = safeJsonParse(readFileSync(cbPath, 'utf8'), null);
   } catch {
-    return true;
+    return { ...baseStatus, tripped: true, corrupt: true, corruptReason: 'READ_FAILED', schema: 0 };
   }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    return { ...baseStatus, tripped: true, corrupt: true, corruptReason: 'INVALID_JSON', schema: 0 };
+  }
+  const docSchema = Number(doc.schema || 0);
+  if (docSchema >= 2 && (typeof doc.integritySig !== 'string' || !doc.integritySig)) {
+    return { ...baseStatus, tripped: true, corrupt: true, corruptReason: 'SIGNATURE_MISSING', schema: 0 };
+  }
+  if (doc.integritySig !== undefined && !verifyReceiptSignature(doc)) {
+    return { ...baseStatus, tripped: true, corrupt: true, corruptReason: 'SIGNATURE_INVALID', schema: 0 };
+  }
+  if (doc.tripped !== true) {
+    return { ...baseStatus, tripped: true, corrupt: true, corruptReason: 'INVALID_TRIPPED_STATE', schema: 0 };
+  }
+  const diskTrippedAtMs =
+    parseTimestampMs(doc.trippedAtMs) ||
+    parseTimestampMs(doc.trippedAt) ||
+    Math.floor(lst.mtimeMs || 0);
+  return {
+    tripped: true,
+    corrupt: false,
+    corruptReason: null,
+    schema: docSchema >= 2 ? 2 : 1,
+    trippedAtMs: Math.max(diskTrippedAtMs, stateTripped ? stateTrippedAtMs : 0),
+    requiredPlatforms: Array.isArray(doc.requiredPlatforms) ? [...doc.requiredPlatforms] : baseStatus.requiredPlatforms,
+    failedPlatforms: Array.isArray(doc.failedPlatforms) ? [...doc.failedPlatforms] : baseStatus.failedPlatforms,
+    passedPlatforms: Array.isArray(doc.passedPlatforms) ? [...doc.passedPlatforms] : baseStatus.passedPlatforms,
+    pendingPlatforms: Array.isArray(doc.pendingPlatforms) ? [...doc.pendingPlatforms] : baseStatus.pendingPlatforms,
+    blockingReasons: Array.isArray(doc.blockingReasons) ? [...doc.blockingReasons] : baseStatus.blockingReasons,
+    unresolvedBlockers: Array.isArray(doc.unresolvedBlockers) ? [...doc.unresolvedBlockers] : baseStatus.unresolvedBlockers,
+  };
+}
+
+function isCircuitBreakerTripped(workspaceDir, state) {
+  return readCircuitBreakerStatus(workspaceDir, state).tripped;
+}
+
+function isPostTripAuditedReceipt(proof, trippedAtMs = 0) {
+  return (
+    proof?.ok === true &&
+    proof.source === 'signed_receipt' &&
+    Number(proof.doc?.schema || 0) >= 4 &&
+    proof.doc?.qaAudit?.ok === true &&
+    Number(proof.doc?.qaAudit?.violationCount ?? -1) === 0 &&
+    Number(proof.doc?.verifiedAtMs || 0) > (trippedAtMs || 0)
+  );
+}
+
+export function evaluateCircuitBreakerServerBypass({
+  workspaceDir,
+  cmd,
+  buildCls,
+  profile,
+  state,
+  fp,
+  cbStatus,
+  realPlatforms,
+  requiredFreshSince,
+}) {
+  if (!cbStatus || cbStatus.corrupt) {
+    return {
+      allowed: false,
+      code: 'CIRCUIT_BREAKER_CORRUPT',
+      reason: `熔断文件损坏或签名篡改 (${cbStatus?.corruptReason || 'CORRUPT'})，禁止任何分层放行，请先排查并通过全绿 Stop 终审恢复`,
+    };
+  }
+  if (buildCls?.scopedSinglePlatform !== 'server') {
+    return {
+      allowed: false,
+      code: 'NOT_SCOPED_SINGLE_SERVER_RELEASE',
+      reason: '仅纯单端 server 部署脚本允许在熔断期申请分层放行（多端/复合/未限定端发版一律拦截）',
+    };
+  }
+  if (
+    isDesktopDeliveryCommand(cmd) ||
+    isLiveInstallOrDeployCommand(cmd, workspaceDir).hit ||
+    isCircuitBreakerBlockedGitOrGh(cmd).blocked
+  ) {
+    return {
+      allowed: false,
+      code: 'CROSS_PLATFORM_SIDE_EFFECT_BLOCKED',
+      reason: '命令包含跨端投放、本机装机或远端发布副作用，熔断期严禁放行',
+    };
+  }
+  const actualReal = Array.isArray(realPlatforms) ? realPlatforms : detectProjectRealPlatforms(workspaceDir, profile);
+  const readiness = resolveProjectRobotReadiness(workspaceDir, profile, ['server'], actualReal);
+  if (readiness.status !== 'READY' || readiness.targets.length === 0) {
+    return {
+      allowed: false,
+      code: 'MISSING_FULL_ACCEPT_ROBOT',
+      reason: readiness.reason || '缺少有效的 server 端全功能检测机器人',
+    };
+  }
+
+  const hasDedicatedServerRobot = (readiness.suiteInfo?.byPlatform?.server || []).length > 0;
+  const invalidatedAt = state?.invalidatedAt || 0;
+  const latestPassAtByPlatform = {};
+  let bestProof = null;
+
+  for (const tgt of readiness.targets) {
+    const proof = inspectValidRuntimeProofOnDisk(workspaceDir, tgt.key, requiredFreshSince, fp?.digest || null, invalidatedAt);
+    const verifiedAtMs = Number(proof.doc?.verifiedAtMs || 0);
+    const validForBypass = isPostTripAuditedReceipt(proof, cbStatus.trippedAtMs);
+
+    if (!validForBypass) {
+      const stalePreTrip = proof.ok && verifiedAtMs <= (cbStatus.trippedAtMs || 0);
+      const splitHint =
+        !hasDedicatedServerRobot && tgt.key === 'full-accept'
+          ? '；请为 server 端拆分登记 commands.robot.server 并单端跑通以解除跨端死锁'
+          : '';
+      const detail = stalePreTrip
+        ? `仅检测到熔断前旧回执 (verifiedAtMs=${verifiedAtMs} <= trippedAtMs=${cbStatus.trippedAtMs})`
+        : proof.reason || '未满足 schema:4 / audit-qa-report 0 违规 / 熔断后新鲜回执要求';
+      const platArg = tgt.platform ? ` --platform ${tgt.platform}` : '';
+      return {
+        allowed: false,
+        code: stalePreTrip ? 'SERVER_RECEIPT_PRE_TRIP_STALE' : 'SERVER_RECEIPT_NOT_READY',
+        reason: `server 分层放行被拒：${detail}${splitHint}（请先在熔断后运行 --run-verified --scope full-accept${platArg} --project "${workspaceDir}" -- ${tgt.suites[0]}）`,
+      };
+    }
+
+    latestPassAtByPlatform.server = Math.max(latestPassAtByPlatform.server || 0, verifiedAtMs);
+    if (!bestProof || verifiedAtMs > bestProof.verifiedAtMs) {
+      bestProof = { receiptPath: proof.path, verifiedAtMs, targetKey: tgt.key };
+    }
+  }
+
+  const serverEvFail = checkRecentEvidenceFailure(workspaceDir, Math.max(0, requiredFreshSince - 5000), {
+    coveredPlatforms: ['server'],
+    latestPassAtByPlatform,
+  });
+  if (serverEvFail) {
+    return {
+      allowed: false,
+      code: 'SERVER_RECENT_EVIDENCE_FAILURE',
+      reason: `检测到 server 端在最近通过回执之后出现新的失败证据（${serverEvFail}），禁止分层放行`,
+    };
+  }
+
+  return {
+    allowed: true,
+    receiptPath: bestProof.receiptPath,
+    verifiedAtMs: bestProof.verifiedAtMs,
+    targetKey: bestProof.targetKey,
+  };
 }
 
 function isProtectedWritePath(absOrRelPath, workspaceDir) {
@@ -4262,7 +4556,8 @@ export function evaluatePreToolGate(payload) {
   const profile = loadStudioProjectProfile(workspaceDir);
   const suiteInfo = discoverFullAcceptSuitesByPlatform(workspaceDir, profile);
   const realPlatforms = detectProjectRealPlatforms(workspaceDir, profile);
-  const cbTripped = isCircuitBreakerTripped(workspaceDir, state);
+  const cbStatus = readCircuitBreakerStatus(workspaceDir, state);
+  const cbTripped = cbStatus.tripped;
   const requiredFreshSince = getRequiredFreshSince(state);
   const tauriProject = isTauriProject(workspaceDir);
 
@@ -4358,17 +4653,48 @@ export function evaluatePreToolGate(payload) {
 
     if (buildCls.kind === 'formal_release') {
       if (cbTripped) {
-        if (stateDirty) saveGateState(statePath, state);
-        logGateEvent({ event: 'pre-tool-deny', rule: 'CIRCUIT_BREAKER_BLOCKS_FORMAL_RELEASE', workspaceDir });
-        return {
-          decision: 'deny',
-          reason: '【大师工坊物理拦截 · 熔断红灯未解除】上轮门禁触发防死循环熔断，仍有未闭环红灯（.audit/gate-circuit-breaker.json），严禁执行正式发版！请先逐项补齐验收并通过全绿 Stop 终审。',
-        };
-      }
-      if (isCodeProject(workspaceDir)) {
-        let relPlats = buildCls.platforms.filter((p) => realPlatforms.length === 0 || realPlatforms.includes(p));
-        if (relPlats.length === 0) relPlats = computeRequiredPlatforms(workspaceDir, profile, state, fp);
-        if (relPlats.length === 0) relPlats = [...realPlatforms];
+        const bypass = evaluateCircuitBreakerServerBypass({
+          workspaceDir,
+          cmd,
+          buildCls,
+          profile,
+          state,
+          fp,
+          cbStatus,
+          realPlatforms,
+          requiredFreshSince,
+        });
+        if (!bypass.allowed) {
+          if (stateDirty) saveGateState(statePath, state);
+          if (bypass.code === 'MISSING_FULL_ACCEPT_ROBOT') {
+            logGateEvent({ event: 'pre-tool-deny', rule: 'MISSING_FULL_ACCEPT_ROBOT', workspaceDir, phase: 'formal_release_cb', cmd: cmd.slice(0, 140) });
+            return {
+              decision: 'deny',
+              reason: `【大师工坊物理拦截 · MISSING_FULL_ACCEPT_ROBOT】${bypass.reason}！严禁在缺少有效全功能检测机器人的情况下执行正式构建/发版。请先为本项目建设 L1/L2/L3 三层全自动检测机器人（产出合规 JSON 报告），并登记至 .agents/studio-project.json 的 commands.robot / commands.fullAccept 后再跑通验收！`,
+            };
+          }
+          logGateEvent({ event: 'pre-tool-deny', rule: 'CIRCUIT_BREAKER_BLOCKS_FORMAL_RELEASE', code: bypass.code, workspaceDir, cmd: cmd.slice(0, 140) });
+          return {
+            decision: 'deny',
+            reason: `【大师工坊物理拦截 · 熔断红灯未解除】上轮门禁触发防死循环熔断，仍有未闭环红灯（.audit/gate-circuit-breaker.json），严禁执行正式发版！（${bypass.reason}）请先逐项补齐验收并通过全绿 Stop 终审。`,
+          };
+        }
+        logGateEvent({
+          event: 'pre-tool-allow-cb-server-layered-unblock',
+          workspaceDir,
+          targetKey: bypass.targetKey,
+          verifiedAtMs: bypass.verifiedAtMs,
+          cmd: cmd.slice(0, 140),
+        });
+        appendDecisionTsv(workspaceDir, {
+          agent: 'studio-delivery-gate',
+          task: 'pre-tool:cb-server-layered-unblock',
+          decision: `熔断期纯 server 单端分层放行 (${bypass.targetKey})`,
+          verificationCmd: cmd,
+          result: 'ALLOW_LAYERED_SERVER',
+        });
+      } else if (isCodeProject(workspaceDir)) {
+        const relPlats = resolveFormalReleaseTargetPlatforms(buildCls, workspaceDir, profile, state, fp, realPlatforms);
         const readiness = resolveProjectRobotReadiness(workspaceDir, profile, relPlats, realPlatforms);
         if (readiness.status === 'MISSING_ROBOT') {
           if (stateDirty) saveGateState(statePath, state);
@@ -4853,8 +5179,7 @@ export function evaluatePostToolGate(payload) {
       let allApproved = false;
       if (buildCls.kind === 'formal_release') {
         const freshSince = getRequiredFreshSince(state);
-        let relPlats = validPlats.length > 0 ? validPlats : computeRequiredPlatforms(workspaceDir, profile, state, fp);
-        if (relPlats.length === 0) relPlats = [...realPlatforms];
+        const relPlats = resolveFormalReleaseTargetPlatforms(buildCls, workspaceDir, profile, state, fp, realPlatforms);
         const readiness = resolveProjectRobotReadiness(workspaceDir, profile, relPlats, realPlatforms);
         if (readiness.status === 'READY' && readiness.targets.length > 0) {
           allApproved = readiness.targets.every(
@@ -4999,7 +5324,7 @@ export function evaluatePostToolGate(payload) {
   return {};
 }
 
-function applyStopBlockWithCircuitBreaker(state, statePath, workspaceDir, fp, blockers, buildReason) {
+function applyStopBlockWithCircuitBreaker(state, statePath, workspaceDir, fp, blockers, buildReason, cbContext = null) {
   const fpKey = blockers.join('|');
   if (state.lastStopBlockFingerprint === fpKey) {
     state.stopBlockCount = (state.stopBlockCount || 0) + 1;
@@ -5010,11 +5335,25 @@ function applyStopBlockWithCircuitBreaker(state, statePath, workspaceDir, fp, bl
 
   if (state.stopBlockCount > MAX_CONSECUTIVE_STOP_BLOCKS) {
     const now = Date.now();
+    const requiredPlatforms = Array.isArray(cbContext?.requiredPlatforms) ? [...new Set(cbContext.requiredPlatforms)] : [];
+    const failedPlatforms = Array.isArray(cbContext?.failedPlatforms) ? [...new Set(cbContext.failedPlatforms)] : [];
+    const passedPlatforms = Array.isArray(cbContext?.passedPlatforms) ? [...new Set(cbContext.passedPlatforms)] : [];
+    const pendingPlatforms = Array.isArray(cbContext?.pendingPlatforms) ? [...new Set(cbContext.pendingPlatforms)] : [];
+    const blockingReasons =
+      Array.isArray(cbContext?.blockingReasons) && cbContext.blockingReasons.length > 0
+        ? cbContext.blockingReasons.slice(0, 8)
+        : blockers.slice(0, 8);
+
     state.circuitBreaker = {
       tripped: true,
       trippedAt: now,
       totalTrips: (state.circuitBreaker?.totalTrips || 0) + 1,
       unresolvedBlockers: blockers.slice(0, 8),
+      requiredPlatforms,
+      failedPlatforms,
+      passedPlatforms,
+      pendingPlatforms,
+      blockingReasons,
       treeDigest: fp?.digest || null,
     };
     state.stopBlockCount = 0;
@@ -5022,13 +5361,18 @@ function applyStopBlockWithCircuitBreaker(state, statePath, workspaceDir, fp, bl
     if (statePath) saveGateState(statePath, state);
 
     const cbDoc = {
-      schema: 1,
+      schema: 2,
       ok: false,
       tripped: true,
       trippedAtMs: now,
       trippedAt: new Date(now).toISOString(),
       totalTrips: state.circuitBreaker.totalTrips,
       treeDigest: fp?.digest || null,
+      requiredPlatforms,
+      failedPlatforms,
+      passedPlatforms,
+      pendingPlatforms,
+      blockingReasons,
       unresolvedBlockers: blockers.slice(0, 8),
     };
     cbDoc.integritySig = signReceiptPayload(cbDoc);
@@ -5279,15 +5623,16 @@ export function evaluateStopGate(payload, opts = {}) {
   }
 
   const requiredPlats = computeRequiredPlatforms(workspaceDir, profile, state, fp, contractInfo?.contract || null);
+  let latestPassAtByPlatform = {};
+  const platProofResults = [];
   if (requiresRuntimeVerify(workspaceDir, profile, state, requiredPlats)) {
-    const latestPassAtByPlatform = collectLatestPassAtByPlatform(
+    latestPassAtByPlatform = collectLatestPassAtByPlatform(
       workspaceDir,
       requiredFreshSince,
       fp.digest,
       invalidatedAt,
     );
     const checkPlats = requiredPlats.length > 0 ? requiredPlats : ['runtime'];
-    const platProofResults = [];
     for (const plat of checkPlats) {
       const diskProof = inspectValidRuntimeProofOnDisk(workspaceDir, plat, requiredFreshSince, fp.digest, invalidatedAt);
       platProofResults.push({ plat, diskProof });
@@ -5352,36 +5697,29 @@ export function evaluateStopGate(payload, opts = {}) {
     }
   }
 
-  if (isCircuitBreakerTripped(workspaceDir, state) && (realPlatforms.length > 0 || robotReadiness.validEntries.length > 0)) {
-    let trippedAt = Number(state.circuitBreaker?.trippedAt || 0);
-    const cbFilePath = join(workspaceDir, '.audit', 'gate-circuit-breaker.json');
-    if (existsSync(cbFilePath)) {
-      const cbDisk = safeJsonParse(readFileSync(cbFilePath, 'utf8'), null);
-      if (cbDisk && Number(cbDisk.trippedAtMs || 0) > trippedAt) {
-        trippedAt = Number(cbDisk.trippedAtMs || 0);
-      }
-    }
-    const cbTargets =
-      robotReadiness.targets.length > 0
-        ? robotReadiness.targets
-        : [{ key: 'full-accept', suites: robotReadiness.validEntries, platform: null }];
-    const hasPostTripAuditedFullAccept =
-      robotReadiness.status === 'READY' &&
-      cbTargets.every((tgt) => {
-        const proof = inspectValidRuntimeProofOnDisk(workspaceDir, tgt.key, requiredFreshSince, fp.digest, invalidatedAt);
-        return (
-          proof.ok &&
-          proof.source === 'signed_receipt' &&
-          Number(proof.doc?.schema || 0) >= 4 &&
-          proof.doc?.qaAudit?.ok === true &&
-          Number(proof.doc?.qaAudit?.violationCount ?? -1) === 0 &&
-          Number(proof.doc?.verifiedAtMs || 0) > trippedAt
-        );
-      });
-    if (!hasPostTripAuditedFullAccept) {
+  const cbStatus = readCircuitBreakerStatus(workspaceDir, state);
+  if (cbStatus.tripped && (realPlatforms.length > 0 || robotReadiness.validEntries.length > 0 || cbStatus.corrupt)) {
+    if (cbStatus.corrupt) {
       blockers.push(
-        '【缺门禁 8 · 熔断防洗白锁】触发熔断后严禁用旧回执、空转或单测假回执洗白解除！必须先在熔断之后重新通过 `--run-verified --scope full-accept` 跑通全功能检测机器人并生成经 `audit-qa-report` 0 违规通过的 schema:4 新鲜回执，方可解除熔断。',
+        `【缺门禁 8 · 熔断文件损坏/篡改】.audit/gate-circuit-breaker.json 损坏或签名失效 (${cbStatus.corruptReason || 'CORRUPT'})，必须先排查并重跑全功能验收机器人通过 Stop 终审。`,
       );
+    } else {
+      const trippedAt = cbStatus.trippedAtMs || 0;
+      const cbTargets =
+        robotReadiness.targets.length > 0
+          ? robotReadiness.targets
+          : [{ key: 'full-accept', suites: robotReadiness.validEntries, platform: null }];
+      const hasPostTripAuditedFullAccept =
+        robotReadiness.status === 'READY' &&
+        cbTargets.every((tgt) => {
+          const proof = inspectValidRuntimeProofOnDisk(workspaceDir, tgt.key, requiredFreshSince, fp.digest, invalidatedAt);
+          return isPostTripAuditedReceipt(proof, trippedAt);
+        });
+      if (!hasPostTripAuditedFullAccept) {
+        blockers.push(
+          '【缺门禁 8 · 熔断防洗白锁】触发熔断后严禁用旧回执、空转或单测假回执洗白解除！必须先在熔断之后重新通过 `--run-verified --scope full-accept` 跑通全功能检测机器人并生成经 `audit-qa-report` 0 违规通过的 schema:4 新鲜回执，方可解除熔断。',
+        );
+      }
     }
   }
 
@@ -5422,6 +5760,11 @@ export function evaluateStopGate(payload, opts = {}) {
       trippedAt: 0,
       totalTrips: state.circuitBreaker?.totalTrips || 0,
       unresolvedBlockers: [],
+      requiredPlatforms: [],
+      failedPlatforms: [],
+      passedPlatforms: [],
+      pendingPlatforms: [],
+      blockingReasons: [],
       treeDigest: null,
     };
     const cbPath = join(workspaceDir, '.audit', 'gate-circuit-breaker.json');
@@ -5454,18 +5797,73 @@ export function evaluateStopGate(payload, opts = {}) {
     }
   }
 
-  return applyStopBlockWithCircuitBreaker(state, statePath, workspaceDir, fp, blockers, (count) =>
-    [
-      `【大师工坊物理停机拦截（第 ${count}/${MAX_CONSECUTIVE_STOP_BLOCKS} 次）· 严禁绕过插件交付未验半成品】`,
-      '检测到本轮修改了源码或产出了构建/桌面测试版，但以下物理硬门禁未过关：',
-      ...blockers.map((b, i) => `${i + 1}. ${b}`),
-      '',
-      '你已被系统物理打回执行循环，禁止现在向老板报 OK 或交付测试版！请立即逐项补齐：',
-      '- 严禁「挑软柿子测」，必须覆盖冷态全集、异常边界、非黑屏渲染与零报错；',
-      '- 真机探针严禁后台启动就当通过，必须经 `--run-verified` 同步跑完零错误并落盘防伪回执；',
-      '- L2+ 改动必须实名派单对应专家岗独立审查/质检，严禁总管身兼多岗自审自验；',
-      '- 全绿后再跑通 `studio-engine.mjs freeze-and-verify` 与 `studio-engine.mjs verify-delivery` 拿到正式合格单方可结束。',
-    ].join('\n'),
+  const cbEffectivePlats = [
+    ...new Set(
+      (requiredPlats.length > 0 ? requiredPlats : realPlatforms).filter((p) =>
+        ['desktop', 'android', 'web', 'server'].includes(p),
+      ),
+    ),
+  ];
+  const cbFailedPlats = [];
+  const cbPassedPlats = [];
+  const cbPendingPlats = [];
+  const proofMap = new Map(platProofResults.map((r) => [r.plat, r.diskProof]));
+  const EXPLICIT_FAIL_REASON_RE = /^(?:RECEIPT_FAILED|SIGNATURE_INVALID|INVALID_UNIT_TEST_COMMAND|QA_REPORT_|ANDROID_RUNTIME_EVIDENCE_MISSING|ARTIFACT_SHA_DRIFT)/;
+
+  for (const plat of cbEffectivePlats) {
+    const runtimeProof =
+      proofMap.get(plat) || inspectValidRuntimeProofOnDisk(workspaceDir, plat, requiredFreshSince, fp.digest, invalidatedAt);
+    const platTargets = robotReadiness.targets.filter((t) => t.platform === plat || t.platform === null);
+    const targetProofs = platTargets.map((t) =>
+      inspectValidRuntimeProofOnDisk(workspaceDir, t.key, requiredFreshSince, fp.digest, invalidatedAt),
+    );
+    const evFail = checkRecentEvidenceFailure(workspaceDir, Math.max(0, requiredFreshSince - 5000), {
+      coveredPlatforms: [plat],
+      latestPassAtByPlatform,
+    });
+    const missingRobotForPlat =
+      robotReadiness.status === 'MISSING_ROBOT' &&
+      (robotReadiness.missingPlatforms.includes(plat) || robotReadiness.missingPlatforms.includes('all'));
+    const explicitReceiptFail =
+      (!runtimeProof.ok && EXPLICIT_FAIL_REASON_RE.test(String(runtimeProof.reason || ''))) ||
+      targetProofs.some((tp) => !tp.ok && EXPLICIT_FAIL_REASON_RE.test(String(tp.reason || '')));
+    const postTripOk = (proof) =>
+      cbStatus.tripped ? isPostTripAuditedReceipt(proof, cbStatus.trippedAtMs) : proof.ok === true;
+
+    if (evFail || missingRobotForPlat || explicitReceiptFail) {
+      cbFailedPlats.push(plat);
+    } else if (runtimeProof.ok && (targetProofs.length === 0 || targetProofs.every(postTripOk))) {
+      cbPassedPlats.push(plat);
+    } else {
+      cbPendingPlats.push(plat);
+    }
+  }
+
+  return applyStopBlockWithCircuitBreaker(
+    state,
+    statePath,
+    workspaceDir,
+    fp,
+    blockers,
+    (count) =>
+      [
+        `【大师工坊物理停机拦截（第 ${count}/${MAX_CONSECUTIVE_STOP_BLOCKS} 次）· 严禁绕过插件交付未验半成品】`,
+        '检测到本轮修改了源码或产出了构建/桌面测试版，但以下物理硬门禁未过关：',
+        ...blockers.map((b, i) => `${i + 1}. ${b}`),
+        '',
+        '你已被系统物理打回执行循环，禁止现在向老板报 OK 或交付测试版！请立即逐项补齐：',
+        '- 严禁「挑软柿子测」，必须覆盖冷态全集、异常边界、非黑屏渲染与零报错；',
+        '- 真机探针严禁后台启动就当通过，必须经 `--run-verified` 同步跑完零错误并落盘防伪回执；',
+        '- L2+ 改动必须实名派单对应专家岗独立审查/质检，严禁总管身兼多岗自审自验；',
+        '- 全绿后再跑通 `studio-engine.mjs freeze-and-verify` 与 `studio-engine.mjs verify-delivery` 拿到正式合格单方可结束。',
+      ].join('\n'),
+    {
+      requiredPlatforms: cbEffectivePlats,
+      failedPlatforms: cbFailedPlats,
+      passedPlatforms: cbPassedPlats,
+      pendingPlatforms: cbPendingPlats,
+      blockingReasons: blockers.slice(0, 8),
+    },
   );
 }
 
@@ -6232,10 +6630,11 @@ export function runVerifiedRuntimeCommand({
 
   const statePath = resolveWorkspaceStatePath(root);
   const state = loadGateState(statePath, root);
+  const cbStatus = readCircuitBreakerStatus(root, state);
   const verifiedAtMs = Math.max(
     finishedAt,
     (state.invalidatedAt || 0) + 1,
-    (state.circuitBreaker?.trippedAt || 0) + 1,
+    (cbStatus.trippedAtMs || 0) + 1,
   );
 
   const auditDir = join(root, '.audit');

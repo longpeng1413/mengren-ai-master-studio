@@ -2,6 +2,25 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v1.7.2] - 2026-12-24（按端熔断 `schema: 2` 强制防伪签名 + 纯 `server` 单端分层放行解死锁 + 5 项红队绕过根治与 N7～N11 回归单测 + `PostToolUse`/时间戳根治，核心插件基线维持 `v1.7.1 / 0303bfa59f59`）
+
+### 核心升级（核心插件 30 文件纯 LF 冻结原件 0 字节不变 · 官方回归 57/57 全绿 + `delivery-gate-hook` 扩至 46 组红队回归 + 7 项真进程机器人闭环）
+- **核心插件冻结基线保持不变**：`01-核心毕业插件-0303bfa59f59/` 保持 0 字节改动（30 文件纯 LF，整树 SHA-256 `0303bfa59f59257d2dc48691936338cf71b18b6b7af4f0d1349b46c1b7bf679b`，核心引擎 `studio-engine.mjs` 指纹 `35d42965513e`）。
+- **1. 纯 `server` 单端分层放行解死锁（`studio-delivery-gate-hook.mjs` + `studio-session-start-hook.mjs`）**：
+  - 解决多端项目（如桌面端/移动端依赖后端新接口）进入熔断后“客户端跑不通 → 熔断锁死部署 → 后端无法更新”的死锁：仅当单条命令被严格判定为纯 `server` 端部署且在**熔断触发之后**通过 `server` 全功能验收机器人（`schema: 4` + `audit-qa-report` 0 违规且无更新的 `server` 失败证据）时，放行纯 `server` 端部署并记录 `ALLOW_LAYERED_SERVER` 审计快照；
+  - 分层放行**绝不删除或修改熔断文件**，多端发版、投桌面、装机部署（`adb install`/`winget`/`msiexec`）、`git tag`/`git push`/`gh release` 与提前 `Stop` 仍全维死锁，直至全部端真正全绿通过 `Stop` 终审才解除熔断；
+  - `SessionStart` 熔断告警按端展示 `失败端 / 已绿端 / 待验端` 明细并给出单端重验指引。
+- **2. `schema: 2` 按端熔断防篡改加固 + 向下兼容 `schema: 1`**：
+  - 熔断文件升级为 `schema: 2`（含 `requiredPlatforms`/`failedPlatforms`/`passedPlatforms`/`pendingPlatforms` 与强制 `integritySig` HMAC 签名）；
+  - `readCircuitBreakerStatus` 实施三重 Fail-Closed 硬锁：① 先检查 `.audit` 父目录 `lstatSync`，符号链接或非目录直接判 `SYMLINK_OR_NON_FILE`；② 磁盘存在熔断文件时 `doc.tripped !== true` 一律判 `INVALID_TRIPPED_STATE`，杜绝篡改 `tripped: false` 偷解锁；③ `schema >= 2` 缺失 `integritySig` 一律判 `SIGNATURE_MISSING`；
+  - 低危防洗白加固：向下兼容旧版 `schema: 1` 熔断文件，缺 `trippedAtMs`/`trippedAt` 时间戳时自动回退文件 `Math.floor(mtimeMs)`，拦截熔断前旧回执洗白。
+- **3. 根治 5 项红队命令解析绕过隐患并补齐 N7～N11 反事实单测**：
+  - `classifyBuildOrReleaseCommand` 将 `executableSegmentCount++` 提前至 `isPassiveShellContextSegment` 之后、`NON_BUILD_FIRST_WORDS`/`git`/`node -e` 之前，彻底封堵 `&& node -e`、`&& echo evil > ...` 搭便车拼段；
+  - `isPassiveShellContextSegment` 与 `scopedSinglePlatform` 封堵命令替换 `$(...)`、反引号与去引号后重定向 `[<>]`，彻底拦截 `export X=$(...) && deploy-server.sh`、`--note "$(...)"` 与 `> out.log` 绕过；
+  - `extractSegmentHead` 环境变量前缀正则升级支持含空格单/双引号值（如 `FOO="bar baz" bash "scripts/release.sh"`），杜绝错位漏判 `formal_release`；
+  - 根治 `PostToolUse` 同源正式发版覆写 `lastCandidateBuildAt` 及 ISO/数值时间戳解析问题；
+  - `tests/delivery-gate-hook.test.mjs` 新增 N7～N11 五组红队回归单测（全套件扩至 **46 组**全绿），同步更新 `scripts/full-accept-robot.mjs` `C4` 按端分层放行 `schema: 2` 签名夹具与全仓手册/校验清单。
+
 ## [v1.7.1] - 2026-12-23（`.audit/agent_collab_log.md` 升级微信群聊剧本对话体实时监工 + `log-decision.mjs` 对话体与 `--message`/`--badge` 支持 + 全功能机器人双向校验与插件目录唯一断言加固，核心基线 `0303bfa59f59`）
 
 ### 核心升级（核心插件 30 文件纯 LF 冻结重签 · 官方回归 57/57 全绿 + 全仓 6 套件 `npm test` 与 7 项真进程机器人闭环）

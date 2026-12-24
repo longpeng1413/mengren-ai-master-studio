@@ -25,6 +25,7 @@ import {
   sha256File,
   verifySourcePlugin,
 } from './lib/kit-utils.mjs';
+import { signReceiptPayload } from '../02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
@@ -579,6 +580,113 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
         name: 'html_manual_desktop_copy_allowed',
         ok: r6.status === 0 && r6.out?.decision === 'allow',
         decision: r6.out?.decision || null,
+      });
+
+      const layeredProj = join(sb, 'layered-cb-proj');
+      mkdirSync(join(layeredProj, 'src-tauri'), { recursive: true });
+      mkdirSync(join(layeredProj, 'apps', 'android'), { recursive: true });
+      mkdirSync(join(layeredProj, 'server'), { recursive: true });
+      mkdirSync(join(layeredProj, 'scripts'), { recursive: true });
+      mkdirSync(join(layeredProj, '.agents', 'skills', 'verify-layered'), { recursive: true });
+      mkdirSync(join(layeredProj, '.audit'), { recursive: true });
+      writeFileSync(join(layeredProj, 'src-tauri', 'tauri.conf.json'), '{"productName":"layered"}\n', 'utf8');
+      writeFileSync(join(layeredProj, 'apps', 'android', 'build.gradle.kts'), 'plugins {}\n', 'utf8');
+      writeFileSync(join(layeredProj, 'server', 'index.js'), 'export const api = 1;\n', 'utf8');
+      writeFileSync(join(layeredProj, 'package.json'), '{"name":"layered-cb-proj"}\n', 'utf8');
+      writeFileSync(join(layeredProj, 'scripts', 'deploy-server.sh'), '#!/usr/bin/env bash\necho ok\n', 'utf8');
+      writeFileSync(join(layeredProj, 'scripts', 'robot-desktop.mjs'), 'console.log("desktop");\n', 'utf8');
+      writeFileSync(join(layeredProj, 'scripts', 'robot-android.mjs'), 'console.log("android");\n', 'utf8');
+      writeFileSync(
+        join(layeredProj, 'scripts', 'robot-server.mjs'),
+        [
+          "import { mkdirSync, writeFileSync } from 'node:fs';",
+          "import { dirname, resolve } from 'node:path';",
+          "const outAbs = resolve(process.cwd(), '.audit/evidence/qa-robot-server.json');",
+          'mkdirSync(dirname(outAbs), { recursive: true });',
+          'const report = {',
+          '  schema: 1, ok: true, status: "PASS", verdict: "PASS", platform: "server", scope: "full-accept",',
+          '  startedAt: new Date(Date.now() - 80).toISOString(), finishedAt: new Date().toISOString(),',
+          '  runtimeEvidence: { entryScript: "scripts/robot-server.mjs", realSubprocessesExecuted: 1, sandboxVerified: true },',
+          '  telemetry: { passedCases: 1, failedCases: 0 },',
+          '  cases: [{ id: "srv-health", command: "node scripts/robot-server.mjs", exitCode: 0, durationMs: 30, status: "PASS", assertions: [{ name: "health_200", ok: true }] }],',
+          '  metrics: { totalDurationMs: 30, worstTop3LatencyMs: [30] }, anomalies: []',
+          '};',
+          'writeFileSync(outAbs, JSON.stringify(report, null, 2) + "\\n", "utf8");',
+          'console.log("STUDIO_QA_REPORT=" + outAbs);',
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(layeredProj, '.agents', 'studio-project.json'),
+        JSON.stringify(
+          {
+            schema: 1,
+            projectName: 'layered-cb-proj',
+            platforms: ['Desktop', 'Android', 'Server'],
+            commands: {
+              robot: {
+                desktop: ['node scripts/robot-desktop.mjs'],
+                android: ['node scripts/robot-android.mjs'],
+                server: ['node scripts/robot-server.mjs'],
+              },
+            },
+            verifySkill: { name: 'verify-layered', skillMdRel: '.agents/skills/verify-layered/SKILL.md' },
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      const layeredCbPath = join(layeredProj, '.audit', 'gate-circuit-breaker.json');
+      const layeredCbDoc = {
+        schema: 2,
+        ok: false,
+        tripped: true,
+        trippedAtMs: Date.now() - 1000,
+        requiredPlatforms: ['desktop', 'android', 'server'],
+        failedPlatforms: ['desktop', 'android'],
+        passedPlatforms: [],
+        pendingPlatforms: ['server'],
+      };
+      layeredCbDoc.integritySig = signReceiptPayload(layeredCbDoc);
+      writeFileSync(layeredCbPath, JSON.stringify(layeredCbDoc, null, 2) + '\n', 'utf8');
+
+      const r7a = callPreTool(layeredProj, 'bash scripts/deploy-server.sh');
+      assertions.push({
+        name: 'cb_server_deploy_denied_before_post_trip_verify',
+        ok: r7a.status === 0 && r7a.out?.decision === 'deny' && String(r7a.out?.reason || '').includes('熔断红灯未解除'),
+        decision: r7a.out?.decision || null,
+      });
+
+      const r7b = execSubprocess(
+        process.execPath,
+        [gateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'server', '--project', layeredProj, '--', 'node', 'scripts/robot-server.mjs'],
+        { env: gateEnv, collector: subprocesses },
+      );
+      assertions.push({
+        name: 'cb_server_single_platform_verify_passes',
+        ok: r7b.status === 0,
+        exitCode: r7b.status,
+      });
+
+      const r7c = callPreTool(layeredProj, 'bash scripts/deploy-server.sh');
+      assertions.push({
+        name: 'cb_server_deploy_layered_unblock_allowed_and_keeps_cb',
+        ok: r7c.status === 0 && r7c.out?.decision === 'allow' && existsSync(layeredCbPath),
+        decision: r7c.out?.decision || null,
+      });
+
+      const r7dMulti = callPreTool(layeredProj, 'bash scripts/deploy-server-and-desktop.sh');
+      const r7dPush = callPreTool(layeredProj, 'git push origin main');
+      assertions.push({
+        name: 'cb_multi_platform_and_git_push_still_denied_after_server_unblock',
+        ok:
+          r7dMulti.status === 0 &&
+          r7dMulti.out?.decision === 'deny' &&
+          r7dPush.status === 0 &&
+          r7dPush.out?.decision === 'deny',
+        multiDecision: r7dMulti.out?.decision || null,
+        pushDecision: r7dPush.out?.decision || null,
       });
 
       exitCode = assertions.every((a) => a.ok) ? 0 : 1;

@@ -1,9 +1,9 @@
 {
   "name": "mengren-ai-master-studio",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "private": false,
   "type": "module",
-  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.7.1：微信群聊剧本对话体实时监工（.audit/agent_collab_log.md）+ 零绕过 Fail-Closed 强制全功能检测机器人 + 反假绿 3.0（封杀纯单测假回执、假 QA 报告与 CLI --skip 跳测）+ 语音脑暴快速对齐与常驻决策账本 + 跨行变量/装机/发版/熔断全维硬锁 + schema:4 深排序 HMAC 防伪回执 + 全盘项目体检与无损升级器（audit:projects / upgrade:projects）+ Windows Node v24 跨平台子进程根治 + 57/57 官方回归 + 30 文件核心基线 0303bfa59f59 + 五岗物理分权硬锁 + 10 平台一键同步",
+  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v1.7.2：按端熔断(schema:2 强制签名)与纯 server 单端分层放行解死锁 + 微信群聊剧本对话体实时监工（.audit/agent_collab_log.md）+ 零绕过 Fail-Closed 强制全功能检测机器人 + 反假绿 3.0（封杀纯单测假回执、假 QA 报告与 CLI --skip 跳测）+ 语音脑暴快速对齐与常驻决策账本 + 跨行变量/装机/发版/熔断全维硬锁 + schema:4 深排序 HMAC 防伪回执 + 全盘项目体检与无损升级器（audit:projects / upgrade:projects）+ Windows Node v24 跨平台子进程根治 + 57/57 官方回归 + 30 文件核心基线 0303bfa59f59 + 五岗物理分权硬锁 + 10 平台一键同步",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"

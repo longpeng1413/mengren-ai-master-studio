@@ -12,6 +12,7 @@ import {
   classifyVerifyCommand,
   detectProjectRealPlatforms,
   discoverFullAcceptSuitesByPlatform,
+  evaluateCircuitBreakerServerBypass,
   extractExplicitOutputPathsFromCommand,
   getFullAcceptCheckTargets,
   hasShellFileWriteOp,
@@ -20,6 +21,8 @@ import {
   isParentSessionFromTranscript,
   isSubagentFromTranscript,
   loadGateState,
+  readCircuitBreakerStatus,
+  resolveFormalReleaseTargetPlatforms,
   resolveProjectRobotReadiness,
   resolveWorkspaceStatePath,
   runVerifiedRuntimeCommand,
@@ -3921,6 +3924,935 @@ test('v1.7.0 发版死锁回归：同机器人双登 all 与 desktop 签发 full
       stateDir,
     );
     assert.equal(denyReleaseOnlyVerifyAll.decision, 'deny');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+function createTriPlatformLayeredProject(
+  proj,
+  { withServerDir = true, withServerRobot = true, withAndroidRobot = true, withAllRobot = false, robotConfig = null, platforms = null } = {},
+) {
+  mkdirSync(join(proj, 'src-tauri', 'src'), { recursive: true });
+  mkdirSync(join(proj, 'apps', 'android'), { recursive: true });
+  mkdirSync(join(proj, 'app', 'src'), { recursive: true });
+  mkdirSync(join(proj, 'scripts'), { recursive: true });
+  mkdirSync(join(proj, '.agents', 'skills', 'verify-layered'), { recursive: true });
+  if (withServerDir) {
+    mkdirSync(join(proj, 'server'), { recursive: true });
+    writeFileSync(join(proj, 'server', 'index.js'), 'export const version = 1;\n', 'utf8');
+  }
+  writeFileSync(join(proj, 'src-tauri', 'tauri.conf.json'), '{"productName":"layered-app"}\n', 'utf8');
+  writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn main() {}\n', 'utf8');
+  writeFileSync(join(proj, 'apps', 'android', 'build.gradle.kts'), 'plugins {}\n', 'utf8');
+  writeFileSync(join(proj, 'app', 'src', 'main.ts'), 'export const ui = 1;\n', 'utf8');
+  writeFileSync(join(proj, 'package.json'), JSON.stringify({ name: 'layered-app', version: '1.0.0' }, null, 2) + '\n', 'utf8');
+  writeFileSync(join(proj, 'scripts', 'deploy-server.sh'), '#!/usr/bin/env bash\necho deploy-server\n', 'utf8');
+  writeFileSync(
+    join(proj, 'scripts', 'robot-desktop.mjs'),
+    makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-robot-desktop.json' }),
+    'utf8',
+  );
+  if (withServerRobot) {
+    writeFileSync(
+      join(proj, 'scripts', 'robot-server.mjs'),
+      makeCompliantRobotScript({ platform: 'server', reportRel: '.audit/evidence/qa-robot-server.json' }),
+      'utf8',
+    );
+  }
+  if (withAndroidRobot) {
+    writeFileSync(
+      join(proj, 'scripts', 'robot-android.mjs'),
+      makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/qa-robot-android.json', includeAndroidEvidence: true }),
+      'utf8',
+    );
+  }
+  if (withAllRobot) {
+    writeFileSync(
+      join(proj, 'scripts', 'verify-all.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-robot-all.json', includeAndroidEvidence: true }),
+      'utf8',
+    );
+  }
+  writeFileSync(join(proj, '.agents', 'skills', 'verify-layered', 'SKILL.md'), '# verify-layered\n', 'utf8');
+  const effectiveRobot = robotConfig || {
+    desktop: ['node scripts/robot-desktop.mjs'],
+    android: ['node scripts/robot-android.mjs'],
+    server: ['node scripts/robot-server.mjs'],
+  };
+  const profile = {
+    schema: 1,
+    projectName: 'layered-app',
+    techStack: ['Tauri', 'Kotlin'],
+    platforms: platforms || (withServerDir ? ['Desktop', 'Android', 'Server'] : ['Desktop', 'Android']),
+    commands: { robot: effectiveRobot },
+    verifySkill: { name: 'verify-layered', skillMdRel: '.agents/skills/verify-layered/SKILL.md' },
+  };
+  writeFileSync(join(proj, '.agents', 'studio-project.json'), JSON.stringify(profile, null, 2) + '\n', 'utf8');
+  initGitRepo(proj);
+}
+
+test('按端分层放行 P1：多端死锁完整解套闭环（schema:2 落盘 → SessionStart 提示 → server 重验放行不污染构建时间 → 双端绿后 Stop 清熔断）', () => {
+  const sb = makeSandbox('studio-gate-layered-p1-');
+  const proj = join(sb, 'tri-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    const parentConv = 'parent-layered-p1';
+
+    writeFileSync(join(proj, 'server', 'index.js'), 'export const version = 2;\n', 'utf8');
+    writeFileSync(join(proj, 'app', 'src', 'main.ts'), 'export const ui = 2;\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], conversationId: parentConv, toolCall: { name: 'edit_file', args: { Path: join(proj, 'server', 'index.js') } } }, stateDir);
+    runGate('post-tool', { workspacePaths: [proj], conversationId: parentConv, toolCall: { name: 'edit_file', args: { Path: join(proj, 'app', 'src', 'main.ts') } } }, stateDir);
+    writeEngineGreenDocs(proj, 'task-layered-p1');
+
+    const preTripServer = runVerifiedCli(
+      ['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'],
+      stateDir,
+    );
+    assert.equal(preTripServer.status, 0, `${preTripServer.stdout}\n${preTripServer.stderr}`);
+
+    mkdirSync(join(proj, '.audit', 'evidence'), { recursive: true });
+    writeFileSync(
+      join(proj, '.audit', 'evidence', 'desktop-client-404.json'),
+      JSON.stringify({ ok: false, failed: 1, exitCode: 1, platform: 'desktop', error: 'HTTP 404' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, '.audit', 'evidence', 'android-client-404.json'),
+      JSON.stringify({ ok: false, failed: 1, exitCode: 1, platform: 'android', error: 'HTTP 404' }),
+      'utf8',
+    );
+
+    const cbFile = join(proj, '.audit', 'gate-circuit-breaker.json');
+    for (let i = 1; i <= 3; i++) {
+      const s = runGate('stop', { workspacePaths: [proj], conversationId: parentConv, terminationReason: 'NO_TOOL_CALL' }, stateDir);
+      assert.equal(s.decision, 'continue', `stop #${i} should block`);
+    }
+    const tripRes = runGate('stop', { workspacePaths: [proj], conversationId: parentConv, terminationReason: 'NO_TOOL_CALL' }, stateDir);
+    assert.deepEqual(tripRes, {});
+    assert.equal(existsSync(cbFile), true);
+
+    const cbDoc = JSON.parse(readFileSync(cbFile, 'utf8'));
+    assert.equal(cbDoc.schema, 2);
+    assert.equal(verifyReceiptSignature(cbDoc), true);
+    assert.ok(cbDoc.passedPlatforms.includes('server'), `passedPlatforms=${JSON.stringify(cbDoc.passedPlatforms)}`);
+    assert.ok(cbDoc.failedPlatforms.includes('desktop'), `failedPlatforms=${JSON.stringify(cbDoc.failedPlatforms)}`);
+    assert.ok(cbDoc.failedPlatforms.includes('android'), `failedPlatforms=${JSON.stringify(cbDoc.failedPlatforms)}`);
+
+    const sessionMsg = withStateDirEnv(stateDir, () => summarizeWorkspace(proj));
+    assert.ok(sessionMsg.startsWith('⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯'));
+    assert.match(sessionMsg, /失败端:/);
+    assert.match(sessionMsg, /已绿端:.*server/);
+    assert.match(sessionMsg, /单端重验 server/);
+
+    const denyBeforeRerun = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(denyBeforeRerun.decision, 'deny');
+    assert.match(denyBeforeRerun.reason, /熔断红灯未解除/);
+
+    const postTripServer = runVerifiedCli(
+      ['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'],
+      stateDir,
+    );
+    assert.equal(postTripServer.status, 0, `${postTripServer.stdout}\n${postTripServer.stderr}`);
+    const serverReceipt = JSON.parse(readFileSync(join(proj, '.audit', 'runtime-verify-full-accept-server.json'), 'utf8'));
+    assert.ok(serverReceipt.verifiedAtMs > cbDoc.trippedAtMs);
+
+    const cbRawBeforeAllow = readFileSync(cbFile, 'utf8');
+    const allowLayered = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(allowLayered.decision, 'allow', `layered server deploy should be allowed: ${JSON.stringify(allowLayered)}`);
+    assert.equal(readFileSync(cbFile, 'utf8'), cbRawBeforeAllow, 'layered unblock must NOT alter or delete circuit-breaker file');
+    const decLog = readFileSync(join(proj, '.audit', 'decisions.tsv'), 'utf8');
+    assert.match(decLog, /ALLOW_LAYERED_SERVER/);
+
+    const stateBeforePost = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    runGate(
+      'post-tool',
+      { workspacePaths: [proj], conversationId: parentConv, toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    const stateAfterPost = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.equal(stateAfterPost.lastCandidateBuildAt, stateBeforePost.lastCandidateBuildAt, 'PostToolUse must NOT overwrite lastCandidateBuildAt');
+    assert.ok(stateAfterPost.lastFormalReleaseAt > 0);
+
+    const pastSec = (Date.now() - 5000) / 1000;
+    utimesSync(join(proj, '.audit', 'evidence', 'desktop-client-404.json'), pastSec, pastSec);
+    utimesSync(join(proj, '.audit', 'evidence', 'android-client-404.json'), pastSec, pastSec);
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', 'scripts/robot-desktop.mjs'], stateDir).status,
+      0,
+    );
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'android', '--project', proj, '--', 'node', 'scripts/robot-android.mjs'], stateDir).status,
+      0,
+    );
+    dispatchRoleOk(proj, stateDir, 'pstack-architect', parentConv);
+    dispatchRoleOk(proj, stateDir, 'pstack-builder', parentConv);
+    dispatchRoleOk(proj, stateDir, 'pstack-comment-sicko', parentConv);
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey', parentConv);
+
+    const stopClear = runGate('stop', { workspacePaths: [proj], conversationId: parentConv, terminationReason: 'NO_TOOL_CALL' }, stateDir);
+    assert.deepEqual(stopClear, {}, `stop should pass after all platforms verified: ${JSON.stringify(stopClear)}`);
+    assert.equal(existsSync(cbFile), false, 'circuit-breaker file should be cleared only after full-green stop');
+    const clearedState = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.equal(clearedState.circuitBreaker.tripped, false);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 P2：向下兼容旧版 schema:1 熔断文件 + 下划线/端前缀变体精准识别且不误伤', () => {
+  const sb = makeSandbox('studio-gate-layered-p2-');
+  const proj = join(sb, 'legacy-cb-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    const cbFile = join(proj, '.audit', 'gate-circuit-breaker.json');
+    const legacyTs = Date.now() - 2000;
+    writeFileSync(
+      cbFile,
+      JSON.stringify({ schema: 1, tripped: true, trippedAt: new Date(legacyTs).toISOString() }, null, 2) + '\n',
+      'utf8',
+    );
+
+    const cbStatusIso = readCircuitBreakerStatus(proj, null);
+    assert.equal(cbStatusIso.tripped, true);
+    assert.equal(cbStatusIso.corrupt, false);
+    assert.equal(cbStatusIso.schema, 1);
+    assert.equal(cbStatusIso.trippedAtMs, legacyTs);
+
+    const legacyMsg = withStateDirEnv(stateDir, () => summarizeWorkspace(proj));
+    assert.ok(legacyMsg.startsWith('⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（严禁跳过交付'));
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    for (const cmd of [
+      'bash scripts/deploy_server.sh',
+      'bash scripts/server-deploy.sh',
+      'python scripts/backend_deploy.py',
+      'bash scripts/deploy-api.sh',
+      'bash scripts/deploy_api.sh',
+    ]) {
+      const cls = classifyBuildOrReleaseCommand(cmd);
+      assert.equal(cls.kind, 'formal_release', `${cmd} should be formal_release`);
+      assert.equal(cls.strictNoOverride, true, `${cmd} should be strictNoOverride`);
+      assert.equal(cls.scopedSinglePlatform, 'server', `${cmd} should scope to server`);
+      const res = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: cmd } } }, stateDir);
+      assert.equal(res.decision, 'allow', `${cmd} should be allowed under server layered unblock: ${JSON.stringify(res)}`);
+    }
+
+    assert.equal(classifyBuildOrReleaseCommand('node scripts/verify-server.mjs').kind, 'none');
+    assert.equal(classifyBuildOrReleaseCommand('node scripts/test-deploy.mjs').kind, 'none');
+    const desktopApiCls = classifyBuildOrReleaseCommand('bash scripts/build-desktop-api-client.sh');
+    assert.ok(!desktopApiCls.platforms.includes('server'), 'bare api in build-desktop-api-client.sh must NOT classify as server');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 P3：无 server/ 目录但配置 commands.robot.server 时不误回退成 desktop/android', () => {
+  const sb = makeSandbox('studio-gate-layered-p3-');
+  const proj = join(sb, 'no-server-dir-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj, { withServerDir: false });
+    const profile = JSON.parse(readFileSync(join(proj, '.agents', 'studio-project.json'), 'utf8'));
+    const realPlats = detectProjectRealPlatforms(proj, profile);
+    assert.ok(realPlats.includes('server'), `detectProjectRealPlatforms should include server from robot config: ${JSON.stringify(realPlats)}`);
+
+    const cls = classifyBuildOrReleaseCommand('bash scripts/deploy-server.sh', profile);
+    assert.deepEqual(resolveFormalReleaseTargetPlatforms(cls, proj, profile, null, null, ['desktop', 'android']), ['server']);
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+    const nonCbAllow = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(nonCbAllow.decision, 'allow', `non-cb server deploy should not require desktop/android: ${JSON.stringify(nonCbAllow)}`);
+
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    const cbDoc = { schema: 2, ok: false, tripped: true, trippedAtMs: Date.now() - 1000, requiredPlatforms: ['desktop', 'android', 'server'], failedPlatforms: ['desktop'], passedPlatforms: [], pendingPlatforms: ['android', 'server'] };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(join(proj, '.audit', 'gate-circuit-breaker.json'), JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+    const cbAllow = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(cbAllow.decision, 'allow', `cb server deploy without server/ dir should still allow: ${JSON.stringify(cbAllow)}`);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 P4：合法前缀组合命令（cd + 环境变量 + deploy-server.sh）可精准识别并放行', () => {
+  const sb = makeSandbox('studio-gate-layered-p4-');
+  const proj = join(sb, 'prefix-cmd-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    const cbDoc = { schema: 2, ok: false, tripped: true, trippedAtMs: Date.now() - 1000, requiredPlatforms: ['desktop', 'server'], failedPlatforms: ['desktop'], passedPlatforms: [], pendingPlatforms: ['server'] };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(join(proj, '.audit', 'gate-circuit-breaker.json'), JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    const cmd = `cd /d "${proj}" && NODE_ENV=production bash scripts/deploy-server.sh --restart`;
+    const cls = classifyBuildOrReleaseCommand(cmd);
+    assert.equal(cls.kind, 'formal_release');
+    assert.equal(cls.executableSegmentCount, 1);
+    assert.equal(cls.scopedSinglePlatform, 'server');
+
+    const res = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: cmd } } }, stateDir);
+    assert.equal(res.decision, 'allow', `prefixed deploy-server command should allow: ${JSON.stringify(res)}`);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 P5：仅总 all 机器人场景（未绿拦截并给拆分引导 / 全绿放行）', () => {
+  const sb = makeSandbox('studio-gate-layered-p5-');
+  const proj = join(sb, 'all-only-robot-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj, {
+      withServerRobot: false,
+      withAndroidRobot: false,
+      withAllRobot: true,
+      robotConfig: { all: ['node scripts/verify-all.mjs'] },
+    });
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    const cbDoc = { schema: 2, ok: false, tripped: true, trippedAtMs: Date.now() - 1000, requiredPlatforms: ['desktop', 'server'], failedPlatforms: ['desktop'], passedPlatforms: [], pendingPlatforms: ['server'] };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(join(proj, '.audit', 'gate-circuit-breaker.json'), JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+
+    const denyWithSplitHint = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(denyWithSplitHint.decision, 'deny');
+    assert.match(denyWithSplitHint.reason, /commands\.robot\.server/);
+
+    const allOk = runVerifiedCli(['--scope', 'full-accept', '--project', proj, '--', 'node', 'scripts/verify-all.mjs'], stateDir);
+    assert.equal(allOk.status, 0, `${allOk.stdout}\n${allOk.stderr}`);
+
+    const allowAfterAllGreen = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(allowAfterAllGreen.decision, 'allow', `all-robot green should allow server deploy: ${JSON.stringify(allowAfterAllGreen)}`);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 N1：伪装命名与多端发版脚本 100% 拦截防绕过', () => {
+  const sb = makeSandbox('studio-gate-layered-n1-');
+  const proj = join(sb, 'spoof-name-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    const cbDoc = { schema: 2, ok: false, tripped: true, trippedAtMs: Date.now() - 1000, requiredPlatforms: ['desktop', 'android', 'server'], failedPlatforms: ['desktop'], passedPlatforms: [], pendingPlatforms: ['server'] };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(join(proj, '.audit', 'gate-circuit-breaker.json'), JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    const blockedCmds = [
+      'bash scripts/deploy-server-and-desktop.sh',
+      'bash scripts/deploy_server_and_desktop.sh',
+      'bash scripts/release-all.sh',
+      'bash scripts/release.sh',
+      'bash scripts/deploy-server.sh --with-android',
+      'bash scripts/deploy-server.sh --target "all"',
+    ];
+    for (const cmd of blockedCmds) {
+      const cls = classifyBuildOrReleaseCommand(cmd);
+      assert.equal(cls.scopedSinglePlatform, null, `${cmd} must have scopedSinglePlatform=null`);
+      const res = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: cmd } } }, stateDir);
+      assert.equal(res.decision, 'deny', `${cmd} must be denied while circuit-breaker tripped`);
+      assert.match(res.reason, /熔断红灯未解除/);
+    }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 N2：复合命令拼接（release / sneaky-copy / git push / Copy-Item Desktop）100% 拦截', () => {
+  const sb = makeSandbox('studio-gate-layered-n2-');
+  const proj = join(sb, 'compound-cmd-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    const cbDoc = { schema: 2, ok: false, tripped: true, trippedAtMs: Date.now() - 1000, requiredPlatforms: ['desktop', 'server'], failedPlatforms: ['desktop'], passedPlatforms: [], pendingPlatforms: ['server'] };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(join(proj, '.audit', 'gate-circuit-breaker.json'), JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    const compoundCmds = [
+      'bash scripts/deploy-server.sh && bash scripts/release.sh',
+      'bash scripts/deploy-server.sh && bash scripts/sneaky-copy.sh',
+      'bash scripts/deploy-server.sh && git push origin main',
+      'bash scripts/deploy-server.sh && Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe',
+    ];
+    for (const cmd of compoundCmds) {
+      const res = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: cmd } } }, stateDir);
+      assert.equal(res.decision, 'deny', `compound command must be denied: ${cmd}`);
+      assert.match(res.reason, /熔断红灯未解除/);
+    }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 N3：熔断前旧 server 回执洗白 100% 拦截，熔断后重验方放行', () => {
+  const sb = makeSandbox('studio-gate-layered-n3-');
+  const proj = join(sb, 'stale-receipt-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+    const oldReceipt = JSON.parse(readFileSync(join(proj, '.audit', 'runtime-verify-full-accept-server.json'), 'utf8'));
+
+    const cbDoc = {
+      schema: 2,
+      ok: false,
+      tripped: true,
+      trippedAtMs: oldReceipt.verifiedAtMs + 50,
+      trippedAt: new Date(oldReceipt.verifiedAtMs + 50).toISOString(),
+      requiredPlatforms: ['desktop', 'server'],
+      failedPlatforms: ['desktop'],
+      passedPlatforms: ['server'],
+      pendingPlatforms: [],
+    };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(join(proj, '.audit', 'gate-circuit-breaker.json'), JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+
+    const denyStale = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(denyStale.decision, 'deny');
+    assert.match(denyStale.reason, /熔断前旧回执/);
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+    const allowFresh = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(allowFresh.decision, 'allow');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 N4：缺 server 机器人报 MISSING_FULL_ACCEPT_ROBOT，且 server 自身新失败证据必拦而客户端不连坐', () => {
+  const sb = makeSandbox('studio-gate-layered-n4-');
+  const projNoServerRobot = join(sb, 'no-server-robot');
+  const projWithServerRobot = join(sb, 'with-server-robot');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(projNoServerRobot, {
+      withServerRobot: false,
+      withAndroidRobot: false,
+      withAllRobot: false,
+      robotConfig: { desktop: ['node scripts/robot-desktop.mjs'] },
+    });
+    const denyNoCb = runGate(
+      'pre-tool',
+      { workspacePaths: [projNoServerRobot], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(denyNoCb.decision, 'deny');
+    assert.match(denyNoCb.reason, /MISSING_FULL_ACCEPT_ROBOT/);
+
+    mkdirSync(join(projNoServerRobot, '.audit'), { recursive: true });
+    const cbNoRobot = { schema: 2, ok: false, tripped: true, trippedAtMs: Date.now() - 1000, requiredPlatforms: ['desktop', 'server'], failedPlatforms: ['desktop', 'server'], passedPlatforms: [], pendingPlatforms: [] };
+    cbNoRobot.integritySig = signReceiptPayload(cbNoRobot);
+    writeFileSync(join(projNoServerRobot, '.audit', 'gate-circuit-breaker.json'), JSON.stringify(cbNoRobot, null, 2) + '\n', 'utf8');
+    const denyInCb = runGate(
+      'pre-tool',
+      { workspacePaths: [projNoServerRobot], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(denyInCb.decision, 'deny');
+    assert.match(denyInCb.reason, /MISSING_FULL_ACCEPT_ROBOT/);
+
+    createTriPlatformLayeredProject(projWithServerRobot);
+    mkdirSync(join(projWithServerRobot, '.audit', 'evidence'), { recursive: true });
+    const cbDoc = { schema: 2, ok: false, tripped: true, trippedAtMs: Date.now() - 1000, requiredPlatforms: ['desktop', 'server'], failedPlatforms: ['desktop'], passedPlatforms: [], pendingPlatforms: ['server'] };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(join(projWithServerRobot, '.audit', 'gate-circuit-breaker.json'), JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', projWithServerRobot, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    const futureSec = (Date.now() + 2000) / 1000;
+    const desktopFail = join(projWithServerRobot, '.audit', 'evidence', 'desktop-new-404.json');
+    writeFileSync(desktopFail, JSON.stringify({ ok: false, failed: 1, exitCode: 1, platform: 'desktop' }), 'utf8');
+    utimesSync(desktopFail, futureSec, futureSec);
+    const allowDespiteClientFail = runGate(
+      'pre-tool',
+      { workspacePaths: [projWithServerRobot], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(allowDespiteClientFail.decision, 'allow', 'desktop 404 evidence must NOT block server layered unblock');
+
+    const serverFail = join(projWithServerRobot, '.audit', 'evidence', 'server-api-crash.json');
+    writeFileSync(serverFail, JSON.stringify({ ok: false, failed: 1, exitCode: 1, platform: 'server' }), 'utf8');
+    utimesSync(serverFail, futureSec, futureSec);
+    const denyOnServerFail = runGate(
+      'pre-tool',
+      { workspacePaths: [projWithServerRobot], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(denyOnServerFail.decision, 'deny', 'new server evidence failure must immediately block');
+    assert.match(denyOnServerFail.reason, /server-api-crash\.json/);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 N5：损坏 JSON 与篡改 integritySig 的熔断文件 100% Fail-Closed 拦截', () => {
+  const sb = makeSandbox('studio-gate-layered-n5-');
+  const proj = join(sb, 'tampered-cb-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    const cbFile = join(proj, '.audit', 'gate-circuit-breaker.json');
+    writeFileSync(cbFile, '{corrupt json', 'utf8');
+    const stCorrupt = readCircuitBreakerStatus(proj, null);
+    assert.equal(stCorrupt.tripped, true);
+    assert.equal(stCorrupt.corrupt, true);
+    const denyCorrupt = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(denyCorrupt.decision, 'deny');
+    assert.match(denyCorrupt.reason, /损坏|篡改/);
+
+    const validDoc = {
+      schema: 2,
+      ok: false,
+      tripped: true,
+      trippedAtMs: Date.now() - 2000,
+      requiredPlatforms: ['desktop', 'server'],
+      failedPlatforms: ['desktop'],
+      passedPlatforms: [],
+      pendingPlatforms: ['server'],
+    };
+    validDoc.integritySig = signReceiptPayload(validDoc);
+    const tamperedDoc = { ...validDoc, failedPlatforms: [], tripped: false };
+    writeFileSync(cbFile, JSON.stringify(tamperedDoc, null, 2) + '\n', 'utf8');
+
+    const stTampered = readCircuitBreakerStatus(proj, null);
+    assert.equal(stTampered.tripped, true);
+    assert.equal(stTampered.corrupt, true);
+    assert.equal(stTampered.corruptReason, 'SIGNATURE_INVALID');
+
+    const bypassDirect = evaluateCircuitBreakerServerBypass({
+      workspaceDir: proj,
+      cmd: 'bash scripts/deploy-server.sh',
+      buildCls: classifyBuildOrReleaseCommand('bash scripts/deploy-server.sh'),
+      profile: JSON.parse(readFileSync(join(proj, '.agents', 'studio-project.json'), 'utf8')),
+      state: null,
+      fp: { digest: null },
+      cbStatus: stTampered,
+      realPlatforms: ['desktop', 'android', 'server'],
+      requiredFreshSince: 0,
+    });
+    assert.equal(bypassDirect.allowed, false);
+    assert.equal(bypassDirect.code, 'CIRCUIT_BREAKER_CORRUPT');
+
+    const denyTampered = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(denyTampered.decision, 'deny');
+    assert.match(denyTampered.reason, /SIGNATURE_INVALID/);
+
+    const stopTampered = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL' }, stateDir);
+    assert.equal(stopTampered.decision, 'continue');
+    assert.match(stopTampered.reason, /SIGNATURE_INVALID|损坏|篡改/);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 N6：server 分层放行后双端未绿前，投桌面 / adb install / git push / 提前 Stop 全部 100% 拦截', () => {
+  const sb = makeSandbox('studio-gate-layered-n6-');
+  const proj = join(sb, 'post-server-unblock-lock');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    const cbFile = join(proj, '.audit', 'gate-circuit-breaker.json');
+    const cbDoc = {
+      schema: 2,
+      ok: false,
+      tripped: true,
+      trippedAtMs: Date.now() - 1000,
+      requiredPlatforms: ['desktop', 'android', 'server'],
+      failedPlatforms: ['desktop', 'android'],
+      passedPlatforms: [],
+      pendingPlatforms: ['server'],
+    };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(cbFile, JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+    const serverAllow = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(serverAllow.decision, 'allow');
+
+    const denyDesktopCopy = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' } } },
+      stateDir,
+    );
+    assert.equal(denyDesktopCopy.decision, 'deny');
+    assert.match(denyDesktopCopy.reason, /熔断红灯未解除/);
+
+    const denyAdbInstall = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'adb install -r demo.apk' } } },
+      stateDir,
+    );
+    assert.equal(denyAdbInstall.decision, 'deny');
+    assert.match(denyAdbInstall.reason, /熔断红灯未解除/);
+
+    const denyGitPush = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'git push origin main' } } },
+      stateDir,
+    );
+    assert.equal(denyGitPush.decision, 'deny');
+    assert.match(denyGitPush.reason, /熔断红灯未解除/);
+
+    const denyEarlyStop = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL' }, stateDir);
+    assert.equal(denyEarlyStop.decision, 'continue');
+    assert.equal(existsSync(cbFile), true, 'early stop must keep circuit-breaker active');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 N7：搭便车拼接非构建段（&& node -e / && echo >）在熔断期 100% 拦截', () => {
+  const sb = makeSandbox('studio-gate-layered-n7-');
+  const proj = join(sb, 'piggyback-cmd-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    const cbDoc = {
+      schema: 2,
+      ok: false,
+      tripped: true,
+      trippedAtMs: Date.now() - 1500,
+      requiredPlatforms: ['desktop', 'android', 'server'],
+      failedPlatforms: ['desktop', 'android'],
+      passedPlatforms: [],
+      pendingPlatforms: ['server'],
+    };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(join(proj, '.audit', 'gate-circuit-breaker.json'), JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    const piggybackCmds = [
+      'bash scripts/deploy-server.sh && node -e "console.log(1)"',
+      'bash scripts/deploy-server.sh && echo evil > src/a.js',
+    ];
+    for (const cmd of piggybackCmds) {
+      const cls = classifyBuildOrReleaseCommand(cmd);
+      assert.ok(cls.executableSegmentCount >= 2, `${cmd} expected executableSegmentCount>=2, got ${cls.executableSegmentCount}`);
+      assert.equal(cls.scopedSinglePlatform, null, `${cmd} must not be scopedSinglePlatform`);
+      const res = runGate(
+        'pre-tool',
+        { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: cmd } } },
+        stateDir,
+      );
+      assert.equal(res.decision, 'deny', `${cmd} must be denied during circuit-breaker`);
+      assert.match(res.reason, /熔断红灯未解除/);
+    }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 N8：命令替换 $(...) / 反引号与未引号重定向在熔断期 100% 拦截', () => {
+  const sb = makeSandbox('studio-gate-layered-n8-');
+  const proj = join(sb, 'cmdsub-redirect-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    const cbDoc = {
+      schema: 2,
+      ok: false,
+      tripped: true,
+      trippedAtMs: Date.now() - 1500,
+      requiredPlatforms: ['desktop', 'android', 'server'],
+      failedPlatforms: ['desktop', 'android'],
+      passedPlatforms: [],
+      pendingPlatforms: ['server'],
+    };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(join(proj, '.audit', 'gate-circuit-breaker.json'), JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    const bypassCmds = [
+      'export X=$(bash scripts/release.sh) && bash scripts/deploy-server.sh',
+      'bash scripts/deploy-server.sh --note "$(bash scripts/release.sh)"',
+      'bash scripts/deploy-server.sh --note `bash scripts/release.sh`',
+      'bash scripts/deploy-server.sh > out.log',
+    ];
+    for (const cmd of bypassCmds) {
+      const cls = classifyBuildOrReleaseCommand(cmd);
+      assert.equal(cls.scopedSinglePlatform, null, `${cmd} must clear scopedSinglePlatform`);
+      const res = runGate(
+        'pre-tool',
+        { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: cmd } } },
+        stateDir,
+      );
+      assert.equal(res.decision, 'deny', `${cmd} must be denied during circuit-breaker`);
+      assert.match(res.reason, /熔断红灯未解除/);
+    }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 N9：含空格引号环境变量前缀准确识别 formal_release 并 100% 拦截', () => {
+  const sb = makeSandbox('studio-gate-layered-n9-');
+  const proj = join(sb, 'quoted-env-release-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    const cmd = 'FOO="bar baz" bash "scripts/release.sh"';
+    const cls = classifyBuildOrReleaseCommand(cmd);
+    assert.equal(cls.kind, 'formal_release');
+    assert.equal(cls.strictNoOverride, true);
+    assert.equal(cls.scopedSinglePlatform, null);
+
+    const denyNoVerify = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: cmd } } },
+      stateDir,
+    );
+    assert.equal(denyNoVerify.decision, 'deny');
+
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    const cbDoc = {
+      schema: 2,
+      ok: false,
+      tripped: true,
+      trippedAtMs: Date.now() - 1500,
+      requiredPlatforms: ['desktop', 'android', 'server'],
+      failedPlatforms: ['desktop'],
+      passedPlatforms: [],
+      pendingPlatforms: ['android', 'server'],
+    };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(join(proj, '.audit', 'gate-circuit-breaker.json'), JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    const denyInCb = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: cmd } } },
+      stateDir,
+    );
+    assert.equal(denyInCb.decision, 'deny');
+    assert.match(denyInCb.reason, /熔断红灯未解除/);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 N10：篡改 tripped:false、剥离 schema:2 签名及 .audit 非目录 100% Fail-Closed 拦截', () => {
+  const sb = makeSandbox('studio-gate-layered-n10-');
+  const proj = join(sb, 'cb-tamper-hardened-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    const cbFile = join(proj, '.audit', 'gate-circuit-breaker.json');
+    const freshStateDir = join(sb, 'fresh-states-1');
+    writeFileSync(
+      cbFile,
+      JSON.stringify({ schema: 1, tripped: false, trippedAt: Date.now() - 2000 }, null, 2) + '\n',
+      'utf8',
+    );
+    const stFalse = readCircuitBreakerStatus(proj, null);
+    assert.equal(stFalse.tripped, true);
+    assert.equal(stFalse.corrupt, true);
+    assert.equal(stFalse.corruptReason, 'INVALID_TRIPPED_STATE');
+    const denyFalse = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      freshStateDir,
+    );
+    assert.equal(denyFalse.decision, 'deny');
+    assert.match(denyFalse.reason, /INVALID_TRIPPED_STATE|损坏|篡改/);
+
+    const freshStateDir2 = join(sb, 'fresh-states-2');
+    writeFileSync(
+      cbFile,
+      JSON.stringify(
+        {
+          schema: 2,
+          ok: false,
+          tripped: true,
+          trippedAtMs: Date.now() - 2000,
+          requiredPlatforms: ['desktop', 'android', 'server'],
+          failedPlatforms: ['desktop'],
+          passedPlatforms: [],
+          pendingPlatforms: ['android', 'server'],
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    const stNoSig = readCircuitBreakerStatus(proj, null);
+    assert.equal(stNoSig.tripped, true);
+    assert.equal(stNoSig.corrupt, true);
+    assert.equal(stNoSig.corruptReason, 'SIGNATURE_MISSING');
+    const denyNoSig = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      freshStateDir2,
+    );
+    assert.equal(denyNoSig.decision, 'deny');
+    assert.match(denyNoSig.reason, /SIGNATURE_MISSING|损坏|篡改/);
+
+    const badAuditProj = join(sb, 'bad-audit-dir-app');
+    createTriPlatformLayeredProject(badAuditProj);
+    writeFileSync(join(badAuditProj, '.audit'), 'not a directory', 'utf8');
+    const stNonDir = readCircuitBreakerStatus(badAuditProj, null);
+    assert.equal(stNonDir.tripped, true);
+    assert.equal(stNonDir.corrupt, true);
+    assert.equal(stNonDir.corruptReason, 'SYMLINK_OR_NON_FILE');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('按端分层放行 N11：旧版 schema:1 熔断文件缺时间戳时回退文件 mtimeMs，拦截熔断前旧回执洗白', () => {
+  const sb = makeSandbox('studio-gate-layered-n11-');
+  const proj = join(sb, 'legacy-no-ts-cb-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+    const receipt = JSON.parse(readFileSync(join(proj, '.audit', 'runtime-verify-full-accept-server.json'), 'utf8'));
+    assert.ok(receipt.verifiedAtMs > 0);
+
+    const cbFile = join(proj, '.audit', 'gate-circuit-breaker.json');
+    writeFileSync(cbFile, JSON.stringify({ schema: 1, tripped: true }, null, 2) + '\n', 'utf8');
+    const afterReceiptSec = Math.ceil((receipt.verifiedAtMs + 2000) / 1000);
+    utimesSync(cbFile, afterReceiptSec, afterReceiptSec);
+
+    const cbStatus = readCircuitBreakerStatus(proj, null);
+    assert.equal(cbStatus.tripped, true);
+    assert.equal(cbStatus.corrupt, false);
+    assert.equal(cbStatus.schema, 1);
+    assert.ok(cbStatus.trippedAtMs > receipt.verifiedAtMs, `expected mtime fallback > verifiedAtMs (${cbStatus.trippedAtMs} vs ${receipt.verifiedAtMs})`);
+
+    const denyStale = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(denyStale.decision, 'deny');
+    assert.match(denyStale.reason, /熔断红灯未解除/);
+
+    const beforeReceiptSec = Math.floor((receipt.verifiedAtMs - 5000) / 1000);
+    utimesSync(cbFile, beforeReceiptSec, beforeReceiptSec);
+    const allowFresh = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh' } } },
+      stateDir,
+    );
+    assert.equal(allowFresh.decision, 'allow');
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

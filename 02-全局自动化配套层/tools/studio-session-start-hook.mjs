@@ -6,6 +6,7 @@ import {
   detectProjectRealPlatforms,
   discoverFullAcceptSuites,
   ensureWorkspaceBaseline,
+  readCircuitBreakerStatus,
   resolveProjectRobotReadiness,
 } from './studio-delivery-gate-hook.mjs';
 import { resolveCurrentStudioBaselineId, upgradeProject } from './studio-project-bootstrap.mjs';
@@ -58,7 +59,7 @@ function resolveStudioLabel() {
       if (doc?.version) return `v${doc.version}`;
     }
   } catch {}
-  return 'v1.7.1';
+  return 'v1.7.2';
 }
 
 function isCodeProject(dir) {
@@ -239,23 +240,47 @@ function logSessionDiag(entry) {
   } catch {}
 }
 
-function hasPendingCircuitBreaker(root, baseInfo) {
-  if (baseInfo?.state?.circuitBreaker?.tripped === true) return true;
+function readPendingCircuitBreakerSummary(root, baseInfo, realPlatforms = []) {
   const cbCheck = validateSafeSubpath(root, '.audit/gate-circuit-breaker.json');
-  if (cbCheck.allowed && cbCheck.exists && cbCheck.lst?.isFile()) {
-    try {
-      const doc = JSON.parse(readFileSync(cbCheck.abs, 'utf8'));
-      if (doc && doc.tripped === true) return true;
-    } catch (err) {
-      logSessionDiag({
-        event: 'circuit-breaker-corrupt-json',
-        workspaceDir: root,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return true;
-    }
+  if (!cbCheck.allowed) {
+    logSessionDiag({
+      event: 'circuit-breaker-unsafe-path',
+      workspaceDir: root,
+      reason: cbCheck.reason,
+    });
+    return '⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（熔断文件路径受安全策略阻断，严禁跳过交付，请先排查并补齐验收！）\n';
   }
-  return false;
+  const cbStatus = readCircuitBreakerStatus(root, baseInfo?.state || null);
+  if (!cbStatus.tripped) return '';
+  if (cbStatus.corrupt) {
+    logSessionDiag({
+      event: 'circuit-breaker-corrupt-json',
+      workspaceDir: root,
+      error: cbStatus.corruptReason || 'CORRUPT',
+    });
+    return '⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（熔断文件损坏或签名异常，严禁跳过交付，请先排查并补齐验收！）\n';
+  }
+  if (cbStatus.schema === 2) {
+    const parts = [];
+    if (cbStatus.failedPlatforms.length > 0) parts.push(`失败端: ${cbStatus.failedPlatforms.join(', ')}`);
+    if (cbStatus.pendingPlatforms.length > 0) parts.push(`待验端: ${cbStatus.pendingPlatforms.join(', ')}`);
+    if (cbStatus.passedPlatforms.length > 0) parts.push(`已绿端: ${cbStatus.passedPlatforms.join(', ')}`);
+    const blockedPlats = [...new Set([...cbStatus.failedPlatforms, ...cbStatus.pendingPlatforms])];
+    const hasClientBlocked = blockedPlats.some((p) => p === 'desktop' || p === 'android' || p === 'web');
+    const serverFailed = cbStatus.failedPlatforms.includes('server');
+    const projectHasServer =
+      realPlatforms.includes('server') ||
+      cbStatus.requiredPlatforms.includes('server') ||
+      cbStatus.passedPlatforms.includes('server') ||
+      cbStatus.pendingPlatforms.includes('server');
+    const layeredHint =
+      hasClientBlocked && !serverFailed && projectHasServer
+        ? '；若客户端依赖新后端接口，可先单端重验 server 并执行纯 server 部署分层解死锁，再补齐客户端验收通过 Stop 终审解除熔断'
+        : '';
+    const detail = parts.length > 0 ? `${parts.join('；')}；` : '';
+    return `⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（${detail}严禁跳过交付，请先逐项补齐验收${layeredHint}！）\n`;
+  }
+  return '⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（严禁跳过交付，请先逐项补齐验收！）\n';
 }
 
 export function summarizeWorkspace(ws) {
@@ -297,10 +322,8 @@ export function summarizeWorkspace(ws) {
       }
       try {
         const baseInfo = ensureWorkspaceBaseline(root);
-        if (hasPendingCircuitBreaker(root, baseInfo)) {
-          cbPrefix = '⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（严禁跳过交付，请先逐项补齐验收！）\n';
-        }
         const realPlatforms = detectProjectRealPlatforms(root, p);
+        cbPrefix = readPendingCircuitBreakerSummary(root, baseInfo, realPlatforms);
         const readiness = resolveProjectRobotReadiness(root, p, [], realPlatforms);
         let suiteText = '';
         if (readiness.status === 'READY' && readiness.validEntries.length > 0) {
@@ -332,9 +355,7 @@ export function summarizeWorkspace(ws) {
     let cbPrefix = '';
     try {
       const baseInfo = ensureWorkspaceBaseline(root);
-      if (hasPendingCircuitBreaker(root, baseInfo)) {
-        cbPrefix = '⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（严禁跳过交付，请先逐项补齐验收！）\n';
-      }
+      cbPrefix = readPendingCircuitBreakerSummary(root, baseInfo, detectProjectRealPlatforms(root, null));
     } catch (err) {
       logSessionDiag({
         event: 'uninit-gate-summary-error',

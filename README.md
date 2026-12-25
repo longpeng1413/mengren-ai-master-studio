@@ -1,8 +1,8 @@
 # 土豆姐 AI 大师研发体系 · 跨电脑一键部署与开源方法论（`mengren-ai-master-studio`）
 
-> **当前正式版本**：**`v2.0.0`（微内核自治研发操作系统彻底重构 · 核心基线 `a1317d4c09e2` · 53 文件纯 LF · 76/76 官方回归全绿）** —— 将原近 3 万行巨石单体彻底拆解为 **25 个高内聚微内核模块**（16 `core/` + 5 `hooks/` + 1 `probes/` + 轻薄外层壳，核心代码由 29,862 行瘦身至 **16,710 行，减重 44.0%**）· **9 合 3 硬底线**去繁就简 · **Quick（默认单端 10~20 分钟真窗截图+零乱码）/ Release（正式发版全端）双轨制** · **三层指纹隔离**（改文档/测试脚本 0 连坐产品回执）· **连败 2 次早停 & `report-blocker` 合法阻塞直通车**（真报错+多选项免误熔断、装病必拦）· **内置 `studio-probes` 四模 GUI 探针一行接入**（`file`/`cdp`/`adb`/`playwright`）· **零摩擦红→绿自动 `.audit/lessons.jsonl` 经验沉淀 & `<=15` 行 `.audit/handoff-latest.md` 断点接力** · 完整延续 **反假绿 4.0（GUI 真窗实见 + 零依赖像素验图 + UTF-8/GBK 逆向乱码审计 + `schema: 5` 防伪回执 + 门禁 9 `read_file` 视觉目检）**、**六位一体实名播报与五岗物理分权**、**微信群聊剧本对话体实时监工**、**全盘项目体检无损升级（`audit:projects` / `upgrade:projects`）**、**本仓 8 项真进程验收机器人（`verify:accept`，含 C8 防膨胀与自治闭环）**与 **全平台 10 类 AI 软件一键同步**！
+> **当前正式版本**：**`v2.1.0`（微内核确定性状态机研发操作系统 · 核心基线 `1d6630f9e23a` · 54 文件纯 LF · 87/87 官方回归全绿 · 微内核 17,649 行 `<= 17,900`）** —— 在 `v2.0.0` 将近 3 万行巨石单体拆解为 **25 个高内聚微内核模块**（29,862 行 → **16,710 行，瘦身 44.0%**）、**9 合 3 硬底线**、**Quick/Release 双轨制**、**三层指纹隔离**、**内置 `studio-probes` 四模探针**、**`report-blocker` 合法阻塞直通车**、**反假绿 4.0（`schema: 5` + 门禁 9 视觉目检）**与 **六位一体实名播报与五岗物理分权**基础上，完成**五大底层确定性状态机系统级根治**（**三层部署状态机 `candidate_build` / `preprod_deploy` / `prod_release` 反绕过锁** + **目标绑定防篡改与脚本变量路径追踪** + **语义身份早停防换壳与防双记** + **熔断单一真源协调器 `reconcileCircuitBreaker` 纯目检/全齐即时自解锁** + **跨会话干净归位防 `git commit` 洗白红灯 & 定时器/验证任务身份隔离**），并全仓固化 **「严禁打补丁・系统级根治防复发」** 永久铁律！
 >
-> **🌐 免下载在线直看交互手册**：👉 [**https://longpeng1413.github.io/mengren-ai-master-studio/**](https://longpeng1413.github.io/mengren-ai-master-studio/)（GitHub Pages 托管，与本仓库离线 HTML 逐字节单源同步，电脑/手机点开即看 16 大一键复制口令、v2.0.0 六大架构手术对比与「🔍 实战照妖镜」！）
+> **🌐 免下载在线直看交互手册**：👉 [**https://longpeng1413.github.io/mengren-ai-master-studio/**](https://longpeng1413.github.io/mengren-ai-master-studio/)（GitHub Pages 托管，与本仓库离线 HTML 逐字节单源同步，电脑/手机点开即看 16 大一键复制口令、v2.1.0 五大确定性状态机根治、v2.0.0 六大架构手术对比与「🔍 实战照妖镜」！）
 >
 > **一句话介绍**：灵感源自 Lauren Tan（土豆姐 / Poteto）的 `pstack` 工程方法论，经过深度汉化与**微内核确定性治理引擎**硬化。它**不只是改了几份提示词规则**，而是由「三联系统钩子 + 微内核确定性治理引擎（`studio-engine.mjs` + `core/` / `hooks/` / `probes/`）+ 五岗大师编制 + 项目独立档案」组成的 4 层自动研发工厂——**你（老板）只需在 1 个窗口用大白话提需求和最后 30 秒验货，其余全自动闭环。**
 >
@@ -10,7 +10,11 @@
 
 ---
 
-## v2.0.0 彻底重构：六大手术与重构前后量化对比
+## v2.1.0 五大确定性状态机根治 & v2.0.0 微内核架构对比
+
+- **v2.1.0 系统级根治（核心基线 `1d6630f9e23a` · 54 文件纯 LF · 87/87 官方回归 · 微内核 17,649 行 `<= 17,900`）**：针对跨项目高强度实战暴露的 5 类启发式误杀与状态漂移，坚持 **「严禁打补丁・系统级状态机根治防复发」**（严禁按单项目/单命令叠 `if` 特判），全部下沉为确定性状态机：① **三层部署环境状态机（`candidate_build` / `preprod_deploy` / `prod_release`）**：允许备机预发先部署再实测并推进按端水印，同时用 `PROD_OVERRIDE_LOCK_RE` / `NEVER_PREPROD_RE` 死锁一切 `--prod`、安装包/发布脚本与 `git push` 复合绕过；② **目标绑定防篡改**：区分删移与普通写入，放行 `.audit/*.jsonl` 日志同时靠脚本变量多声明/数组 `.join()` 追踪 100% 拦截 `.audit/evidence` 伪造与动态未知基址写入；③ **语义身份早停（`extractEarlyStopIdentity`）**：剥离 `bash -c`/`pwsh -Command` 外壳、动态噪声参数并消除 `--run-verified` 与 `post-tool` 双记；④ **熔断单一真源协调器（`reconcileCircuitBreaker`）**：纯 `VISUAL_INSPECTION_ONLY` 熔断在 `read_file` 看图后当场自解锁免重跑，硬失败熔断自动加载合同并核验 `missingRoles` 全齐即时清零；⑤ **跨会话干净边界归位（`reconcileCrossSessionState`）+ 后台任务身份表（含 `schedule` 钩子）+ 三层只读语义裁决**：取消定时器不再误废回执，且严禁同会话 `git commit` 洗白红灯。
+
+### v2.0.0 微内核底座：六大架构手术量化对比
 
 基于**典型多端桌面/移动/插件实战项目集群（1,021 条真实决策日志）**的深度审计，v2.0.0 对系统实施了六大架构手术，在不松动任何一道反假绿防线的前提下彻底消除流程摩擦：
 
@@ -80,7 +84,7 @@ node scripts/install.mjs --with-recommended-rules --yes
   # 只读全盘体检（绝不写盘：区分活跃源码仓 / 纯文档仓 / 快照外壳）
   npm run audit:projects -- "<你的开发总目录>"
 
-  # 确认后深度无损一键升级至 v2.0.0 最新基线（保留手写规则、私密边界与白名单）
+  # 确认后深度无损一键升级至 v2.1.0 最新基线（保留手写规则、私密边界与白名单）
   npm run upgrade:projects -- "<你的开发总目录>"
 
   # 运行本仓官方全功能检测机器人（8 大真进程闭环用例 C1~C8 + audit-qa-report 0 违规）
@@ -109,7 +113,7 @@ node scripts/install.mjs --with-recommended-rules --yes
 | **4** | **真机混乱猴子（`pstack-qa-monkey`）** | 专岗子智能体 | 代表最挑剔的真实用户，按功能地图与内置 **`studio-probes`** 实机狂点、边界挤压、查日志截屏取证；强制机器人自检优先（放水即报 `QA_SCRIPT_DEFECT`）、反假绿自证四栏（探针活性 + 最差 Top 3 极值 + 前置命中率 + GUI 真窗像素截图/零乱码）与门禁 9 `read_file` 视觉目检 |
 | **5** | **代码除草园丁（`pstack-comment-sicko`）** | 专岗子智能体 | 交付前清剿废话注释、历史日记和死代码，抓出试图掩盖坏设计的借口并推动根治 |
 | **6** | **确定性治理引擎（`studio-engine.mjs` + `core/` / `hooks/` / `probes/`）** | **代码级硬门禁（最核心）** | 不靠 AI 口头自觉，以 **25 个微内核模块（16,710 行，瘦身 44.0%）**铁面守护 **3 道硬底线**：电子合同（括号保真拆单、`--amend`、`--defer`）、三层指纹隔离与源码铅封、原生 Rust Cargo Workspace 多 crate 与工程级需求绑定、反假绿 4.0（GUI 真窗实见 + 零依赖 PNG/JPEG/WebP 像素验图 + UTF-8→GBK 四类乱码审计 + 封杀纯单测假报告/`--skip`/缺机器人 `MISSING_FULL_ACCEPT_ROBOT`）、内置 `studio-probes` 四模探针、合法阻塞直通（`report-blocker`）、孤儿进程清理（`sweep-zombies`）、红→绿自动经验查询（`lessons`）与反事实检验（`backfill-lesson`） |
-| **7** | **v2.0.0 三道硬底线 + Quick/Release 双轨 + 零绕过三联铁门（`studio-delivery-gate-hook.mjs` / `GateStateV4`）** | **宿主生命周期强制锁** | 轻薄外层壳动态加载 `hooks/gate-entry.mjs`，挂载 `PreToolUse` + `PostToolUse` + `Stop`：**① 底线 1**：Fail-Closed 缺机器人禁发版（`MISSING_FULL_ACCEPT_ROBOT`）、封杀单测假回执、签发 `schema: 5` 视觉防伪回执（封杀旧 `schema < 5` 与截图篡改）；**② 底线 2**：三层指纹隔离（改文档/测试不连坐产品回执）、零改码纯发版同 `productCodeDigest` 复用、按端构建隔离；**③ 底线 3**：Quick 单端轻量三步 / Release 全端全编制五岗物理分权、门禁 9 `read_file` 视觉目检（Antigravity & Claude Code 双端生效）、连败 2 次早停、`report-blocker` 合法阻塞直通车（0 误熔断且拒装病）、红→绿自动写 `.audit/lessons.jsonl` 与偏重会话自动写 `.audit/handoff-latest.md`，并延续按端熔断纯 `server` 分层放行解死锁 |
+| **7** | **v2.1.0 三道硬底线 + 五大确定性状态机 + Quick/Release 双轨 + 零绕过三联铁门（`studio-delivery-gate-hook.mjs` / `GateStateV4`）** | **宿主生命周期强制锁** | 轻薄外层壳动态加载 `hooks/gate-entry.mjs`，挂载 `PreToolUse` + `PostToolUse`（含 `schedule`）+ `Stop`：**① 底线 1**：Fail-Closed 缺机器人禁发版（`MISSING_FULL_ACCEPT_ROBOT`）、封杀单测假回执、签发 `schema: 5` 视觉防伪回执（封杀旧 `schema < 5` 与截图篡改）；**② 底线 2**：三层指纹隔离（改文档/测试不连坐产品回执）、零改码纯发版同 `productCodeDigest` 复用、三层部署（`candidate_build` / `preprod_deploy` / `prod_release` 反绕过锁）与目标绑定防篡改；**③ 底线 3**：Quick/Release 五岗物理分权、门禁 9 `read_file` 视觉目检、`reconcileCircuitBreaker` 熔断单一真源协调器即时自解锁、语义早停防换壳与防双记、`reconcileCrossSessionState` 跨会话干净归位（严禁同会话 `git commit` 洗白红灯）、`report-blocker` 合法阻塞直通车（0 误熔断且拒装病）、红→绿自动写 `.audit/lessons.jsonl` 与 `.audit/handoff-latest.md` |
 
 ### 内置 12 个专业技能速查
 
@@ -185,9 +189,9 @@ node scripts/install.mjs --with-recommended-rules --yes
 > - **在线免下载直看**：[**https://longpeng1413.github.io/mengren-ai-master-studio/**](https://longpeng1413.github.io/mengren-ai-master-studio/)
 > - **本地离线双击**：[`04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html`](04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html)
 >
-> 所有内容全部直接展开可见，内含 **顶部关键词实时搜索、v2.0.0 六大架构手术对比卡片、老板 3 秒上手问答、9 大斜杠命令一键复制、16 大分类筛选派活口令库（含第 16 条「实战照妖镜」质问纠偏口令）、五岗 + 微内核引擎 + 12 技能全景、防假通过硬锁与 v2.0 三道硬底线、「🔍 实战照妖镜」、30 秒验货法与 30 分钟 5 步传授大纲**！
+> 所有内容全部直接展开可见，内含 **顶部关键词实时搜索、v2.1.0 五大确定性状态机根治、v2.0.0 六大架构手术对比卡片、老板 3 秒上手问答、9 大斜杠命令一键复制、16 大分类筛选派活口令库（含第 16 条「实战照妖镜」质问纠偏口令）、五岗 + 微内核引擎 + 12 技能全景、防假通过硬锁与三道硬底线、「🔍 实战照妖镜」、30 秒验货法与 30 分钟 5 步传授大纲**！
 
-### 升级 v2.0.0 后，日常使用有变化吗？怎么一眼看出 AI 或测试脚本有没有放水？
+### 升级 v2.1.0 后，日常使用有变化吗？怎么一眼看出 AI 或测试脚本有没有放水？
 
 - **日常使用更丝滑、防假绿更硬核**：你依然只在 **1 个窗口说大白话**。日常改单端默认走 **Quick 轨道（10~20 分钟真窗截图+零乱码闭环）**，调测试/改文档不再误伤产品回执，遇到真实外部环境故障 AI 会走 **`report-blocker`** 带着真报错和 2+ 个选项清晰找你拍板而不是撞死熔断；正式发版自动升 **Release 全端轨道**，依然 100% 执行 **反假绿 4.0（真窗实见 + 像素验图 + UTF-8/GBK 逆向乱码审计 + `schema: 5` + 门禁 9 `read_file` 视觉目检）**与 **Fail-Closed 强制全功能检测机器人**！
 - **随时打开「🔍 实战照妖镜」与第 16 条纠偏口令**：发现 AI 通篇只说“我”、应该派专岗却 0 折叠卡、混入 `SKIP`/`TODO`、只报区间藏最差样本、不看截图瞎报 PASS 或把未验半成品丢桌面，直接复制手册 **第 16 条质问纠偏口令** 发回当前窗口当场打回！
@@ -210,10 +214,10 @@ node scripts/install.mjs --with-recommended-rules --yes
 | `一键安装.bat` / `一键同步全部AI软件.bat` / `一键更新并重装.bat` / `一键检查环境.bat` / `一键卸载与回滚.bat` | Windows 双击快捷入口 |
 | `scripts/` | 跨平台 `install.mjs` / `install-universal.mjs`（含 Claude `read_file\|view_file\|Read` + `studio-probes.mjs`） / `update.mjs` / `verify-install.mjs` / `uninstall.mjs` / `bootstrap-batch.mjs` / **`audit-projects.mjs`** / **`full-accept-robot.mjs`（8 项真进程闭环 C1~C8）** / **`sync-docs-manual.mjs`** |
 | `docs/` | GitHub Pages 静态托管发布目录（`index.html` + 0 字节 `.nojekyll`），由 `npm run sync:docs` 与离线权威 HTML 逐字节单源同步 |
-| `01-核心毕业插件-a1317d4c09e2/` | v2.0.0 微内核核心插件包（**53 文件纯 LF**，整树短指纹 `a1317d4c09e2`，16 `core/` + 5 `hooks/` + 1 `probes/` + 284 行 `studio-engine.mjs` 入口，核心 25 模块精确 **16,710 行**瘦身 **44.0%**，内含 3 道硬底线、Quick/Release 双轨、三层指纹隔离、连败 2 次早停与合法阻塞直通车、内置 `studio-probes`、零摩擦 `.audit/lessons.jsonl`、反假绿 4.0 与 **76/76** 官方回归） |
+| `01-核心毕业插件-1d6630f9e23a/` | v2.1.0 微内核确定性状态机核心插件包（**54 文件纯 LF**，整树短指纹 `1d6630f9e23a`，16 `core/` + 5 `hooks/` + 1 `probes/` + 284 行 `studio-engine.mjs` 入口，微内核 + 外层壳精确 **17,649 行** `<= 17,900` 红线；内含 3 道硬底线、五大确定性状态机根治、Quick/Release 双轨、三层指纹隔离、语义早停与合法阻塞直通车、内置 `studio-probes`、零摩擦 `.audit/lessons.jsonl`、反假绿 4.0、严禁打补丁铁律与 **87/87** 官方回归） |
 | `02-全局自动化配套层/` | 跨平台 `SessionStart` 钩子（自动注入项目画像 + 最近 10 条避坑经验 + `.audit/handoff-latest.md` + 滞后基线/缺机器人/按端熔断告警）、轻薄微内核加载壳 `studio-delivery-gate-hook.mjs`（`GateStateV4`）、**内置 GUI 标准探针全局入口 `studio-probes.mjs`**、全技术栈项目初始化与 `--upgrade` 无损升级工具及全局治理规则 |
 | `03-可选推荐全局体验规则/` | 脱敏版通用中文协作体验规则（绝不覆写用户已有 `GEMINI.md`） |
-| `04-安装指南与方法论传授手册/` | 离线一站式 HTML 速查手册（朱砂红猛字官标 + 实时搜索 + **v2.0.0 六大架构手术对比** + 9 大斜杠 + **16 大口令** + 五岗/引擎/12 技能全展开 + **防假通过硬锁 & 3 道硬底线** + **🔍 实战照妖镜**）、部署教程、方法论讲义 |
+| `04-安装指南与方法论传授手册/` | 离线一站式 HTML 速查手册（朱砂红猛字官标 + 实时搜索 + **v2.1.0 五大确定性状态机 & v2.0.0 六大架构手术对比** + 9 大斜杠 + **16 大口令** + 五岗/引擎/12 技能全展开 + **防假通过硬锁 & 3 道硬底线** + **🔍 实战照妖镜**）、部署教程、方法论讲义 |
 | `05-校验清单与安全声明/` | 官方权威 SHA-256 清单、全包文件校验表、隐私脱敏与已知使用边界声明 |
 | `tests/` | 覆盖跨机安装回滚、10 宿主同步、三联铁门与红队防误杀、原生多端 Workspace 引导、全盘体检升级、群聊与决策账本、反假绿 4.0 与 v2.0 自治/探针全套沙箱回归 |
 

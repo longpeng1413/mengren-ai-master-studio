@@ -29,8 +29,8 @@ const FORMAL_ENGINE_PATH = join(
   'studio-engine.mjs',
 );
 
-const STUDIO_VERSION_LABEL = 'v2.0.0';
-const DEFAULT_STUDIO_BASELINE_ID = 'a1317d4c09e2';
+const STUDIO_VERSION_LABEL = 'v2.1.0';
+const DEFAULT_STUDIO_BASELINE_ID = '1d6630f9e23a';
 const MANAGED_START = '<!-- STUDIO_MANAGED_SECTION:START -->';
 const MANAGED_END = '<!-- STUDIO_MANAGED_SECTION:END -->';
 const FORBIDDEN_PATH_RE = /(?:^|[\\/])(?:private|private-signing|secrets|\.ssh|\.gnupg)(?:$|[\\/])/i;
@@ -964,10 +964,10 @@ export function bootstrapProject(projectDir, overrides = {}) {
 - **L3 Android adb 帧率与零崩溃探针**：通过真实 \`adb\` 设备/模拟器完成安装、启动、关键页面操作，采集帧率/丢帧（\`gfxinfo\`）、启动与切换耗时及 \`logcat\` 零崩溃/零 ANR 证据。
 - **标准 JSON 证据契约**：各层机器人统一输出结构化 JSON 报告至 \`.audit/\`，必须包含 \`schema\`、\`platform\`、\`startedAt\`/\`finishedAt\`、\`cases[]\`（逐过程操作轨迹与断言值）、\`metrics\`（含最差 Top 3 极值）、\`anomalies[]\` 与 \`verdict\`。
 
-### v2.0.0 三道硬底线、反假绿 4.0（兼容 2.0/3.0）与自治止损
+### v2.1.0 三道硬底线、五大确定性状态机与反假绿 4.0（兼容 2.0/3.0）
 - **底线 1 · Fail-Closed 缺机器人硬锁（\`MISSING_FULL_ACCEPT_ROBOT\`）与真运行回执**：凡缺少有效全功能检测机器人或登记脚本缺失/空壳，正式发版、本机/真机装机、桌面交付与 \`Stop\` 终审一律物理拦死；严禁 \`cargo test\`、\`node --test\`、\`node -e\`、\`vitest/jest\`、\`gradlew testUnitTest\`、普通 \`pytest\` 或 \`--skip\` 参数顶替真机验收（\`UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY\`）。
 - **底线 2 · 反假绿 4.0 真窗实见 + 像素验图 + 零乱码内容审计**：GUI 端验收严禁无头/隐藏窗口盲跑、严禁仅失败态截屏、严禁 \`allow*Mask\`/\`allowHeadlessCi\` 等报告内自我豁免后门与 \`count > 0\` 浅断言；必须落盘真实通过态非纯色/非黑屏/非白屏截图（PNG/JPEG/WebP），并输出零乱码可见文本内容完整性审计（\`contentIntegrity\`），由 \`studio-engine.mjs audit-qa-report\` 0 违规通过后签发 \`schema: 5\` 防伪回执并按磁盘哈希逐图防篡改复核。
-- **底线 3 · 门禁 9 视觉目检（\`GUI_VISUAL_INSPECTION_MISSING\`）与连败 2 次早停/合法阻塞直通**：L2+ GUI 改动签发 \`schema: 5\` 通过态真图后，交付前须由研发总管或 \`pstack-qa-monkey\` 调用 \`read_file\` 亲自目检至少 1 张本次通过态截图；同一命令零改码连败 2 次自动早停，遇真实外部阻塞走 \`studio-engine.mjs report-blocker\` 附真实报错与 \`>=2\` 选项免误熔断。`;
+- **底线 3 · 门禁 9 视觉目检、五大确定性状态机与严禁打补丁铁律**：L2+ GUI 改动签发 \`schema: 5\` 通过态真图后，交付前须由研发总管或 \`pstack-qa-monkey\` 调用 \`read_file\` 亲自目检至少 1 张本次通过态截图（纯目检熔断在看图后即时自动解锁免重跑）；三层部署隔离 \`candidate_build\` / \`preprod_deploy\` / \`prod_release\`、目标绑定防篡改、语义早停防换壳与防双记、跨会话干净归位；遇真实外部阻塞走 \`studio-engine.mjs report-blocker\` 附真实报错与 \`>=2\` 选项免误熔断；严禁打补丁式修复，必须系统级根治防复发。`;
 
   const fullSkillMd = `---
 name: ${primaryVerifySkill.name}
@@ -1036,7 +1036,7 @@ ${boundaryLines}
 
   const governanceRulePath = join(root, '.agents', 'rules', 'studio-governance.md');
   const managedGovBlock = `## 受管标准治理条款（${STUDIO_VERSION_LABEL} / ${currentBaseline}）
-- **v2.0.0 三道硬底线 + Quick/Release 双轨 + 三层指纹隔离**：日常开发默认走 Quick 单端轨道（仍强制真窗截图+零乱码），正式发版/跨多端切 Release 全端轨道；工作区按产品代码/测试脚本/文档三层指纹隔离，修改测试脚本或文档不连坐作废已绿产品回执。
+- **v2.1.0 三道硬底线 + 五大确定性状态机 + Quick/Release 双轨 + 三层指纹隔离**：日常开发默认走 Quick 单端轨道（仍强制真窗截图+零乱码），正式发版/跨多端切 Release 全端轨道；工作区按产品代码/测试脚本/文档三层指纹隔离，修改测试脚本或文档不连坐作废已绿产品回执；三层部署状态机隔离预发与生产，熔断单一真源协调器支持条件全齐/目检完结即时自解锁；坚持严禁打补丁、必须系统级状态机根治防复发。
 - **Fail-Closed 缺机器人硬锁（\`MISSING_FULL_ACCEPT_ROBOT\`）**：缺少有效全功能检测机器人时，正式构建/发版、本机/真机装机、桌面交付与 \`Stop\` 终审一律物理拦截。
 - **反假绿 4.0 与 \`schema: 5\` 视觉/内容联动审计（含 \`studio-probes\` 一行接入与门禁 9 视觉目检）**：严禁用纯单元测试（\`cargo test\` / \`node --test\` / \`node -e\` / \`--skip\`）顶替真机验收；GUI 验收优先接入内置 \`tools/studio-probes.mjs\`，严禁无头/隐藏窗口盲测，必须产出真实通过态非纯色截图与零乱码 \`contentIntegrity\` 审计，经 \`studio-engine.mjs audit-qa-report\` 0 违规通过签发 \`schema: 5\` 防伪回执，并由总管或 \`pstack-qa-monkey\` 经 \`read_file\` 亲自目检截图后放行。
 - **自治止损与零摩擦经验沉淀**：同命令零改码连败 2 次自动早停；遇真实外部阻塞走 \`studio-engine.mjs report-blocker\` 附真报错与 \`>=2\` 选项免误熔断；红→绿修复自动沉淀至 \`.audit/lessons.jsonl\`，上下文偏重自动落盘 \`.audit/handoff-latest.md\`；私密目录与 \`excludedSensitivePaths\` 永久零触碰。`;

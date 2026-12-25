@@ -253,12 +253,12 @@ function buildHostRulesContent(sourceRoot, hostName) {
   };
   const hint = hostHints[hostName] || `当前宿主为 ${hostName}。`;
   return [
-    `> **猛人大师研发工坊 v2.0.0（通用插件自动同步块，请勿手改起止标记）**`,
+    `> **猛人大师研发工坊 v2.1.0（通用插件自动同步块，请勿手改起止标记）**`,
     `> - ${hint}`,
     `> - 确定性治理引擎路径：\`${enginePath}\``,
     `> - 内置 GUI 标准探针：\`${join(sourceRoot, 'probes', 'gui-evidence.mjs')}\`（及全局 \`tools/studio-probes.mjs\`）`,
     `> - 五岗角色定义目录：\`${agentsDir}\``,
-    `> - v2.0.0 三道硬底线 + Quick/Release 双轨 + 三层指纹隔离：日常默认 Quick 单端（10~20 分钟真窗截图+零乱码），正式发版/多端切 Release 全端；改文档或测试脚本不连坐作废产品回执；同命令零改码连败 2 次自动早停，遇真实外部阻塞走 \`studio-engine.mjs report-blocker\` 附真报错与 \`>=2\` 选项免误熔断；红→绿修复自动沉淀至 \`.audit/lessons.jsonl\`。`,
+    `> - v2.1.0 三道硬底线 + 五大确定性状态机 + Quick/Release 双轨 + 三层指纹隔离：日常默认 Quick 单端（10~20 分钟真窗截图+零乱码），正式发版/多端切 Release 全端；三层部署状态机隔离 candidate_build / preprod_deploy / prod_release；改文档或测试脚本不连坐产品回执；语义身份早停防换壳与防双记，熔断单一真源协调器支持条件全齐/纯目检即时自解锁；遇真实外部阻塞走 \`studio-engine.mjs report-blocker\` 附真报错与 \`>=2\` 选项免误熔断；红→绿修复自动沉淀至 \`.audit/lessons.jsonl\`；严禁打补丁式修复，必须系统级根治防复发。`,
     `> - 六位一体实名播报与异常即红灯：总管统筹 + 架构/研发/洁癖/质检四岗实名派单回报 + 确定性引擎落盘；任何报错、强杀、超时或证据异常立即判定红灯，严禁瞒报或把未验证当通过。`,
     `> - 反假绿 4.0 确定性审计与门禁 9 视觉目检红线：质检报告须经 \`studio-engine.mjs audit-qa-report\` 与 \`audit-verify-skill\` 静态扫描机械拦截探针失明、前置跳过、黑盒无轨迹、尾部停滞、早退采样、GUI 无头/无图盲跑、黑/白/纯色残图与 UTF-8/GBK 乱码，签发 \`schema: 5\` 视觉防伪回执并由研发总管或 QA 通过 \`read_file\` 完成门禁 9 视觉目检且核查最差 Top 3 极值，发生放水事故按双单连坐同步修产品与修脚本。`,
     '',
@@ -985,10 +985,10 @@ function buildWebPromptMarkdown({ coreRules, agents, skillSections, title, intro
     '',
     '---',
     '',
-    '## 六位一体实名播报、v2.0.0 三道硬底线与异常即红灯铁律',
+    '## 六位一体实名播报、v2.1.0 三道硬底线、五大确定性状态机与异常即红灯铁律',
     '',
     '- 每次跨岗执行须实名标注「总管统筹 / 架构·研发·洁癖·质检专家回报 / 确定性引擎落盘」。',
-    '- 遵循 v2.0.0 三道硬底线与 Quick/Release 双轨制（日常默认 Quick 单端真窗截图+零乱码，正式发版切 Release 全端；三层指纹隔离保证调测试/改文档不连坐产品回执；同命令零改码连败 2 次早停，遇真实外部阻塞走 `studio-engine.mjs report-blocker` 附真报错与选项免熔断）。',
+    '- 遵循 v2.1.0 三道硬底线、五大确定性状态机与 Quick/Release 双轨制（日常默认 Quick 单端真窗截图+零乱码，正式发版切 Release 全端；三层部署隔离 candidate_build / preprod_deploy / prod_release；三层指纹隔离保证调测试/改文档不连坐产品回执；语义早停连败 2 次防换壳防双记，熔断条件全齐/目检完结即时自解锁；遇真实外部阻塞走 `studio-engine.mjs report-blocker` 附真报错与选项免熔断；严禁打补丁式修复，必须系统级根治防复发）。',
     '- 任何报错、强杀、超时、探针失败或校验缺失立即判定红灯，严禁瞒报或把未验证当通过。',
     '- 质检报告优先接入内置 `studio-probes`，并强制附带反假绿自证四栏（探针活性 + 最差 Top 3 极值 + 前置命中率 + GUI 真窗像素截图/零乱码文本审计），经 `studio-engine.mjs audit-qa-report` / `audit-verify-skill` 机械拦截假绿并签发 `schema: 5` 视觉防伪回执；总管转报 PASS 前须完成门禁 9 `read_file` 视觉目检与二次独立核验，放水事故一律双单连坐硬化。',
     '',
@@ -1138,7 +1138,11 @@ export function runUniversalInstaller({
   outDir = '',
 } = {}) {
   const resolvedHome = resolve(homeDir);
-  const resolvedSource = resolve(sourceRoot || resolveDefaultSourceRoot(resolvedHome));
+  const defaultSourceRoot =
+    action === 'export-web' && existsSync(join(BUNDLED_PLUGIN_SOURCE, 'plugin.json'))
+      ? BUNDLED_PLUGIN_SOURCE
+      : resolveDefaultSourceRoot(resolvedHome);
+  const resolvedSource = resolve(sourceRoot || defaultSourceRoot);
   const resolvedProject = projectDir ? resolve(projectDir) : '';
   const guardScript = resolveUniversalGuardScript(resolvedSource, resolvedHome);
   const deliveryGateScript = resolveDeliveryGateScript(resolvedHome);
@@ -1238,7 +1242,7 @@ if (isMainEntry(import.meta.url)) {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.help) {
       console.log([
-        '猛人大师研发工坊 · 全平台多软件一键安装器 (v2.0.0)',
+        '猛人大师研发工坊 · 全平台多软件一键安装器 (v2.1.0)',
         '用法: node scripts/install-universal.mjs [选项]',
         '  --action  install | status | uninstall | export-web (默认: install)',
         `  --target  auto | all | ${SUPPORTED_TARGETS.join(',')} (默认: auto 自动识别本机已装软件)`,

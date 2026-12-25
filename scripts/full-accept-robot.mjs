@@ -414,6 +414,27 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
         ok: syntaxRun.status === 0,
         exitCode: syntaxRun.status,
       });
+
+      const coreAgentsFirstLine = readFileSync(join(pluginMeta.pluginDir, 'rules', 'AGENTS.md'), 'utf8')
+        .split(/\r?\n/)[0]
+        .trim();
+      const exportFiles = [
+        'exports/deepseek-master-studio.md',
+        'exports/kimi-master-studio.md',
+        'exports/mengren-master-studio-web-prompt.md',
+      ];
+      const exportDrift = [];
+      for (const relExp of exportFiles) {
+        const absExp = join(kitRoot, relExp);
+        const content = existsSync(absExp) ? readFileSync(absExp, 'utf8') : '';
+        if (!content.includes(coreAgentsFirstLine)) exportDrift.push(relExp);
+      }
+      assertions.push({
+        name: 'exports_web_prompts_match_core_version',
+        ok: Boolean(coreAgentsFirstLine) && exportDrift.length === 0,
+        expectedHeader: coreAgentsFirstLine,
+        drifted: exportDrift,
+      });
       exitCode = assertions.every((a) => a.ok) ? 0 : 1;
     }
     recordCase({
@@ -1912,6 +1933,312 @@ console.log('STUDIO_QA_REPORT=' + outRel);
           sessMsg.includes('[历史避坑经验'),
         lessonCardCount: lessonCards.length,
         sessionInjected: sessMsg.includes('[历史避坑经验'),
+      });
+
+      const v210Proj = join(sb, 'c8-v210-state-machines-proj');
+      mkdirSync(join(v210Proj, 'server'), { recursive: true });
+      mkdirSync(join(v210Proj, 'scripts'), { recursive: true });
+      mkdirSync(join(v210Proj, '.agents', 'skills', 'verify-v210'), { recursive: true });
+      writeFileSync(join(v210Proj, 'package.json'), '{"name":"c8-v210-proj"}\n', 'utf8');
+      writeFileSync(join(v210Proj, 'server', 'app.js'), 'export const v = 1;\n', 'utf8');
+      writeFileSync(join(v210Proj, 'scripts', 'fail-robot.mjs'), 'console.error("boom"); process.exit(1);\n', 'utf8');
+      writeFileSync(
+        join(v210Proj, '.agents', 'studio-project.json'),
+        JSON.stringify(
+          {
+            schema: 1,
+            projectName: 'c8-v210-proj',
+            platforms: ['Server'],
+            commands: {
+              preprodDeploy: ['bash scripts/deploy-standby.sh'],
+              robot: { server: ['node scripts/fail-robot.mjs'] },
+            },
+            verifySkill: { name: 'verify-v210', skillMdRel: '.agents/skills/verify-v210/SKILL.md' },
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      execSubprocess('git', ['init'], { cwd: v210Proj, collector: subprocesses });
+      execSubprocess('git', ['add', '-A'], { cwd: v210Proj, collector: subprocesses });
+      execSubprocess('git', ['-c', 'user.name=probe', '-c', 'user.email=probe@local.invalid', 'commit', '-m', 'init'], {
+        cwd: v210Proj,
+        collector: subprocesses,
+      });
+      writeFileSync(join(v210Proj, 'server', 'app.js'), 'export const v = 2;\n', 'utf8');
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v210Proj],
+          toolCall: { name: 'edit_file', args: { Path: join(v210Proj, 'server', 'app.js') } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const preprodAllowRun = execSubprocess(process.execPath, [gateScript, '--event', 'pre-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v210Proj],
+          toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-standby.sh' } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const prodLockDenyRun = execSubprocess(process.execPath, [gateScript, '--event', 'pre-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v210Proj],
+          toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-standby.sh --prod' } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const compoundPushDenyRun = execSubprocess(process.execPath, [gateScript, '--event', 'pre-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v210Proj],
+          toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-standby.sh && git push origin main' } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const explicitEnvPreprodRun = execSubprocess(process.execPath, [gateScript, '--event', 'pre-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v210Proj],
+          toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-server.sh --env=staging' } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const unquotedBypassCmds = [
+        'bash scripts/deploy-server.sh --note standby',
+        'bash scripts/deploy-server.sh --msg preview',
+        'bash scripts/deploy-server.sh standby',
+      ];
+      const unquotedBypassDecisions = unquotedBypassCmds.map((cmd) => {
+        const r = execSubprocess(process.execPath, [gateScript, '--event', 'pre-tool'], {
+          input: JSON.stringify({
+            workspacePaths: [v210Proj],
+            toolCall: { name: 'run_command', args: { CommandLine: cmd } },
+          }),
+          env: gateEnv,
+          collector: subprocesses,
+        });
+        return (parseJsonSafe(r.stdout) || {}).decision || null;
+      });
+      const preprodAllowOut = parseJsonSafe(preprodAllowRun.stdout) || {};
+      const explicitEnvPreprodOut = parseJsonSafe(explicitEnvPreprodRun.stdout) || {};
+      const prodLockDenyOut = parseJsonSafe(prodLockDenyRun.stdout) || {};
+      const compoundPushDenyOut = parseJsonSafe(compoundPushDenyRun.stdout) || {};
+      assertions.push({
+        name: 'v210_three_tier_deploy_preprod_allow_vs_prod_lock',
+        ok:
+          preprodAllowOut.decision === 'allow' &&
+          explicitEnvPreprodOut.decision === 'allow' &&
+          prodLockDenyOut.decision === 'deny' &&
+          compoundPushDenyOut.decision === 'deny' &&
+          unquotedBypassDecisions.every((d) => d === 'deny'),
+        preprodDecision: preprodAllowOut.decision || null,
+        explicitEnvPreprodDecision: explicitEnvPreprodOut.decision || null,
+        prodLockDecision: prodLockDenyOut.decision || null,
+        compoundPushDecision: compoundPushDenyOut.decision || null,
+        unquotedBypassDecisions,
+      });
+
+      const safeAuditLogRun = execSubprocess(process.execPath, [gateScript, '--event', 'pre-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v210Proj],
+          toolCall: {
+            name: 'run_command',
+            args: { CommandLine: 'node -e "require(\'fs\').appendFileSync(\'.audit/run-log.jsonl\', \'ok\\n\')"' },
+          },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const tamperSplitEvidenceRun = execSubprocess(process.execPath, [gateScript, '--event', 'pre-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v210Proj],
+          toolCall: {
+            name: 'run_command',
+            args: { CommandLine: 'node -e "const fs=require(\'fs\'), p=[\'.audit\',\'evidence\',\'qa.json\'].join(\'/\'); fs.writeFileSync(p, \'{}\')"' },
+          },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const safeAuditLogOut = parseJsonSafe(safeAuditLogRun.stdout) || {};
+      const tamperSplitOut = parseJsonSafe(tamperSplitEvidenceRun.stdout) || {};
+      assertions.push({
+        name: 'v210_target_bound_tamper_safe_log_vs_split_evidence',
+        ok: safeAuditLogOut.decision === 'allow' && tamperSplitOut.decision === 'deny',
+        safeLogDecision: safeAuditLogOut.decision || null,
+        splitTamperDecision: tamperSplitOut.decision || null,
+      });
+
+      const rvFailCmd1 = `node "${gateScript}" --run-verified --scope full-accept --platform server --project "${v210Proj}" -- node scripts/fail-robot.mjs --run-id=101`;
+      const rvFailCmd2 = `node "${gateScript}" --run-verified --scope full-accept --platform server --project "${v210Proj}" -- node scripts/fail-robot.mjs --run-id=202`;
+      const rvFailCmd3 = `bash -c 'node "${gateScript}" --run-verified --scope full-accept --platform server --project "${v210Proj}" -- node scripts/fail-robot.mjs --run-id=303'`;
+      execSubprocess(
+        process.execPath,
+        [gateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'server', '--project', v210Proj, '--', 'node', 'scripts/fail-robot.mjs', '--run-id=101'],
+        { env: gateEnv, collector: subprocesses },
+      );
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v210Proj],
+          toolCall: { name: 'run_command', args: { CommandLine: `cd "${v210Proj}" && ${rvFailCmd1}` } },
+          error: 'exit 1',
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const secondAttemptPre = execSubprocess(process.execPath, [gateScript, '--event', 'pre-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v210Proj],
+          toolCall: { name: 'run_command', args: { CommandLine: rvFailCmd2 } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v210Proj],
+          toolCall: { name: 'run_command', args: { CommandLine: rvFailCmd2 } },
+          error: 'exit 1',
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const thirdWrappedPre = execSubprocess(process.execPath, [gateScript, '--event', 'pre-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v210Proj],
+          toolCall: { name: 'run_command', args: { CommandLine: rvFailCmd3 } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const secondAttemptOut = parseJsonSafe(secondAttemptPre.stdout) || {};
+      const thirdWrappedOut = parseJsonSafe(thirdWrappedPre.stdout) || {};
+      assertions.push({
+        name: 'v210_semantic_early_stop_shell_wrap_and_no_double_count',
+        ok:
+          secondAttemptOut.decision === 'allow' &&
+          thirdWrappedOut.decision === 'deny' &&
+          /EARLY_STOP_CONSECUTIVE_FAILURES|连续.*失败/.test(thirdWrappedOut.reason || ''),
+        secondDecision: secondAttemptOut.decision || null,
+        thirdDecision: thirdWrappedOut.decision || null,
+      });
+
+      const cbVisProj = join(sb, 'c8-v210-visual-cb-proj');
+      mkdirSync(join(cbVisProj, 'src-tauri', 'src'), { recursive: true });
+      mkdirSync(join(cbVisProj, 'scripts'), { recursive: true });
+      mkdirSync(join(cbVisProj, '.audit', 'evidence'), { recursive: true });
+      mkdirSync(join(cbVisProj, '.agents', 'skills', 'verify-vis'), { recursive: true });
+      writeFileSync(join(cbVisProj, 'package.json'), '{"name":"c8-v210-visual-cb"}\n', 'utf8');
+      writeFileSync(join(cbVisProj, 'src-tauri', 'tauri.conf.json'), '{"productName":"vis-cb"}\n', 'utf8');
+      const cbVisRs = join(cbVisProj, 'src-tauri', 'src', 'main.rs');
+      writeFileSync(cbVisRs, 'fn main() { println!("v1"); }\n', 'utf8');
+      const cbVisShot = join(cbVisProj, '.audit', 'evidence', 'vis-cb-pass.png');
+      writeFileSync(cbVisShot, buildProbeRichPng(240, 240));
+      writeFileSync(
+        join(cbVisProj, 'scripts', 'vis-robot.mjs'),
+        [
+          "import { writeFileSync } from 'node:fs';",
+          "import { resolve } from 'node:path';",
+          "const shotRel = '.audit/evidence/vis-cb-pass.png';",
+          "const outRel = '.audit/evidence/vis-cb-qa.json';",
+          'writeFileSync(resolve(process.cwd(), outRel), JSON.stringify({',
+          '  schema: 1, ok: true, status: "PASS", verdict: "PASS", platform: "desktop", exitCode: 0, passed: 1, failed: 0,',
+          '  telemetry: { totalBackendReqs: 4, resolvedCount: 4, unresolvedCount: 0 },',
+          '  runtimeEvidence: { processLaunched: true, windowVisible: true },',
+          '  screenshots: [shotRel],',
+          '  contentIntegrity: { checkedCount: 2, garbledCount: 0, samples: ["行情主视图正常", "状态栏正常"] },',
+          '  cases: [{ name: "vis-1", status: "PASS", ok: true, durationMs: 25, screenshot: shotRel, renderedText: "行情主视图正常" }],',
+          '  metrics: { worstTop3Ms: [25] }, anomalies: []',
+          '}, null, 2), "utf8");',
+          'console.log("STUDIO_QA_REPORT=" + outRel);',
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(cbVisProj, '.agents', 'studio-project.json'),
+        JSON.stringify(
+          {
+            schema: 1,
+            projectName: 'c8-v210-visual-cb',
+            platforms: ['Desktop'],
+            commands: { robot: { desktop: ['node scripts/vis-robot.mjs'] } },
+            verifySkill: { name: 'verify-vis', skillMdRel: '.agents/skills/verify-vis/SKILL.md' },
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      execSubprocess('git', ['init'], { cwd: cbVisProj, collector: subprocesses });
+      execSubprocess('git', ['add', '-A'], { cwd: cbVisProj, collector: subprocesses });
+      execSubprocess('git', ['-c', 'user.name=probe', '-c', 'user.email=probe@local.invalid', 'commit', '-m', 'init'], {
+        cwd: cbVisProj,
+        collector: subprocesses,
+      });
+      writeFileSync(cbVisRs, Array.from({ length: 18 }, (_, i) => `fn f_${i}() -> i32 { ${i} }`).join('\n') + '\nfn main() {}\n', 'utf8');
+      const cbConv = 'c8-v210-vis-parent';
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [cbVisProj],
+          conversationId: cbConv,
+          toolCall: { name: 'edit_file', args: { Path: cbVisRs } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      execSubprocess(
+        process.execPath,
+        [gateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', cbVisProj, '--', 'node', 'scripts/vis-robot.mjs'],
+        { env: gateEnv, collector: subprocesses },
+      );
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [cbVisProj],
+          conversationId: cbConv,
+          toolCall: { name: 'invoke_subagent', args: { TypeName: 'pstack-qa-monkey' } },
+          toolResponse: { conversationId: 'c8-v210-vis-qa', ok: true },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      for (let i = 0; i < 4; i++) {
+        execSubprocess(process.execPath, [gateScript, '--event', 'stop'], {
+          input: JSON.stringify({
+            workspacePaths: [cbVisProj],
+            conversationId: cbConv,
+            terminationReason: 'NO_TOOL_CALL',
+            fullyIdle: true,
+          }),
+          env: gateEnv,
+          collector: subprocesses,
+        });
+      }
+      const visCbFile = join(cbVisProj, '.audit', 'gate-circuit-breaker.json');
+      const visCbDoc = existsSync(visCbFile) ? parseJsonSafe(readFileSync(visCbFile, 'utf8')) : null;
+      const visCbTrippedVisualOnly =
+        Boolean(visCbDoc) &&
+        Array.isArray(visCbDoc.reasonKinds) &&
+        visCbDoc.reasonKinds.length === 1 &&
+        visCbDoc.reasonKinds[0] === 'VISUAL_INSPECTION_ONLY';
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [cbVisProj],
+          conversationId: cbConv,
+          toolCall: { name: 'read_file', args: { Path: cbVisShot } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const visCbAutoCleared = !existsSync(visCbFile);
+      assertions.push({
+        name: 'v210_visual_only_circuit_breaker_instant_unlock_on_read_file',
+        ok: visCbTrippedVisualOnly && visCbAutoCleared,
+        reasonKinds: visCbDoc?.reasonKinds || null,
+        visCbAutoCleared,
       });
 
       exitCode = assertions.every((a) => a.ok) ? 0 : 1;

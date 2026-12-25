@@ -5947,3 +5947,98 @@ test('v2.0 红队 9：pre-tool 对 git push 接线 Release 档全端验收检查
     rmSync(sb, { recursive: true, force: true });
   }
 });
+
+test('v2.1.0 外围端到端回归：预发部署放行、语义早停拦截、纯目检熔断 SessionStart 精准提示与自解锁、schedule 零误杀', () => {
+  const sb = makeSandbox('studio-gate-v21-e2e-');
+  const proj = join(sb, 'v21-e2e-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    writeFileSync(join(proj, 'scripts', 'deploy-standby.sh'), '#!/bin/sh\necho standby\n', 'utf8');
+    const profilePath = join(proj, '.agents', 'studio-project.json');
+    const prof = JSON.parse(readFileSync(profilePath, 'utf8'));
+    prof.commands.stagingDeploy = ['bash scripts/deploy-standby.sh'];
+    writeFileSync(profilePath, JSON.stringify(prof, null, 2) + '\n', 'utf8');
+    initGitRepo(proj);
+
+    writeFileSync(join(proj, 'server', 'api.mjs'), 'export const v = 2;\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'server', 'api.mjs') } } }, stateDir);
+
+    const standbyAllow = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-standby.sh' } } },
+      stateDir,
+    );
+    assert.equal(standbyAllow.decision, 'allow', 'stagingDeploy must be allowed before verification');
+    const standbyProdDeny = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-standby.sh --prod' } } },
+      stateDir,
+    );
+    assert.equal(standbyProdDeny.decision, 'deny', '--prod override on standby script must be locked as prod_release');
+
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/deploy-standby.sh' } } }, stateDir);
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    runGate(
+      'post-tool',
+      { workspacePaths: [proj], toolCall: { name: 'schedule', args: { DurationSeconds: 30, Prompt: 'ping' } }, toolResponse: { taskId: 'task-88' } },
+      stateDir,
+    );
+    runGate(
+      'post-tool',
+      { workspacePaths: [proj], toolCall: { name: 'manage_task', args: { Action: 'kill', TaskId: 'task-88' } } },
+      stateDir,
+    );
+    const stAfterTimer = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.equal(stAfterTimer.lastRuntimeVerifyFailed, false, 'cancelling scheduled timer must not poison runtimeVerify');
+
+    runGate(
+      'post-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'node scripts/robot-server.mjs --run-id r1 --server https://s1.example.test' } }, error: 'FAIL_1' },
+      stateDir,
+    );
+    runGate(
+      'post-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'cd . && node scripts/robot-server.mjs --run-id r2 --server https://s2.example.test' } }, error: 'FAIL_2' },
+      stateDir,
+    );
+    const earlyStopDeny = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'node scripts/robot-server.mjs --tag srv-stby3 --server https://s3.example.test' } } },
+      stateDir,
+    );
+    assert.equal(earlyStopDeny.decision, 'deny');
+    assert.match(earlyStopDeny.reason, /自治止损早停/);
+
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn main() { println!("v21-desk"); }\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'npx tauri build --no-bundle' } } }, stateDir);
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', 'scripts/robot-desktop.mjs'], stateDir).status,
+      0,
+    );
+    dispatchRoleOk(proj, stateDir, 'pstack-architect');
+    dispatchRoleOk(proj, stateDir, 'pstack-comment-sicko');
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+    for (let i = 0; i < 3; i++) {
+      const s = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
+      assert.equal(s.decision, 'continue');
+      assert.match(s.reason, /GUI_VISUAL_INSPECTION_MISSING/);
+    }
+    assert.deepEqual(runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir), {});
+    const cbFile = join(proj, '.audit', 'gate-circuit-breaker.json');
+    assert.equal(existsSync(cbFile), true);
+    const visualSessionHint = withStateDirEnv(stateDir, () => summarizeWorkspace(proj));
+    assert.match(visualSessionHint, /仅缺门禁 9 视觉目检/);
+    assert.match(visualSessionHint, /无需重跑/);
+
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-robot-desktop.png');
+    assert.equal(existsSync(cbFile), false, 'read_file visual inspection must auto-clear VISUAL_INSPECTION_ONLY breaker');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});

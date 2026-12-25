@@ -1,6 +1,6 @@
-# 老板极简派活、新项目自动初始化与跨模型统一制度（v2.0.0）
+# 老板极简派活、新项目自动初始化与跨模型统一制度（v2.1.0）
 
-本规则与全局插件 `mengren-master-studio`（v2.0.0 微内核自治研发操作系统）协同生效，适用于任意自研项目与任意模型切换场景：
+本规则与全局插件 `mengren-master-studio`（v2.1.0 微内核确定性状态机研发操作系统）协同生效，适用于任意自研项目与任意模型切换场景：
 
 1. **老板极简派活模式（默认全自动闭环 + 六位一体实名播报）**：
    - 老板只需用自然语言说明业务目标；AI 研发总管统筹五岗大师（总管 `pstack-mode` + 首席架构师 `pstack-architect` + 主力研发 `pstack-builder` + 毒舌代码洁癖 `pstack-comment-sicko` + 真机混乱猴子 `pstack-qa-monkey`）与第 6 项确定性治理引擎（`studio-engine.mjs` + `core/` / `hooks/` / `probes/`）六位一体协同，自主走完立合同 → 根因修复 → 门禁与真机验收 → 经验沉淀 → 整单交付。
@@ -18,7 +18,7 @@
    - **零摩擦红→绿自动经验沉淀**：测试/真机验收从红灯修到绿灯时，全局钩子自动提炼去重经验卡写入 `.audit/lessons.jsonl`；下次开窗由 `SessionStart` 自动注入最近 10 条历史避坑经验（严重放水事故仍须经 `studio-engine.mjs backfill-lesson` 做反事实校验入库）。
    - **极简断点接力（`.audit/handoff-latest.md`）**：工具调用或读图偏重时自动落盘 `<=15` 行极简交接卡并提醒 `/compact` 或换窗续跑；涉及多窗口写权或外部副作用仍配合 `studio-engine.mjs resume` 校验代次锁，且跨窗绝不继承资金/发布令牌或权限。
 
-4. **v2.0.0 三道硬底线 + Quick / Release 双轨 + 三层指纹隔离（`studio-delivery-gate-hook.mjs` / `GateStateV4`）**：
+4. **v2.1.0 三道硬底线 + 五大确定性状态机 + Quick / Release 双轨 + 三层指纹隔离（`studio-delivery-gate-hook.mjs` / `GateStateV4`）**：
    - 本配套层通过轻薄壳动态加载核心插件 `skills/pstack-mode/hooks/gate-entry.mjs`，在 `PreToolUse` + `PostToolUse` + `Stop` 强制执行 **3 道硬底线**：
      - **底线 1 · 真入口运行态验收 + 反假绿 4.0 + 内置 `studio-probes` 一行接入**：
        - 应用项目未配备有效全功能检测机器人时，打包、正式发版、装机部署（`adb install`/`winget`/`msiexec`）与投桌面物理锁死（`MISSING_FULL_ACCEPT_ROBOT`）；严禁 `cargo test`/`node --test`/`node -e`/`--skip` 冒充真机回执（`UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY`）；
@@ -30,6 +30,7 @@
        - **Quick 轨道（日常默认）**：聚焦受影响主端 10~20 分钟闭环；`L0`/`L1`（`<=15` 行单文件无构建交付）免派单；`L2_QUICK_SINGLE_PLATFORM` 单端实质改码仅必派 `pstack-qa-monkey`（仍强制真窗截图+零乱码）；
        - **Release 轨道（正式发版 / `git push` / 跨多端 / 核心治理）**：覆盖全部受影响端，强制五岗全编制（`pstack-architect` + `pstack-comment-sicko` + `pstack-qa-monkey`）；仅具备子智能体能力的宿主（Antigravity / Claude Code）物理硬拦，其余宿主记诊断日志防死锁；
        - **门禁 9 视觉目检（`GUI_VISUAL_INSPECTION_MISSING`）**：L2+ GUI 产出 `schema: 5` 通过态真图后，交付前须由研发总管或 `pstack-qa-monkey` 调用 `read_file`/`view_file`/`Read` 亲眼目检至少 1 张通过态截图确认无黑/白屏、无乱码与无错位（封杀 `pstack-builder` 自看与报告自填旁路）；
-       - **连败 2 次早停 & 合法阻塞直通车（免 Stop 误熔断）**：同一命令在代码与脚本零改动下连败 2 次自动拦截第 3 次盲重试；遇到真实外部环境/缺权/需老板拍板/连败升级阻塞，经 `studio-engine.mjs report-blocker` 落盘真实报错证据（`>=16` 字）与 `>=2` 个选项即可免触发 Stop 熔断直接向老板汇报（严禁无证据装病、存在未验桌面交付偷跑或抢跑宣称完工）；
-       - **僵尸进程清理与两阶段构建不死锁**：支持 `studio-engine.mjs sweep-zombies` 精准清理当前项目超时孤儿测试进程；区分候选构建（按端隔离 `lastCandidateBuildAtByPlatform`）与硬正式发版；`kill`/强杀/超时触发单调 `invalidatedAt` 水印作废旧绿灯；按端熔断（`schema: 2` 强制 HMAC 防篡改）继续支持纯 `server` 单端重验后分层放行解跨端死锁；
+       - **连败 2 次早停（语义身份防换壳/防双记）& 合法阻塞直通车（免 Stop 误熔断）**：按语义身份提取剥离动态噪声/包装壳，同一目标在代码与脚本零改动下连败 2 次自动拦截第 3 次盲重试且不双记；遇到真实外部环境/缺权/需老板拍板/连败升级阻塞，经 `studio-engine.mjs report-blocker` 落盘真实报错证据（`>=16` 字）与 `>=2` 个选项即可免触发 Stop 熔断直接向老板汇报（严禁无证据装病、存在未验桌面交付偷跑或抢跑宣称完工）；
+       - **五大确定性状态机根治与严禁打补丁铁律**：落地三层部署状态机（`candidate_build` → `preprod_deploy` → `prod_release` 反绕过锁）、目标绑定防篡改与脚本变量路径追踪、熔断单一真源协调器（`reconcileCircuitBreaker` 支持纯目检/条件全齐即时自解锁）、后台任务身份表精准区分定时器/验证任务与跨会话干净边界自动归位（严禁同会话 `git commit` 洗白红灯）；凡遇状态漂移或边界漏判必须系统级状态机根治，严禁按单项目/单命令叠 `if` 补丁；
+       - **僵尸进程清理与两阶段构建不死锁**：支持 `studio-engine.mjs sweep-zombies` 精准清理当前项目超时孤儿测试进程；区分候选构建（按端隔离 `lastCandidateBuildAtByPlatform`）、预发部署（`lastPreprodDeployAtByPlatform`）与硬正式发版；`kill` 验证任务/强杀/超时触发单调 `invalidatedAt` 水印作废旧绿灯；按端熔断（`schema: 2` 强制 HMAC 防篡改）支持全齐即时自解锁与纯 `server` 单端重验分层放行；
        - **总管二次独立核验 & 放水事故双单连坐**：转报 QA `PASS` 前总管须亲核 `audit-qa-report` 绿灯、最差 Top 3 极值、逐过程轨迹并完成门禁 9 视觉目检；出现「真实异常但脚本报 PASS」时同步立单 A（修产品真根因）+ 单 B（修脚本放水漏洞并补反事实单测经 `backfill-lesson` 落盘）。

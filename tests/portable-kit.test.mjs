@@ -285,13 +285,13 @@ test('7. v1.4.0 物理分权/六位一体播报/引擎CLI 与 HTML 手册完整�
   assert.match(html, /id="p16"/);
   assert.match(html, /一键同步全部AI软件\.bat/);
   const readme = readFileSync(join(KIT_ROOT, 'README.md'), 'utf8');
-  assert.match(readme, /v2\.0\.0/);
+  assert.match(readme, /v2\.1\.0/);
   assert.ok(readme.includes(PLUGIN_SHORT_ID));
   assert.match(readme, /六位一体实名播报/);
-  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '2.0.0');
-  assert.equal(PLUGIN_VERSION, '2.0.0');
-  assert.equal(EXPECTED_PLUGIN_FILE_COUNT, 53);
-  assert.equal(EXPECTED_OFFICIAL_TEST_COUNT, 76);
+  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '2.1.0');
+  assert.equal(PLUGIN_VERSION, '2.1.0');
+  assert.equal(EXPECTED_PLUGIN_FILE_COUNT, 54);
+  assert.equal(EXPECTED_OFFICIAL_TEST_COUNT, 87);
 });
 
 test('8. CLI --home 等价别名、未知参数/缺值强报错 exit 2 与 Junction 入口独立执行', () => {
@@ -523,8 +523,8 @@ test('11. v1.5.0 反假绿确定性审计与双单连坐永久保真门禁', () 
     'utf8',
   );
   for (const [label, content, tokens] of [
-    ['README.md', readme, ['v2.0.0', 'audit-qa-report', PLUGIN_SHORT_ID]],
-    ['权威 HTML 手册', html, ['v1.5.0', 'v2.0.0', 'audit-qa-report', PLUGIN_SHORT_ID]],
+    ['README.md', readme, ['v2.1.0', 'audit-qa-report', PLUGIN_SHORT_ID]],
+    ['权威 HTML 手册', html, ['v1.5.0', 'v2.0.0', 'v2.1.0', 'audit-qa-report', PLUGIN_SHORT_ID]],
   ]) {
     for (const token of tokens) {
       assert.ok(content.includes(token), `${label} 缺少必含标识: ${token}`);
@@ -556,14 +556,14 @@ test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校�
   }
 
   const bootstrapCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-project-bootstrap.mjs'), 'utf8');
-  assert.ok(bootstrapCode.includes("STUDIO_VERSION_LABEL = 'v2.0.0'"));
+  assert.ok(bootstrapCode.includes("STUDIO_VERSION_LABEL = 'v2.1.0'"));
   assert.ok(bootstrapCode.includes('resolveCurrentStudioBaselineId()'));
   assert.ok(bootstrapCode.includes('parseCargoWorkspaceMembers'));
   const { resolveCurrentStudioBaselineId } = await import('../02-全局自动化配套层/tools/studio-project-bootstrap.mjs');
   assert.equal(resolveCurrentStudioBaselineId(), PLUGIN_SHORT_ID);
 
   const sessionHookCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-session-start-hook.mjs'), 'utf8');
-  assert.ok(sessionHookCode.includes("'v2.0.0'"));
+  assert.ok(sessionHookCode.includes("'v2.1.0'"));
 
   const gateHookCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs'), 'utf8');
   assert.ok(gateHookCode.includes('extractExplicitOutputPathsFromCommand'));
@@ -572,6 +572,9 @@ test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校�
     'isBuildGeneratedPath',
     'detectShellProtectedWriteTamper',
     'isZeroDiffVerifiedReleaseEligible',
+    'extractEarlyStopIdentity',
+    'reconcileCircuitBreaker',
+    'reconcileCrossSessionState',
   ]) {
     assert.ok(gateHookCode.includes(sym), `studio-delivery-gate-hook.mjs 缺少核心导出: ${sym}`);
   }
@@ -592,16 +595,16 @@ test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校�
     [
       'README.md',
       readme,
-      ['v2.0.0', '53', '76/76', '16,710', '44.0%', 'Cargo Workspace', 'DEFERRED', '反假绿 4.0', 'schema: 5', '门禁 9', 'studio-probes', 'report-blocker', 'productCodeDigest', 'GateStateV4', PLUGIN_SHORT_ID],
+      ['v2.0.0', 'v2.1.0', '54', '87/87', '16,710', '44.0%', 'Cargo Workspace', 'DEFERRED', '反假绿 4.0', 'schema: 5', '门禁 9', 'studio-probes', 'report-blocker', 'productCodeDigest', 'GateStateV4', 'preprod_deploy', 'reconcileCircuitBreaker', '严禁打补丁', PLUGIN_SHORT_ID],
     ],
     [
       '权威 HTML 手册',
       html,
-      ['v1.6.0', 'v1.7.3', 'v1.8.0', 'v2.0.0', 'treeDigest', '53', '76/76', '16,710', '44.0%', 'Cargo Workspace', 'DEFERRED', '反假绿 2.0', '反假绿 4.0', 'schema: 5', '门禁 9', 'studio-probes', 'report-blocker', 'productCodeDigest', PLUGIN_SHORT_ID],
+      ['v1.6.0', 'v1.7.3', 'v1.8.0', 'v2.0.0', 'v2.1.0', 'treeDigest', '54', '87/87', '16,710', '44.0%', 'Cargo Workspace', 'DEFERRED', '反假绿 2.0', '反假绿 4.0', 'schema: 5', '门禁 9', 'studio-probes', 'report-blocker', 'productCodeDigest', 'preprod_deploy', 'reconcileCircuitBreaker', '严禁打补丁', PLUGIN_SHORT_ID],
     ],
   ]) {
     for (const token of tokens) {
-      assert.ok(content.includes(token), `${label} 缺少 v2.0.0 必含标识: ${token}`);
+      assert.ok(content.includes(token), `${label} 缺少 v2.1.0 必含标识: ${token}`);
     }
   }
 });
@@ -639,6 +642,7 @@ test('13. v1.7.0 零绕过 8 大硬锁 + 反假绿 3.0 + 全盘体检无损升�
 
   assert.equal(existsSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-probes.mjs')), true, '缺少 02-全局自动化配套层/tools/studio-probes.mjs');
   assert.equal(existsSync(join(paths.srcPluginDir, 'tests', 'v2-autonomy-and-probes.test.mjs')), true, '冻结核心插件缺少 tests/v2-autonomy-and-probes.test.mjs');
+  assert.equal(existsSync(join(paths.srcPluginDir, 'tests', 'v2-1-state-machines.test.mjs')), true, '冻结核心插件缺少 tests/v2-1-state-machines.test.mjs');
   assert.equal(existsSync(join(KIT_ROOT, 'scripts', 'audit-projects.mjs')), true, '缺少 scripts/audit-projects.mjs');
   assert.equal(existsSync(join(KIT_ROOT, 'scripts', 'full-accept-robot.mjs')), true, '缺少 scripts/full-accept-robot.mjs');
   const pkg = JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8'));
@@ -655,16 +659,16 @@ test('13. v1.7.0 零绕过 8 大硬锁 + 反假绿 3.0 + 全盘体检无损升�
     [
       'README.md',
       readme,
-      ['v2.0.0', '76/76', '反假绿 4.0', 'MISSING_FULL_ACCEPT_ROBOT', 'audit:projects', 'upgrade:projects', 'verify:accept', 'studio-probes', PLUGIN_SHORT_ID],
+      ['v2.1.0', '87/87', '反假绿 4.0', 'MISSING_FULL_ACCEPT_ROBOT', 'audit:projects', 'upgrade:projects', 'verify:accept', 'studio-probes', PLUGIN_SHORT_ID],
     ],
     [
       '权威 HTML 手册',
       html,
-      ['v1.7.0', 'v1.8.0', 'v2.0.0', '76/76', '反假绿 3.0', '反假绿 4.0', 'MISSING_FULL_ACCEPT_ROBOT', 'audit:projects', 'upgrade:projects', 'verify:accept', 'studio-probes', PLUGIN_SHORT_ID],
+      ['v1.7.0', 'v1.8.0', 'v2.0.0', 'v2.1.0', '87/87', '反假绿 3.0', '反假绿 4.0', 'MISSING_FULL_ACCEPT_ROBOT', 'audit:projects', 'upgrade:projects', 'verify:accept', 'studio-probes', PLUGIN_SHORT_ID],
     ],
   ]) {
     for (const token of tokens) {
-      assert.ok(content.includes(token), `${label} 缺少 v2.0.0 必含标识: ${token}`);
+      assert.ok(content.includes(token), `${label} 缺少 v2.1.0 必含标识: ${token}`);
     }
   }
 });
@@ -677,7 +681,7 @@ test('14. 语音脑暴对齐 + 全自动群聊直播/常驻决策账本 + 宿主
     readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'hooks.fragment.json'), 'utf8'),
   );
   const postMatcher = hooksFragment?.['mengren-studio-delivery-gate']?.PostToolUse?.[0]?.matcher || '';
-  for (const tool of ['send_message', 'swarm', 'run_workflow']) {
+  for (const tool of ['send_message', 'swarm', 'run_workflow', 'schedule']) {
     assert.ok(postMatcher.includes(tool), `hooks.fragment.json PostToolUse matcher 缺少: ${tool}`);
   }
 
@@ -688,6 +692,19 @@ test('14. 语音脑暴对齐 + 全自动群聊直播/常驻决策账本 + 宿主
   assert.match(pluginAgentsMd, /语音脑暴先对齐/);
   assert.match(pluginAgentsMd, /严禁另造重复角色/);
   assert.match(pluginAgentsMd, /\.audit\/agent_collab_log\.md/);
+  const coreAgentsFirstLine = pluginAgentsMd.split(/\r?\n/)[0].trim();
+  assert.ok(coreAgentsFirstLine.includes(`v${PLUGIN_VERSION}`), `核心插件 rules/AGENTS.md 首行须含 v${PLUGIN_VERSION}`);
+  for (const expRel of [
+    'exports/deepseek-master-studio.md',
+    'exports/kimi-master-studio.md',
+    'exports/mengren-master-studio-web-prompt.md',
+  ]) {
+    const expContent = readFileSync(join(KIT_ROOT, expRel), 'utf8');
+    assert.ok(
+      expContent.includes(`v${PLUGIN_VERSION} 全自动总调度宪章`) && expContent.includes(coreAgentsFirstLine),
+      `${expRel} 必须与仓库核心插件 rules/AGENTS.md 首行版本 (${coreAgentsFirstLine}) 一致`,
+    );
+  }
   assert.match(pluginAgentsMd, /\.audit\/decisions\.tsv/);
 
   const clarifySkill = readPlugin('skills/pstack-clarify/SKILL.md');

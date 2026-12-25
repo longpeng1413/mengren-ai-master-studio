@@ -594,7 +594,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   }
 
   if (!skipOfficialTests) {
-    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT}+ 项官方全量回归矩阵（毕业回归 + 安全/多语言/CLI/联接 + 反假绿 4.0 全栈视觉/零乱码 + 原生多端/Cargo Workspace + v2.0.0 自治微内核与标准探针回归，预计 2~3 分钟）...\n`);
+    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT}+ 项官方全量回归矩阵（毕业回归 + 安全/多语言/CLI/联接 + 反假绿 4.0 全栈视觉/零乱码 + 原生多端/Cargo Workspace + v2.0.0 自治微内核与标准探针 + v2.1.0 五大确定性状态机正反红队回归，预计 2~3 分钟）...\n`);
     const cleanEnv = { ...process.env };
     delete cleanEnv.NODE_TEST_CONTEXT;
     const testsDir = join(paths.targetPluginDir, 'tests');

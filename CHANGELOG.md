@@ -2,6 +2,33 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v2.1.0] - 2026-12-25（五大确定性状态机系统级根治 + 「严禁打补丁・系统根治防复发」铁律固化 + 54 文件纯 LF 冻结重签 + 87/87 官方回归全绿 + C8 机器人真进程状态机断言升级，核心基线 `1d6630f9e23a`）
+
+### 核心插件基线重签（54 文件纯 LF 冻结重签 · 官方回归 87/87 全绿 · 微内核 17,649 行 `<= 17,900`）
+- **核心插件基线重签（54 文件，纯 LF，其中 52 个核心文件逐字节一致，2 个路径自适应文件）**：
+  - 整树 SHA-256：`1d6630f9e23ae999c380f481977b68f17034e30f76c5de53c12dadd82267d025`（短指纹 `1d6630f9e23a`，承接 `v2.0.0` 基线 `a1317d4c09e2`）
+  - 核心引擎 `studio-engine.mjs` SHA-256：`f966954a72c45da6567d45786ab36a9f4f0c94ea37e1cf36756195b657e298af`（短指纹 `f966954a72c4`，微内核 + 外层壳总行数 **17,649 行**，严格守住 `<= 17,900` 防膨胀红线）
+  - 官方核心回归矩阵由 76 项升级至 **87 项（87/87 全绿）**：新增 `tests/v2-1-state-machines.test.mjs` **11 组**正反红队状态机回归，并在外围 `tests/delivery-gate-hook.test.mjs` 增补端到端回归（0 fail / 0 skipped / 0 todo）。
+
+### 五大底层确定性状态机系统级根治（零特判补丁，换任意外部项目永久不复发）
+1. **三层部署环境状态机（`core/robot-registry.mjs` · `candidate_build` / `preprod_deploy` / `prod_release`）**：
+   - 将构建与部署从“二选一”升级为强类型三层辨识联合，允许预发/备机部署（`preprod_deploy`，支持 `.agents/studio-project.json` 的 `commands.preprodDeploy` / `commands.stagingDeploy` 与语义预发脚本）先上备机再实测，并在部署成功后推进 `lastPreprodDeployAtByPlatform` 水印且清除对应端旧回执强制紧接实测；
+   - 反绕过生产硬锁（`PROD_OVERRIDE_LOCK_RE` / `NEVER_PREPROD_RE`）死守所有 `--prod`/`--env=prod`/`production`/`primary`、安装包/发布脚本（`release.*`/安装器/商店发布）及含 `git push`/桌面投放/装机的复合命令；对通用部署脚本（如 `deploy-server.sh`）严禁通过无引号注释/位置参数（`--note standby` / `--msg preview` / `standby`）降级，仅认目标脚本名本体预发命名或显式 `--staging/--canary/--env=staging` 开关。
+2. **目标绑定防篡改与脚本变量路径追踪（`core/shell-parse.mjs` · `detectShellProtectedWriteTamper`）**：
+   - 区分删除/移动操作（保护 `.audit`、`evidence`、`studio-gate-states` 整目录）与普通写/追加操作，放行安全日志 `.audit/*.jsonl`、`.audit/*.log` 及静态可证安全写入；
+   - 新增脚本路径变量绑定追踪（支持逗号多声明与数组 `.join('/')` 拆段拼接最多 3 轮不动点展开），对动态未知基址及 `.audit` 未证安全写入坚持 Fail-Closed 100% 拦截。
+3. **语义身份早停提取与防双记（`core/shell-parse.mjs` `extractEarlyStopIdentity` + `hooks/post-tool.mjs` / `run-verified.mjs`）**：
+   - 递归解包 `bash -c` / `pwsh -Command` 外壳与 `--run-verified` 包装器，剥离前导上下文赋值、`--run-id`/`--out`/`--timeout`/`--host` 等动态噪声参数，阻止换壳或换参绕过连败 2 次早停；
+   - 过滤 `cd &&` 被动前置段并以 15 秒一次性消费令牌避免 `run-verified` 与 `post-tool` 对同一次失败重复双记。
+4. **熔断单一真源协调器（`core/blocker-circuit.mjs` `reconcileCircuitBreaker` + `core/receipt.mjs` `reasonKinds` / `missingRoles`）**：
+   - 熔断文件持久化签名版 `reasonKinds` 与 `missingRoles`，在 `read_file`、`invoke_subagent`、`--run-verified` 与 `Stop` 统一走 `reconcileCircuitBreaker`（自动加载最新 `.audit/contract-*.json` 防止 Release 误降 Quick）：纯 `VISUAL_INSPECTION_ONLY` 熔断经 `read_file` 看图后当场自解锁免重跑机器人；硬失败/混合原因熔断在所需端回执、合同、分权角色（含 `missingRoles`）与目检全部满足时即时清零，部分端过时精准更新 `passedPlatforms`。
+5. **后台任务身份表、跨会话状态边界归位与三层只读约束裁决（`reconcileCrossSessionState` / `schedule` / `detectReadOnlyConstraint`）**：
+   - `hooks.fragment.json` 新增 `|schedule` 钩子采集，按 `activeVerifyTaskIds` 与 `nonVerifyTaskIds` 精准区分定时器与验证任务，取消定时任务不再误废已绿产品回执；
+   - `reconcileCrossSessionState` 在跨会话干净树自动归位旧残留，同时严禁同会话 `git commit` 洗白红灯或未验改码；`detectReadOnlyConstraint` 升级 3 级语义裁决，杜绝含“只读模式/只读视图”的真实写需求被误判只读。
+6. **固化「严禁打补丁・系统级根治防复发」永久铁律 + C8 机器人升级**：
+   - 将零补丁铁律同步写入核心插件 `rules/AGENTS.md`、`pstack-mode` / `pstack-correct`、`pstack-architect` / `pstack-builder` 与仓库根 `AGENTS.md`；
+   - `scripts/full-accept-robot.mjs` C8 新增 4 项 `v2.1.0` 真进程状态机断言（三层部署反绕过含无引号参数封堵、目标绑定防篡改、语义早停防换壳与防双记、纯目检熔断 `read_file` 即时自解锁），C1 新增 `exports/*.md` 与核心插件 `rules/AGENTS.md` 版本首行零漂移守卫，`install-universal.mjs` `export-web` 优先使用随包权威源码，全仓文档、3 份网页导出提示词、三端 HTML 手册与 `PACKAGE-SHA256SUMS.txt` 全量同步。
+
 ## [v2.0.0] - 2026-12-25（微内核自治研发操作系统彻底重构：核心 25 模块 16,710 行瘦身 44.0% + 9 合 3 硬底线 + Quick/Release 双轨与三层指纹隔离 + 连败 2 次早停与合法阻塞直通车 + 内置 `studio-probes` 四模标准探针 + 零摩擦红→绿自动经验沉淀 & `.audit/handoff-latest.md` 断点接力 + 76/76 官方回归 + 验收机器人 C8 闭环，核心基线 `a1317d4c09e2`）
 
 ### 核心插件基线重签（核心插件 53 文件纯 LF 冻结重签 · 官方回归 76/76 全绿）

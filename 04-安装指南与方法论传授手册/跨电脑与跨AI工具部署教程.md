@@ -27,13 +27,13 @@
    > 是否一并安装「推荐中文体验规则」（模型难度建议 / 斜杠指令中文翻译 / 成品定位，绝不覆盖已有 GEMINI.md）？[Y/n]
    - 希望拥有全中文大白话播报、难度选模型建议与斜杠指令翻译：直接按 **回车**（或输入 `Y` 回车）。
    - 如果对方已有自己的全局交流习惯，只想装核心研发体系：输入 `N` 回车。
-3. 等待约 2～3 分钟（脚本会完整跑完 76 项官方防作弊、原生多端、多语言安全、反假绿 4.0 全栈视觉/零乱码与 v2.0.0 自治微内核/标准探针回归测试，黑框中会实时显示进度），安装器会自动完成全部 6 件事：
-   1. **验源码指纹**：逐字节核对 `01-核心毕业插件-a1317d4c09e2` 全部 53 个文件与整树哈希 `a1317d4c09e2...`，防传输损坏；
+3. 等待约 2～3 分钟（脚本会完整跑完 87 项官方防作弊、原生多端、多语言安全、反假绿 4.0 全栈视觉/零乱码、v2.0.0 自治微内核/标准探针与 v2.1.0 五大确定性状态机正反红队回归测试，黑框中会实时显示进度），安装器会自动完成全部 6 件事：
+   1. **验源码指纹**：逐字节核对 `01-核心毕业插件-1d6630f9e23a` 全部 54 个文件与整树哈希 `1d6630f9e23a...`，防传输损坏；
    2. **自动备份旧环境**：把目标电脑原有的同名插件、`hooks.json`、同名规则与工具完整备份到 `~/.gemini/antigravity/backups/studio-portable-pre-install-<时间戳>/`；
-   3. **安装并自动适配本机用户路径**：把核心插件装入 `~/.gemini/config/plugins/mengren-master-studio/`。若当前电脑路径与原始冻结路径不同（例如换了 Windows 用户名或 macOS/Linux），安装器会自动把目标副本里 `hooks/hooks.json` 的安全护栏路径适配到当前电脑的真实位置，而核心微内核与 `studio-engine.mjs` 等 51 个核心文件保持与复审冻结版逐字节一致；
+   3. **安装并自动适配本机用户路径**：把核心插件装入 `~/.gemini/config/plugins/mengren-master-studio/`。若当前电脑路径与原始冻结路径不同（例如换了 Windows 用户名或 macOS/Linux），安装器会自动把目标副本里 `hooks/hooks.json` 的安全护栏路径适配到当前电脑的真实位置，而核心微内核与 `studio-engine.mjs` 等 52 个核心文件保持与复审冻结版逐字节一致；
    4. **部署全局自动化配套层**：写入 `tools/studio-project-bootstrap.mjs`、`tools/studio-session-start-hook.mjs`、`tools/studio-delivery-gate-hook.mjs`、`tools/studio-probes.mjs`、`tools/studio-universal-guard.mjs`、`rules/studio-lifecycle-and-bootstrap.md`，并以**安全合并**方式把 `mengren-studio-session-context` 与 `mengren-studio-delivery-gate` 写入 `~/.gemini/config/hooks.json`（保留用户原本的其他 hooks）；
    5. **按需写入推荐规则**：若选择了 `Y`，安装 3 条体验规则；仅当目标电脑原本**没有** `~/.gemini/config/GEMINI.md` 时才写入推荐模板，**已有 `GEMINI.md` 绝不覆盖**；
-   6. **运行安装后全量自检**：校验核心引擎指纹 `f966954a72c4...`、校验内置 `studio-probes.mjs` 与微内核加载、实测 `PreToolUse` 护栏、实测 `GateStateV4` 3 道硬底线与零绕过/`schema: 5` 视觉回执攻防自检、实测 `SessionStart` 钩子与断点状态、以及实跑 **76/76 官方全量回归测试**！任何一步不通过会自动回滚。
+   6. **运行安装后全量自检**：校验核心引擎指纹 `f966954a72c4...`、校验内置 `studio-probes.mjs` 与微内核加载、实测 `PreToolUse` 护栏、实测 `GateStateV4` 3 道硬底线与零绕过/`schema: 5` 视觉回执攻防自检、实测 `SessionStart` 钩子与断点状态、以及实跑 **87/87 官方全量回归测试**！任何一步不通过会自动回滚。
 4. 看到 `[成功] 安装并全部自检通过！` 后，**完全关闭并重新打开 Antigravity** 即可生效。
 
 ### 方式 B：命令行 / macOS / Linux 安装
@@ -156,4 +156,4 @@ node scripts/install-universal.mjs --action uninstall --target claude,codex
    - Antigravity 的 `SessionStart` 钩子只有在会话绑定了真实项目工作区目录时，启动瞬间才知道你打开了哪个项目；未绑定工作区时，由全局规则 `studio-lifecycle-and-bootstrap.md` 兜底，你在对话里说出项目位置后 AI 一样会自动读取并接入。
 5. **怎样验证两台电脑装的核心引擎完全一致？**
    - 分别运行 **`一键检查环境.bat`**（或 `node scripts/verify-install.mjs`），核对输出的 `engineSha256` 均为：
-     `f966954a72c45da6567d45786ab36a9f4f0c94ea37e1cf36756195b657e298af`，且 `officialRegressionTests.pass >= 76`、`fail: 0`。
+     `f966954a72c45da6567d45786ab36a9f4f0c94ea37e1cf36756195b657e298af`，且 `officialRegressionTests.pass >= 87`、`fail: 0`。

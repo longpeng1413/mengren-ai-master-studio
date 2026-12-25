@@ -67,7 +67,7 @@ function resolveStudioLabel() {
       if (doc?.version) return `v${doc.version}`;
     }
   } catch {}
-  return 'v2.0.0';
+  return 'v2.1.0';
 }
 
 function isCodeProject(dir) {
@@ -268,6 +268,9 @@ function readPendingCircuitBreakerSummary(root, baseInfo, realPlatforms = []) {
     });
     return '⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（熔断文件损坏或签名异常，严禁跳过交付，请先排查并补齐验收！）\n';
   }
+  if (cbStatus.reasonKinds?.length === 1 && cbStatus.reasonKinds[0] === 'VISUAL_INSPECTION_ONLY') {
+    return '⚠ 上轮门禁触发防死循环熔断，仅缺门禁 9 视觉目检（已绿验收机器人无需重跑，调用 read_file 目检通过态截图后即当场自动解锁熔断！）\n';
+  }
   if (cbStatus.schema === 2) {
     const parts = [];
     if (cbStatus.failedPlatforms.length > 0) parts.push(`失败端: ${cbStatus.failedPlatforms.join(', ')}`);
@@ -291,8 +294,9 @@ function readPendingCircuitBreakerSummary(root, baseInfo, realPlatforms = []) {
   return '⚠ 上轮门禁触发防死循环熔断，仍有未闭环红灯（严禁跳过交付，请先逐项补齐验收！）\n';
 }
 
-export function summarizeWorkspace(ws) {
+export function summarizeWorkspace(ws, opts = {}) {
   const root = resolve(ws);
+  const convId = String(opts?.conversationId || '').trim();
   if (FORBIDDEN_PATH_RE.test(root) || !existsSync(root)) return null;
   const profileCheck = validateSafeSubpath(root, '.agents/studio-project.json');
   if (profileCheck.allowed && profileCheck.exists && profileCheck.lst?.isFile()) {
@@ -343,7 +347,7 @@ export function summarizeWorkspace(ws) {
         baselinePrefix = `⚠ [Studio Baseline Outdated] 项目基线 (${scrubSummary(p.studioVersion || 'unknown', 32)}) 落后于全局最新版 (${currentBaseline})，请先执行：node "${BOOTSTRAP_SCRIPT}" --upgrade "${root}"\n`;
       }
       try {
-        const baseInfo = ensureWorkspaceBaseline(root);
+        const baseInfo = ensureWorkspaceBaseline(root, convId);
         const realPlatforms = detectProjectRealPlatforms(root, p);
         cbPrefix = readPendingCircuitBreakerSummary(root, baseInfo, realPlatforms);
         const readiness = resolveProjectRobotReadiness(root, p, [], realPlatforms);
@@ -376,7 +380,7 @@ export function summarizeWorkspace(ws) {
   if (isCodeProject(root)) {
     let cbPrefix = '';
     try {
-      const baseInfo = ensureWorkspaceBaseline(root);
+      const baseInfo = ensureWorkspaceBaseline(root, convId);
       cbPrefix = readPendingCircuitBreakerSummary(root, baseInfo, detectProjectRealPlatforms(root, null));
     } catch (err) {
       logSessionDiag({
@@ -408,7 +412,7 @@ function main() {
 
   const notes = [];
   for (const dir of candidates) {
-    const note = summarizeWorkspace(dir);
+    const note = summarizeWorkspace(dir, { conversationId: payload.conversationId || '' });
     if (note) notes.push(note);
   }
 

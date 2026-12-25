@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { deflateSync } from 'node:zlib';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   computeTreeSha,
   DELIVERY_GATE_HOOK_KEY_NAME,
@@ -164,8 +164,10 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
 
   const hookScript = join(paths.toolsDir, 'studio-session-start-hook.mjs');
   const deliveryGateScript = join(paths.toolsDir, 'studio-delivery-gate-hook.mjs');
+  const probesScript = join(paths.toolsDir, 'studio-probes.mjs');
   const bootstrapScript = join(paths.toolsDir, 'studio-project-bootstrap.mjs');
   const lifecycleRule = join(paths.rulesDir, 'studio-lifecycle-and-bootstrap.md');
+  const gateEntryScript = join(paths.targetPluginDir, 'skills', 'pstack-mode', 'hooks', 'gate-entry.mjs');
   const hooksJsonExists = existsSync(paths.hooksPath);
   let hasHookEntry = false;
   let hasDeliveryGateEntry = false;
@@ -179,10 +181,61 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   }
   if (!existsSync(hookScript)) errors.push('MISSING_SESSION_START_HOOK_SCRIPT');
   if (!existsSync(deliveryGateScript)) errors.push('MISSING_DELIVERY_GATE_HOOK_SCRIPT');
+  if (!existsSync(probesScript)) errors.push('MISSING_STUDIO_PROBES_SCRIPT');
   if (!existsSync(bootstrapScript)) errors.push('MISSING_PROJECT_BOOTSTRAP_SCRIPT');
   if (!existsSync(lifecycleRule)) errors.push('MISSING_LIFECYCLE_RULE');
+  if (!existsSync(gateEntryScript)) errors.push('MISSING_MICROKERNEL_GATE_ENTRY');
   if (!hasHookEntry) errors.push('MISSING_GLOBAL_HOOKS_JSON_ENTRY');
   if (!hasDeliveryGateEntry) errors.push('MISSING_DELIVERY_GATE_HOOKS_JSON_ENTRY');
+
+  const probesSyntaxOk =
+    existsSync(probesScript) &&
+    spawnSync(process.execPath, ['--check', probesScript], { encoding: 'utf8', timeout: 15000 }).status === 0;
+  let probesExportsOk = false;
+  if (probesSyntaxOk) {
+    const expRun = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const m = await import(${JSON.stringify(pathToFileURL(probesScript).href)}); process.stdout.write(JSON.stringify({ ok: typeof m.verifyGuiSnapshotSync === 'function' && typeof m.captureAndVerifyGuiEvidence === 'function' }));`,
+      ],
+      { encoding: 'utf8', timeout: 15000 },
+    );
+    try {
+      probesExportsOk = expRun.status === 0 && JSON.parse((expRun.stdout || '').trim()).ok === true;
+    } catch {}
+  }
+  let gateLoadsMicrokernelOk = false;
+  if (existsSync(deliveryGateScript) && existsSync(gateEntryScript)) {
+    const gateCheck = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const m = await import(${JSON.stringify(pathToFileURL(deliveryGateScript).href)}); const modeRoot = m.resolveModeRoot(); process.stdout.write(JSON.stringify({ modeRoot, hasGateFns: typeof m.evaluatePreToolGate === 'function' && typeof m.evaluatePostToolGate === 'function' && typeof m.evaluateStopGate === 'function' }));`,
+      ],
+      { encoding: 'utf8', timeout: 15000 },
+    );
+    try {
+      const parsed = JSON.parse((gateCheck.stdout || '').trim());
+      const expectedModeRoot = resolve(paths.targetPluginDir, 'skills', 'pstack-mode');
+      gateLoadsMicrokernelOk =
+        gateCheck.status === 0 &&
+        parsed.hasGateFns === true &&
+        resolve(parsed.modeRoot || '').toLowerCase() === expectedModeRoot.toLowerCase();
+    } catch {}
+  }
+  if (!probesSyntaxOk || !probesExportsOk) errors.push('STUDIO_PROBES_VERIFICATION_FAILED');
+  if (!gateLoadsMicrokernelOk) errors.push('DELIVERY_GATE_MICROKERNEL_LOAD_FAILED');
+  checks.probesAndMicrokernel = {
+    ok: probesSyntaxOk && probesExportsOk && gateLoadsMicrokernelOk,
+    probesScriptExists: existsSync(probesScript),
+    probesSyntaxOk,
+    probesExportsOk,
+    gateEntryExists: existsSync(gateEntryScript),
+    gateLoadsMicrokernelOk,
+  };
 
   const sandboxBase = mkdtempSync(join(tmpdir(), 'studio-kit-verify-'));
   const fakeProject = join(sandboxBase, 'demo-app');
@@ -541,15 +594,25 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   }
 
   if (!skipOfficialTests) {
-    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT} 项官方全量回归矩阵（原 28 项毕业回归 + 8 项接入/安全/多语言/CLI/联接回归 + 22 项反假绿 4.0 全栈视觉/零乱码与确定性审计回归 + 6 项原生多端与 Cargo Workspace 回归，预计 2~3 分钟）...\n`);
+    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT}+ 项官方全量回归矩阵（毕业回归 + 安全/多语言/CLI/联接 + 反假绿 4.0 全栈视觉/零乱码 + 原生多端/Cargo Workspace + v2.0.0 自治微内核与标准探针回归，预计 2~3 分钟）...\n`);
     const cleanEnv = { ...process.env };
     delete cleanEnv.NODE_TEST_CONTEXT;
-    const t1 = join(paths.targetPluginDir, 'tests', 'a3-graduation-matrix.test.mjs');
-    const t2 = join(paths.targetPluginDir, 'tests', 'studio-e2e-drill.test.mjs');
-    const t3 = join(paths.targetPluginDir, 'tests', 'v1-1-access-fixes.test.mjs');
-    const t4 = join(paths.targetPluginDir, 'tests', 'anti-fake-green.test.mjs');
-    const t5 = join(paths.targetPluginDir, 'tests', 'v1-6-native-workspace.test.mjs');
-    const testRun = spawnSync(process.execPath, ['--test', '--test-reporter=tap', t1, t2, t3, t4, t5], {
+    const testsDir = join(paths.targetPluginDir, 'tests');
+    const orderedBase = [
+      'a3-graduation-matrix.test.mjs',
+      'studio-e2e-drill.test.mjs',
+      'v1-1-access-fixes.test.mjs',
+      'anti-fake-green.test.mjs',
+      'v1-6-native-workspace.test.mjs',
+    ];
+    const discovered = existsSync(testsDir)
+      ? readdirSync(testsDir).filter((f) => f.endsWith('.test.mjs')).sort()
+      : [];
+    const testFiles = [
+      ...orderedBase.filter((f) => discovered.includes(f)),
+      ...discovered.filter((f) => !orderedBase.includes(f)),
+    ].map((f) => join(testsDir, f));
+    const testRun = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...testFiles], {
       cwd: paths.targetPluginDir,
       env: cleanEnv,
       encoding: 'utf8',

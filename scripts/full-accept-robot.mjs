@@ -18,15 +18,19 @@ import { spawnSync } from 'node:child_process';
 import { deflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
+  EXPECTED_OFFICIAL_TEST_COUNT,
   EXPECTED_PLUGIN_FILE_COUNT,
   isCliArgError,
   isMainEntry,
+  OPEN_SOURCE_PRIVACY_PATTERNS,
   parseCliArgs,
+  PATH_ADAPTABLE_FILES,
   resolveKitPaths,
   sha256File,
   verifySourcePlugin,
 } from './lib/kit-utils.mjs';
 import {
+  captureLayeredGitFingerprint,
   inspectValidRuntimeProofOnDisk,
   signReceiptPayload,
 } from '../02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs';
@@ -69,6 +73,44 @@ function buildProbeRichPng(width = 240, height = 240) {
   return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
 }
 
+function buildProbeSolidPng(width = 240, height = 240, r = 0, g = 0, b = 0) {
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      c ^= buf[i];
+      for (let j = 0; j < 8; j++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const t = Buffer.from(type, 'ascii');
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const body = Buffer.concat([t, data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body), 0);
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 3 + 1);
+    raw[row] = 0;
+    for (let x = 0; x < width; x++) {
+      const p = row + 1 + x * 3;
+      raw[p] = r & 255;
+      raw[p + 1] = g & 255;
+      raw[p + 2] = b & 255;
+    }
+  }
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
+}
+
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
 const DEFAULT_OUT_REL = join('.audit', 'evidence', 'full-accept-desktop-report.json');
@@ -80,6 +122,7 @@ const ALL_CASE_IDS = [
   'C5_engine_anti_fake_green_probe',
   'C6_audit_projects_upgrade_probe',
   'C7_collab_ledger_and_bootstrap_probe',
+  'C8_v2_autonomy_probes_and_bloat_guard',
 ];
 const SANDBOX_CASE_IDS = new Set([
   'C3_isolated_install_verify_rollback',
@@ -87,6 +130,7 @@ const SANDBOX_CASE_IDS = new Set([
   'C5_engine_anti_fake_green_probe',
   'C6_audit_projects_upgrade_probe',
   'C7_collab_ledger_and_bootstrap_probe',
+  'C8_v2_autonomy_probes_and_bloat_guard',
 ]);
 
 function findDynamicPluginRoot(kitRoot) {
@@ -300,7 +344,7 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
         if (readFileSync(f.abs).includes(13)) crlfFiles.push(f.rel);
       }
       assertions.push({
-        name: 'plugin_file_count_30',
+        name: 'plugin_file_count_matches_expected',
         ok: pluginFiles.length === EXPECTED_PLUGIN_FILE_COUNT,
         expected: EXPECTED_PLUGIN_FILE_COUNT,
         actual: pluginFiles.length,
@@ -336,11 +380,7 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
         mismatches: sumsRes.mismatches,
       });
 
-      const privacyPatterns = [
-        { name: 'HARDCODED_WIN_USER_PATH', re: /[A-Z]:\\Users\\[A-Za-z0-9._-]+/i },
-        { name: 'SECRET_TOKEN', re: /\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z\-_]{30,})\b/ },
-        { name: 'PERSONAL_EMAIL', re: /[a-zA-Z0-9._%+-]+@(?:qq|163|126|gmail|outlook|hotmail)\.com/i },
-      ];
+      const pluginPrefix = `${pluginMeta.dirName}/mengren-master-studio/`;
       const allRepoFiles = walkFilesPure(kitRoot);
       const privacyHits = [];
       for (const f of allRepoFiles) {
@@ -352,9 +392,12 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
           continue;
         }
         const inPlugin = f.rel.startsWith(`${pluginMeta.dirName}/`);
+        const pluginRel = f.rel.startsWith(pluginPrefix) ? f.rel.slice(pluginPrefix.length) : f.rel;
+        const isAdaptableAnchor = inPlugin && PATH_ADAPTABLE_FILES.has(pluginRel);
         const text = readFileSync(f.abs, 'utf8');
-        for (const pat of privacyPatterns) {
-          if (inPlugin && pat.name === 'HARDCODED_WIN_USER_PATH') continue;
+        for (const pat of OPEN_SOURCE_PRIVACY_PATTERNS) {
+          if (inPlugin && pat.name === 'PRIVATE_DIR') continue;
+          if (isAdaptableAnchor && (pat.name === 'WINDOWS_ADMIN_PATH' || pat.name === 'HARDCODED_WIN_USER_PATH')) continue;
           if (pat.re.test(text)) privacyHits.push(`${f.rel}:${pat.name}`);
         }
       }
@@ -404,7 +447,7 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
   }
 
   if (shouldRun('C3_isolated_install_verify_rollback')) {
-    process.stderr.write('[robot] C3 isolated install + 57 official tests running...\n');
+    process.stderr.write(`[robot] C3 isolated install + ${EXPECTED_OFFICIAL_TEST_COUNT}+ official tests running...\n`);
     const t0 = performance.now();
     const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c3-'));
     const sbHome = join(sb, 'Home');
@@ -865,6 +908,12 @@ console.log('STUDIO_QA_REPORT=' + outRel);
 `,
         'utf8',
       );
+      execSubprocess('git', ['init'], { cwd: v180Proj, collector: subprocesses });
+      execSubprocess('git', ['add', '-A'], { cwd: v180Proj, collector: subprocesses });
+      execSubprocess('git', ['-c', 'user.name=probe', '-c', 'user.email=probe@local.invalid', 'commit', '-m', 'init'], {
+        cwd: v180Proj,
+        collector: subprocesses,
+      });
       const rsMutatedLines = Array.from({ length: 22 }, (_, i) => `fn v180_step_${i}() -> i32 { ${i} }`).join('\n');
       writeFileSync(v180RsPath, `fn main() {}\n${rsMutatedLines}\n`, 'utf8');
       const v180ParentConv = 'v180-parent-conv';
@@ -1505,6 +1554,373 @@ console.log('STUDIO_QA_REPORT=' + outRel);
     recordCase({
       id: 'C7_collab_ledger_and_bootstrap_probe',
       command: subprocesses.map((s) => s.command).join(' && '),
+      exitCode,
+      durationMs: Math.round(performance.now() - t0),
+      subprocesses,
+      assertions,
+    });
+  }
+
+  if (shouldRun('C8_v2_autonomy_probes_and_bloat_guard')) {
+    const t0 = performance.now();
+    const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c8-'));
+    const gateScript = join(kitRoot, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs');
+    const probesScript = join(kitRoot, '02-全局自动化配套层', 'tools', 'studio-probes.mjs');
+    const sessionHookScript = join(kitRoot, '02-全局自动化配套层', 'tools', 'studio-session-start-hook.mjs');
+    const bootstrapScript = join(kitRoot, '02-全局自动化配套层', 'tools', 'studio-project-bootstrap.mjs');
+    const gateEnv = {
+      ...process.env,
+      STUDIO_HOOK_DISABLE_LOG: '1',
+      STUDIO_GATE_STATE_DIR: join(sb, 'gate-states'),
+    };
+    const assertions = [];
+    const subprocesses = [];
+    let exitCode = 1;
+    try {
+      let coreTotalLines = 0;
+      let coreFileCount = 0;
+      if (pluginMeta) {
+        const modeBase = join(pluginMeta.pluginDir, 'skills', 'pstack-mode');
+        const mjsFiles = [];
+        for (const sub of ['core', 'hooks', 'probes', 'scripts']) {
+          const dirPath = join(modeBase, sub);
+          if (!existsSync(dirPath)) continue;
+          for (const f of walkFilesPure(dirPath)) {
+            if (f.rel.endsWith('.mjs')) mjsFiles.push(f.abs);
+          }
+        }
+        mjsFiles.push(gateScript, probesScript);
+        coreFileCount = mjsFiles.length;
+        for (const fAbs of mjsFiles) {
+          if (existsSync(fAbs)) {
+            coreTotalLines += readFileSync(fAbs, 'utf8').split(/\r?\n/).length;
+          }
+        }
+      }
+      assertions.push({
+        name: 'core_microkernel_line_count_under_17900',
+        ok: coreTotalLines > 0 && coreTotalLines <= 17900,
+        coreFileCount,
+        coreTotalLines,
+        maxAllowedLines: 17900,
+      });
+
+      const probesProj = join(sb, 'c8-probes-proj');
+      mkdirSync(join(probesProj, '.audit', 'evidence'), { recursive: true });
+      const passShot = join(probesProj, '.audit', 'evidence', 'c8-pass.png');
+      const blackShot = join(probesProj, '.audit', 'evidence', 'c8-black.png');
+      writeFileSync(passShot, buildProbeRichPng(240, 240));
+      writeFileSync(blackShot, buildProbeSolidPng(240, 240, 0, 0, 0));
+
+      const pPass = execSubprocess(
+        process.execPath,
+        [probesScript, '--project', probesProj, '--platform', 'desktop', '--mode', 'file', '--screenshot', passShot, '--text', '桌面行情状态正常', '--out', '.audit/evidence/c8-pass.json', '--no-marker'],
+        { collector: subprocesses },
+      );
+      const pPassJson = parseJsonSafe(pPass.stdout);
+      const pGarbled = execSubprocess(
+        process.execPath,
+        [probesScript, '--project', probesProj, '--platform', 'desktop', '--mode', 'file', '--screenshot', passShot, '--text', '榛勯噾', '--out', '.audit/evidence/c8-garbled.json', '--no-marker'],
+        { collector: subprocesses },
+      );
+      const pGarbledJson = parseJsonSafe(pGarbled.stdout);
+      const pGarbledReport = pGarbledJson?.reportPath && existsSync(pGarbledJson.reportPath)
+        ? parseJsonSafe(readFileSync(pGarbledJson.reportPath, 'utf8'))
+        : null;
+      const pGarbledCodes = new Set([
+        ...(pGarbledJson?.violations || []).map((v) => v.code),
+        ...(pGarbledReport?.anomalies || []).map((a) => a.code),
+      ]);
+      const pBlack = execSubprocess(
+        process.execPath,
+        [probesScript, '--project', probesProj, '--platform', 'desktop', '--mode', 'file', '--screenshot', blackShot, '--text', '桌面行情状态正常', '--out', '.audit/evidence/c8-black.json', '--no-marker'],
+        { collector: subprocesses },
+      );
+      const pBlackJson = parseJsonSafe(pBlack.stdout);
+      const pBlackReport = pBlackJson?.reportPath && existsSync(pBlackJson.reportPath)
+        ? parseJsonSafe(readFileSync(pBlackJson.reportPath, 'utf8'))
+        : null;
+      const pBlackCodes = new Set([
+        ...(pBlackJson?.violations || []).map((v) => v.code),
+        ...(pBlackReport?.anomalies || []).map((a) => a.code),
+      ]);
+      const blackIntercepted =
+        pBlackCodes.has('DEGENERATE_SOLID_OR_BLANK_IMAGE') ||
+        pBlackCodes.has('SCREENSHOT_DEGENERATE_BLANK_OR_SOLID');
+      assertions.push({
+        name: 'studio_probes_cli_pass_garbled_and_black_guard',
+        ok:
+          pPass.status === 0 &&
+          pPassJson?.ok === true &&
+          Number(pPassJson?.violationCount) === 0 &&
+          pGarbled.status !== 0 &&
+          pGarbledJson?.ok === false &&
+          pGarbledCodes.has('RENDERED_TEXT_GARBLED_OR_CORRUPTED') &&
+          pBlack.status !== 0 &&
+          pBlackJson?.ok === false &&
+          blackIntercepted,
+        passExit: pPass.status,
+        garbledCodes: [...pGarbledCodes],
+        blackCodes: [...pBlackCodes],
+      });
+
+      const layerProj = join(sb, 'c8-layered-fp-proj');
+      mkdirSync(join(layerProj, 'server'), { recursive: true });
+      mkdirSync(join(layerProj, 'scripts'), { recursive: true });
+      mkdirSync(join(layerProj, 'tests'), { recursive: true });
+      mkdirSync(join(layerProj, '.agents', 'skills', 'verify-c8'), { recursive: true });
+      writeFileSync(join(layerProj, 'package.json'), '{"name":"c8-layered-fp-proj"}\n', 'utf8');
+      writeFileSync(join(layerProj, 'server', 'index.js'), 'export const v = 1;\n', 'utf8');
+      writeFileSync(join(layerProj, 'tests', 'sample.test.mjs'), 'export const t = 1;\n', 'utf8');
+      writeFileSync(
+        join(layerProj, 'scripts', 'robot-server.mjs'),
+        [
+          "import { mkdirSync, writeFileSync } from 'node:fs';",
+          "import { dirname, resolve } from 'node:path';",
+          "const outAbs = resolve(process.cwd(), '.audit/evidence/qa-c8-server.json');",
+          'mkdirSync(dirname(outAbs), { recursive: true });',
+          'writeFileSync(outAbs, JSON.stringify({',
+          '  schema: 1, ok: true, status: "PASS", verdict: "PASS", platform: "server", scope: "full-accept",',
+          '  startedAt: new Date(Date.now() - 40).toISOString(), finishedAt: new Date().toISOString(),',
+          '  runtimeEvidence: { entryScript: "scripts/robot-server.mjs", realSubprocessesExecuted: 1, sandboxVerified: true },',
+          '  telemetry: { passedCases: 1, failedCases: 0 },',
+          '  cases: [{ id: "srv-ok", command: "node scripts/robot-server.mjs", exitCode: 0, durationMs: 15, status: "PASS", assertions: [{ name: "ok", ok: true }] }],',
+          '  metrics: { totalDurationMs: 15, worstTop3LatencyMs: [15] }, anomalies: []',
+          '}, null, 2), "utf8");',
+          'console.log("STUDIO_QA_REPORT=" + outAbs);',
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(layerProj, '.agents', 'studio-project.json'),
+        JSON.stringify(
+          {
+            schema: 1,
+            projectName: 'c8-layered-fp-proj',
+            platforms: ['Server'],
+            commands: { robot: { server: ['node scripts/robot-server.mjs'] } },
+            verifySkill: { name: 'verify-c8', skillMdRel: '.agents/skills/verify-c8/SKILL.md' },
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      execSubprocess('git', ['init'], { cwd: layerProj, collector: subprocesses });
+      execSubprocess('git', ['add', '-A'], { cwd: layerProj, collector: subprocesses });
+      execSubprocess('git', ['-c', 'user.name=probe', '-c', 'user.email=probe@local.invalid', 'commit', '-m', 'init'], {
+        cwd: layerProj,
+        collector: subprocesses,
+      });
+      const rvLayer = execSubprocess(
+        process.execPath,
+        [gateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'server', '--project', layerProj, '--', 'node', 'scripts/robot-server.mjs'],
+        { env: gateEnv, collector: subprocesses },
+      );
+      const fpBefore = captureLayeredGitFingerprint(layerProj);
+      writeFileSync(join(layerProj, 'tests', 'sample.test.mjs'), 'export const t = 2;\n', 'utf8');
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [layerProj],
+          toolCall: { name: 'edit_file', args: { Path: join(layerProj, 'tests', 'sample.test.mjs') } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const fpAfter = captureLayeredGitFingerprint(layerProj);
+      const proofAfterTestEdit = inspectValidRuntimeProofOnDisk(layerProj, {
+        platform: 'full-accept-server',
+        sinceMs: 0,
+        fp: fpAfter,
+        currentTreeDigest: fpAfter.productCodeDigest,
+        invalidatedAt: 0,
+      });
+      assertions.push({
+        name: 'layered_fingerprint_test_edit_preserves_product_receipt',
+        ok:
+          rvLayer.status === 0 &&
+          Boolean(fpBefore.productCodeDigest) &&
+          fpAfter.productCodeDigest === fpBefore.productCodeDigest &&
+          fpAfter.testScriptDigest !== fpBefore.testScriptDigest &&
+          proofAfterTestEdit.ok === true,
+        receiptOk: proofAfterTestEdit.ok,
+        receiptReason: proofAfterTestEdit.reason || null,
+      });
+
+      const blockerProj = join(sb, 'c8-blocker-proj');
+      mkdirSync(join(blockerProj, 'src'), { recursive: true });
+      writeFileSync(join(blockerProj, 'package.json'), '{"name":"c8-blocker-proj"}\n', 'utf8');
+      const blockerApp = join(blockerProj, 'src', 'app.js');
+      writeFileSync(blockerApp, 'export const ready = true;\n', 'utf8');
+      execSubprocess('git', ['init'], { cwd: blockerProj, collector: subprocesses });
+      execSubprocess('git', ['add', '-A'], { cwd: blockerProj, collector: subprocesses });
+      execSubprocess('git', ['-c', 'user.name=probe', '-c', 'user.email=probe@local.invalid', 'commit', '-m', 'init'], {
+        cwd: blockerProj,
+        collector: subprocesses,
+      });
+      const mutatedAppBody = Array.from({ length: 20 }, (_, i) => `export const c8_v_${i} = ${i};`).join('\n');
+      writeFileSync(blockerApp, `${mutatedAppBody}\n`, 'utf8');
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [blockerProj],
+          conversationId: 'c8-blocker-parent',
+          toolCall: { name: 'edit_file', args: { Path: blockerApp } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const fakeBlockerStop = execSubprocess(process.execPath, [gateScript, '--event', 'stop'], {
+        input: JSON.stringify({
+          workspacePaths: [blockerProj],
+          conversationId: 'c8-blocker-parent',
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          lastAssistantMessage: '阻塞类别: ENV_FAILURE\n报错证据: 失败\nA. 重试构建流程\nB. 跳过验收步骤',
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const fakeBlockerOut = parseJsonSafe(fakeBlockerStop.stdout) || {};
+      const shortEvidenceBlockerRun = execSubprocess(
+        process.execPath,
+        [
+          engineScript,
+          'report-blocker',
+          '--project', blockerProj,
+          '--category', 'ENV_FAILURE',
+          '--summary', '短证据拒绝落盘测试',
+          '--evidence', '失败',
+          '--option', 'A:先切换本地离线夹具继续验证',
+          '--option', 'B:等待外部联调端口恢复后再复测',
+        ],
+        { collector: subprocesses },
+      );
+      const reportBlockerRun = execSubprocess(
+        process.execPath,
+        [
+          engineScript,
+          'report-blocker',
+          '--project', blockerProj,
+          '--category', 'ENV_FAILURE',
+          '--summary', '外部联调服务连接被拒',
+          '--evidence', 'ECONNREFUSED 127.0.0.1:19999 exitCode=1 connection refused',
+          '--option', 'A:先切换本地离线夹具继续验证',
+          '--option', 'B:等待外部联调端口恢复后再复测',
+        ],
+        { collector: subprocesses },
+      );
+      const pauseResults = [];
+      for (let i = 0; i < 3; i++) {
+        const stRun = execSubprocess(process.execPath, [gateScript, '--event', 'stop'], {
+          input: JSON.stringify({
+            workspacePaths: [blockerProj],
+            conversationId: 'c8-blocker-parent',
+            terminationReason: 'NO_TOOL_CALL',
+            fullyIdle: true,
+            lastAssistantMessage: '外部联调端口不可达，已登记结构化阻塞报告等待拍板。',
+          }),
+          env: gateEnv,
+          collector: subprocesses,
+        });
+        const out = parseJsonSafe(stRun.stdout) || {};
+        pauseResults.push(stRun.status === 0 && !out.decision);
+      }
+      const zeroCbAfterThreePauses = !existsSync(join(blockerProj, '.audit', 'gate-circuit-breaker.json'));
+      assertions.push({
+        name: 'blocker_passthrough_three_pauses_zero_cb_and_fake_blocker_rejected',
+        ok:
+          fakeBlockerStop.status === 0 &&
+          fakeBlockerOut.decision === 'continue' &&
+          shortEvidenceBlockerRun.status !== 0 &&
+          /BLOCKER_EVIDENCE_TOO_SHORT/.test(shortEvidenceBlockerRun.stderr || '') &&
+          reportBlockerRun.status === 0 &&
+          pauseResults.every(Boolean) &&
+          zeroCbAfterThreePauses,
+        fakeBlockerDecision: fakeBlockerOut.decision || null,
+        shortEvidenceBlockerExit: shortEvidenceBlockerRun.status,
+        pauseResults,
+        zeroCbAfterThreePauses,
+      });
+
+      const lessonProj = join(sb, 'c8-lesson-proj');
+      mkdirSync(join(lessonProj, 'src'), { recursive: true });
+      writeFileSync(
+        join(lessonProj, 'package.json'),
+        JSON.stringify({ name: 'c8-lesson-proj', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' } }, null, 2) + '\n',
+        'utf8',
+      );
+      const calcPath = join(lessonProj, 'src', 'calc.js');
+      writeFileSync(calcPath, 'export const add = (a, b) => a + b;\n', 'utf8');
+      const initLessonProj = execSubprocess(process.execPath, [bootstrapScript, '--init', lessonProj], { collector: subprocesses });
+      writeFileSync(calcPath, 'export const add = (a, b) => a - b;\n', 'utf8');
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [lessonProj],
+          toolCall: { name: 'edit_file', args: { Path: calcPath } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [lessonProj],
+          toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } },
+          error: 'AssertionError: add(1,1) expected 2 got 0',
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      writeFileSync(calcPath, 'export const add = (a, b) => a + b;\n', 'utf8');
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [lessonProj],
+          toolCall: { name: 'edit_file', args: { Path: calcPath } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [lessonProj],
+          toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const lessonsJsonlPath = join(lessonProj, '.audit', 'lessons.jsonl');
+      const lessonCards = existsSync(lessonsJsonlPath)
+        ? readFileSync(lessonsJsonlPath, 'utf8')
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .map((l) => parseJsonSafe(l))
+            .filter(Boolean)
+        : [];
+      const sessRun = execSubprocess(process.execPath, [sessionHookScript], {
+        input: JSON.stringify({ workspacePaths: [lessonProj], conversationId: 'c8-lesson-session' }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const sessJson = parseJsonSafe(sessRun.stdout);
+      const sessMsg = sessJson?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+      assertions.push({
+        name: 'auto_lesson_red_to_green_and_session_start_injection',
+        ok:
+          initLessonProj.status === 0 &&
+          lessonCards.length >= 1 &&
+          sessRun.status === 0 &&
+          sessMsg.includes('[历史避坑经验'),
+        lessonCardCount: lessonCards.length,
+        sessionInjected: sessMsg.includes('[历史避坑经验'),
+      });
+
+      exitCode = assertions.every((a) => a.ok) ? 0 : 1;
+    } finally {
+      rmSync(sb, { recursive: true, force: true });
+    }
+    recordCase({
+      id: 'C8_v2_autonomy_probes_and_bloat_guard',
+      command: subprocesses[0]?.command || 'node 02-全局自动化配套层/tools/studio-probes.mjs',
       exitCode,
       durationMs: Math.round(performance.now() - t0),
       subprocesses,

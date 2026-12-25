@@ -19,6 +19,7 @@ const MANAGED_FILES = [
   ['tools', 'studio-project-bootstrap.mjs'],
   ['tools', 'studio-session-start-hook.mjs'],
   ['tools', 'studio-delivery-gate-hook.mjs'],
+  ['tools', 'studio-probes.mjs'],
   ['tools', 'studio-universal-guard.mjs'],
 ];
 

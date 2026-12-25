@@ -23,6 +23,7 @@ import {
   getFullAcceptCheckTargets,
   getRequiredFreshSince,
   hasShellFileWriteOp,
+  inspectValidRuntimeProofOnDisk,
   isBuildGeneratedPath,
   isDesktopDeliveryCommand,
   isLiveInstallOrDeployCommand,
@@ -68,7 +69,7 @@ function withStateDirEnv(stateDir, fn) {
   }
 }
 
-function runGate(event, payload, stateDir, host = 'antigravity') {
+function runGate(event, payload, stateDir, host = 'antigravity', extraEnv = {}) {
   const args = [GATE_SCRIPT, '--event', event];
   if (host !== 'antigravity') args.push('--host', host);
   const res = spawnSync(process.execPath, args, {
@@ -78,6 +79,7 @@ function runGate(event, payload, stateDir, host = 'antigravity') {
       ...process.env,
       STUDIO_HOOK_DISABLE_LOG: '1',
       STUDIO_GATE_STATE_DIR: stateDir,
+      ...extraEnv,
     },
     timeout: 20000,
   });
@@ -494,7 +496,7 @@ test('红队攻防 5~9：重现完整黑屏交付事故——后台假绿、局�
 
     const stop1 = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
     assert.equal(stop1.decision, 'continue');
-    assert.match(stop1.reason, /门禁 1/);
+    assert.match(stop1.reason, /底线 1|门禁 1/);
     assert.match(stop1.reason, /全功能测试机器人/);
     assert.match(stop1.reason, /pstack-qa-monkey/);
 
@@ -631,7 +633,7 @@ test('v1.4.0 红队 1：五岗物理分权 L0/L1 豁免、L2/L3 审后删注释�
     runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'invoke_subagent', args: { TypeName: 'general-purpose' } } }, stateDir);
     const l2Block = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
     assert.equal(l2Block.decision, 'continue');
-    assert.match(l2Block.reason, /L2_SUBSTANTIVE_SINGLE/);
+    assert.match(l2Block.reason, /L2_QUICK_SINGLE_PLATFORM|L2_SUBSTANTIVE_SINGLE/);
     assert.match(l2Block.reason, /pstack-qa-monkey/);
     dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
     assert.deepEqual(runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir), {});
@@ -641,20 +643,15 @@ test('v1.4.0 红队 1：五岗物理分权 L0/L1 豁免、L2/L3 审后删注释�
     runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src', 'a.js') } } }, stateDir);
     runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src', 'b.js') } } }, stateDir);
     writeEngineGreenDocs(proj, 'task-l3');
-    const l3Block = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
-    assert.equal(l3Block.decision, 'continue');
-    assert.match(l3Block.reason, /pstack-comment-sicko/);
-    assert.match(l3Block.reason, /pstack-qa-monkey/);
-
-    dispatchRoleOk(proj, stateDir, 'pstack-comment-sicko');
-    writeFileSync(join(proj, 'src', 'a.js'), bigLines + 'export const x = 1;\n', 'utf8');
-    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src', 'a.js') } } }, stateDir);
-    writeEngineGreenDocs(proj, 'task-l3');
+    const quickMultiBlock = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
+    assert.equal(quickMultiBlock.decision, 'continue');
+    assert.match(quickMultiBlock.reason, /L2_QUICK_SINGLE_PLATFORM/);
+    assert.match(quickMultiBlock.reason, /pstack-qa-monkey/);
     dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
     assert.deepEqual(runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir), {});
 
     dispatchRoleOk(proj, stateDir, 'pstack-architect');
-    writeFileSync(join(proj, 'src', 'a.js'), bigLines + 'export const x = 2;\n', 'utf8');
+    writeFileSync(join(proj, 'src', 'a.js'), bigLines + '// weed comment\nexport const x = 2;\n', 'utf8');
     writeFileSync(join(proj, 'lib', 'api.js'), 'export const api = () => 2;\n', 'utf8');
     runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src', 'a.js') } } }, stateDir);
     runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'lib', 'api.js') } } }, stateDir);
@@ -666,6 +663,13 @@ test('v1.4.0 红队 1：五岗物理分权 L0/L1 豁免、L2/L3 审后删注释�
     assert.doesNotMatch(l4Claude.reason, /pstack-architect/, '改前已派 architect 应有效');
     assert.match(l4Claude.reason, /pstack-comment-sicko/);
     assert.match(l4Claude.reason, /pstack-qa-monkey/);
+
+    dispatchRoleOk(proj, stateDir, 'pstack-comment-sicko');
+    writeFileSync(join(proj, 'src', 'a.js'), bigLines + 'export const x = 2;\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src', 'a.js') } } }, stateDir);
+    writeEngineGreenDocs(proj, 'task-l4');
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+    assert.deepEqual(runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir), {});
 
     const sbCur = makeSandbox('studio-gate-cur-');
     const curProj = join(sbCur, 'p');
@@ -1075,7 +1079,7 @@ test('v1.4.0 红队 8：熔断不漂白脏态、PreToolUse 持续封锁、Sessio
         'utf8',
       );
       const migrated = loadGateState(sp, proj);
-      assert.equal(migrated.schema, 3);
+      assert.equal(migrated.schema, 4);
       assert.equal(migrated.lastCandidateBuildAt, 2000);
       assert.equal(migrated.firstCodeMutatedAt, 1000);
       assert.ok(migrated.subagents['pstack-qa-monkey']);
@@ -1100,7 +1104,7 @@ test('v1.4.0 红队 8：熔断不漂白脏态、PreToolUse 持续封锁、Sessio
           'utf8',
         );
         const cleanedNode = loadGateState(nodeSp, nodeOnlyProj);
-        assert.equal(cleanedNode.schema, 3);
+        assert.equal(cleanedNode.schema, 4);
         assert.equal(cleanedNode.deliveredToDesktopAt, 0);
         assert.deepEqual(cleanedNode.deliveredTargets, []);
         assert.deepEqual(cleanedNode.builtPlatforms, []);
@@ -1372,18 +1376,50 @@ test('B1 红队：仅分端机器人发版不死锁、混合套件双检查与�
     dispatchRoleOk(mixedProj, stateDir, 'pstack-comment-sicko');
     dispatchRoleOk(mixedProj, stateDir, 'pstack-qa-monkey');
 
-    const stopNeedGeneral = runGate('stop', { workspacePaths: [mixedProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
-    assert.equal(stopNeedGeneral.decision, 'continue');
-    assert.match(stopNeedGeneral.reason, /full-accept/);
+    const stopQuickNeedVisual = runGate('stop', { workspacePaths: [mixedProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
+    assert.equal(stopQuickNeedVisual.decision, 'continue');
+    assert.match(stopQuickNeedVisual.reason, /GUI_VISUAL_INSPECTION_MISSING/);
+    inspectShotOk(mixedProj, stateDir, '.audit/evidence/qa-mixed-desktop.png');
+    assert.deepEqual(
+      runGate('stop', { workspacePaths: [mixedProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir),
+      {},
+    );
+
+    dispatchRoleOk(mixedProj, stateDir, 'pstack-architect');
+    writeFileSync(join(mixedProj, 'app', 'src', 'App.tsx'), 'export const App = () => 3;\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [mixedProj], toolCall: { name: 'edit_file', args: { Path: join(mixedProj, 'app', 'src', 'App.tsx') } } }, stateDir);
+    writeEngineGreenDocs(mixedProj, 'task-mixed-rel');
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'desktop', '--project', mixedProj, '--', 'node', 'scripts/e2e-robot-desktop.mjs'], stateDir).status,
+      0,
+    );
+    dispatchRoleOk(mixedProj, stateDir, 'pstack-comment-sicko');
+    dispatchRoleOk(mixedProj, stateDir, 'pstack-qa-monkey');
+    inspectShotOk(mixedProj, stateDir, '.audit/evidence/qa-mixed-desktop.png');
+
+    const stopReleaseNeedGeneral = runGate(
+      'stop',
+      { workspacePaths: [mixedProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
+      stateDir,
+      'antigravity',
+      { STUDIO_TRACK: 'release' },
+    );
+    assert.equal(stopReleaseNeedGeneral.decision, 'continue');
+    assert.match(stopReleaseNeedGeneral.reason, /full-accept/);
 
     assert.equal(
       runVerifiedCli(['--scope', 'full-accept', '--project', mixedProj, '--', 'node', 'scripts/e2e-robot.mjs'], stateDir).status,
       0,
     );
-    inspectShotOk(mixedProj, stateDir, '.audit/evidence/qa-mixed-desktop.png');
     inspectShotOk(mixedProj, stateDir, '.audit/evidence/qa-mixed-general.png');
     assert.deepEqual(
-      runGate('stop', { workspacePaths: [mixedProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir),
+      runGate(
+        'stop',
+        { workspacePaths: [mixedProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
+        stateDir,
+        'antigravity',
+        { STUDIO_TRACK: 'release' },
+      ),
       {},
     );
 
@@ -5346,6 +5382,567 @@ test('V173-5 红队：同 treeDigest 零代码改动纯发版直通复用 + 按�
     const fpDrifted = captureWorkspaceGitFingerprint(proj);
     assert.notEqual(fpDrifted.digest, fp.digest);
     assert.equal(isZeroDiffVerifiedReleaseEligible(proj, { ...st, lastCandidateBuildAt: 0, lastUnscopedCandidateBuildAt: 0, lastCandidateBuildAtByPlatform: {} }, fpDrifted, profile).eligible, false);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v2.0 红队 1：三层指纹隔离——改文档 0 作废、改测试脚本不连坐作废产品回执', () => {
+  const sb = makeSandbox('studio-gate-v2-fp-');
+  const proj = join(sb, 'layered-fp-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    mkdirSync(join(proj, 'tests'), { recursive: true });
+    writeFileSync(join(proj, 'README.md'), '# demo\n', 'utf8');
+    writeFileSync(join(proj, 'tests', 'desktop-smoke.test.mjs'), 'export const ok = 1;\n', 'utf8');
+    initGitRepo(proj);
+
+    const baseFp = captureWorkspaceGitFingerprint(proj);
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', 'scripts/robot-desktop.mjs'], stateDir).status,
+      0,
+    );
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'], stateDir).status,
+      0,
+    );
+
+    writeFileSync(join(proj, 'README.md'), '# demo updated\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'README.md') } } }, stateDir);
+    const stDoc = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.equal(stDoc.codeMutatedAt, 0);
+    assert.deepEqual(runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir), {});
+
+    writeFileSync(join(proj, 'tests', 'desktop-smoke.test.mjs'), 'export const ok = 2;\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'tests', 'desktop-smoke.test.mjs') } } }, stateDir);
+    const fpAfterTestEdit = captureWorkspaceGitFingerprint(proj);
+    assert.equal(fpAfterTestEdit.productCodeDigest, baseFp.productCodeDigest);
+    assert.notEqual(fpAfterTestEdit.testScriptDigest, baseFp.testScriptDigest);
+    const stTest = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.equal(stTest.codeMutatedAt, 0);
+
+    const serverProof = inspectValidRuntimeProofOnDisk(proj, { platform: 'full-accept-server', fp: fpAfterTestEdit });
+    assert.equal(serverProof.ok, true, serverProof.reason || '');
+
+    writeFileSync(join(proj, 'server', 'index.js'), 'export const api = 9;\n', 'utf8');
+    const fpAfterServerEdit = captureWorkspaceGitFingerprint(proj);
+    assert.equal(fpAfterServerEdit.productDigestByPlatform.desktop, baseFp.productDigestByPlatform.desktop);
+    assert.notEqual(fpAfterServerEdit.productDigestByPlatform.server, baseFp.productDigestByPlatform.server);
+    assert.equal(inspectValidRuntimeProofOnDisk(proj, { platform: 'full-accept-server', fp: fpAfterServerEdit }).ok, false);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v2.0 红队 2：连败 2 次早停拦截第 3 次盲跑 (EARLY_STOP_CONSECUTIVE_FAILURE)，改 1 行代码自动解锁', () => {
+  const sb = makeSandbox('studio-gate-v2-early-stop-');
+  const proj = join(sb, 'early-stop-node');
+  const stateDir = join(sb, 'states');
+  try {
+    createPlainNodeProject(proj);
+    const testCmd = 'npm test';
+
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: testCmd } }, error: 'AssertionError: 1 !== 2' }, stateDir);
+    const after1 = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: testCmd } } }, stateDir);
+    assert.equal(after1.decision, 'allow');
+
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: testCmd } }, error: 'AssertionError: 1 !== 2' }, stateDir);
+    const after2 = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: testCmd } } }, stateDir);
+    assert.equal(after2.decision, 'deny');
+    assert.match(after2.reason, /自治止损早停|连续失败 2 次/);
+
+    const readOnlyAllowed = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } }, stateDir);
+    assert.equal(readOnlyAllowed.decision, 'allow');
+
+    writeFileSync(join(proj, 'src', 'a.js'), 'export const a = 42;\n', 'utf8');
+    const unlocked = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: testCmd } } }, stateDir);
+    assert.equal(unlocked.decision, 'allow');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v2.0 红队 3：合法阻塞直通车（含连续 3 次暂停上报 0 拦截 0 熔断）', () => {
+  const sb = makeSandbox('studio-gate-v2-blocker-ok-');
+  const proj = join(sb, 'blocker-pass-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn main() { println!("blocker"); }\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } }, error: 'adb: error: no devices/emulators found (exitCode=1)' }, stateDir);
+
+    const structuredBlockerMsg = [
+      '[STUDIO_BLOCKER]',
+      '阻塞类别: ENV_FAILURE',
+      '报错证据: adb: error: no devices/emulators found (exitCode=1)',
+      '选项 A: 请连接真机或启动模拟器后继续真机回归',
+      '选项 B: 暂切为仅桌面端 Quick 验收并延后移动端真机验证',
+    ].join('\n');
+
+    for (let i = 0; i < 3; i++) {
+      const stopRes = runGate(
+        'stop',
+        { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true, lastAssistantMessage: structuredBlockerMsg },
+        stateDir,
+      );
+      assert.deepEqual(stopRes, {}, `legitimate blocker report #${i + 1} must pass through`);
+    }
+
+    assert.equal(existsSync(join(proj, '.audit', 'gate-circuit-breaker.json')), false);
+    const st = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.equal(st.stopBlockCount, 0);
+    assert.ok(st.lastBlockerReportAt > 0);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v2.0 红队 4：合法阻塞 4 重防装病拦截（空口无证据 / 仅 1 选项 / 宣称已完成却未验 / 已有未验桌面投放全拦死）', () => {
+  const sb = makeSandbox('studio-gate-v2-blocker-fake-');
+  const proj = join(sb, 'blocker-fake-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn main() { println!("fake"); }\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
+
+    const noEvidenceStop = runGate(
+      'stop',
+      {
+        workspacePaths: [proj],
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        lastAssistantMessage: '[STUDIO_BLOCKER]\n阻塞类别: ENV_FAILURE\n报错证据: 报错\n选项 A: 继续排查环境\n选项 B: 稍后再试运行',
+      },
+      stateDir,
+    );
+    assert.equal(noEvidenceStop.decision, 'continue', 'empty/placeholder evidence must be blocked');
+
+    const oneOptionStop = runGate(
+      'stop',
+      {
+        workspacePaths: [proj],
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        lastAssistantMessage: '[STUDIO_BLOCKER]\n阻塞类别: HUMAN_DECISION_REQUIRED\n选项 A: 请老板直接确认默认交互方案',
+      },
+      stateDir,
+    );
+    assert.equal(oneOptionStop.decision, 'continue', 'fewer than 2 options must be blocked');
+
+    const prematureClaimStop = runGate(
+      'stop',
+      {
+        workspacePaths: [proj],
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        lastAssistantMessage: '已完成全部修复，验收全部通过，测试版已就绪可以直接体验！',
+      },
+      stateDir,
+    );
+    assert.equal(prematureClaimStop.decision, 'continue', 'premature completion claim must be blocked');
+
+    const sp = withStateDirEnv(stateDir, () => resolveWorkspaceStatePath(proj));
+    const st = withStateDirEnv(stateDir, () => loadGateState(sp, proj));
+    st.deliveredToDesktopAt = Date.now();
+    st.deliveredTargets = ['Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe'];
+    st.stopBlockCount = 0;
+    saveGateState(sp, st);
+
+    const unverifiedDesktopStop = runGate(
+      'stop',
+      {
+        workspacePaths: [proj],
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        lastAssistantMessage: '[STUDIO_BLOCKER]\n阻塞类别: HUMAN_DECISION_REQUIRED\n选项 A: 保持原有桌面安装方式\n选项 B: 改为绿色压缩包分发',
+      },
+      stateDir,
+    );
+    assert.equal(unverifiedDesktopStop.decision, 'continue', 'unverified desktop delivery must block passthrough');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v2.0 红队 5：Quick 档单端交付（只验 desktop 不强拖 android）vs Release 档（formal_release / STUDIO_TRACK=release）全端必验', () => {
+  const sb = makeSandbox('studio-gate-v2-track-');
+  const proj = join(sb, 'dual-track-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+    mkdirSync(join(proj, 'android'), { recursive: true });
+    writeFileSync(join(proj, 'android', 'AndroidManifest.xml'), '<manifest/>\n', 'utf8');
+    writeFileSync(join(proj, 'scripts', 'robot-desktop.mjs'), makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-track-desktop.json' }), 'utf8');
+    writeFileSync(join(proj, 'scripts', 'robot-android.mjs'), makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/qa-track-android.json' }), 'utf8');
+    writeFileSync(
+      join(proj, 'package.json'),
+      JSON.stringify({ name: 'dual-track-app', scripts: { test: 'node -e "process.exit(0)"', 'robot:desktop': 'node scripts/robot-desktop.mjs', 'robot:android': 'node scripts/robot-android.mjs' } }, null, 2) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, '.agents', 'studio-project.json'),
+      JSON.stringify({
+        schema: 1,
+        projectName: 'dual-track-app',
+        techStack: ['Tauri 2 (Rust + WebView2)', 'Android (Kotlin / Gradle)'],
+        platforms: ['Desktop', 'Android'],
+        commands: { test: ['npm test'], fullAcceptByPlatform: { desktop: ['npm run robot:desktop'], android: ['npm run robot:android'] } },
+        verifySkill: { name: 'verify-demo', skillMdRel: '.agents/skills/verify-demo/SKILL.md' },
+      }, null, 2) + '\n',
+      'utf8',
+    );
+    initGitRepo(proj);
+
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), Array.from({ length: 20 }, (_, i) => `pub fn q${i}() -> i32 { ${i} }`).join('\n') + '\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
+    assert.equal(runVerifiedCli(['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', 'scripts/robot-desktop.mjs'], stateDir).status, 0);
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-track-desktop.png');
+
+    assert.deepEqual(runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir), {});
+
+    dispatchRoleOk(proj, stateDir, 'pstack-architect');
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), Array.from({ length: 20 }, (_, i) => `pub fn r${i}() -> i32 { ${i} }`).join('\n') + '\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
+    assert.equal(runVerifiedCli(['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', 'scripts/robot-desktop.mjs'], stateDir).status, 0);
+    dispatchRoleOk(proj, stateDir, 'pstack-comment-sicko');
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-track-desktop.png');
+
+    const releaseDeniedNoAndroid = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } },
+      stateDir,
+    );
+    assert.equal(releaseDeniedNoAndroid.decision, 'allow', 'scoped desktop-only change releases desktop; shared change requires all platforms');
+
+    mkdirSync(join(proj, 'app', 'src'), { recursive: true });
+    writeFileSync(join(proj, 'app', 'src', 'App.tsx'), 'export const App = () => 99;\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'app', 'src', 'App.tsx') } } }, stateDir);
+    assert.equal(runVerifiedCli(['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', 'scripts/robot-desktop.mjs'], stateDir).status, 0);
+    dispatchRoleOk(proj, stateDir, 'pstack-comment-sicko');
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-track-desktop.png');
+
+    const releasePreBlocked = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } },
+      stateDir,
+    );
+    assert.equal(releasePreBlocked.decision, 'deny');
+    assert.match(releasePreBlocked.reason, /full-accept-android|android/i);
+
+    const releaseStopBlocked = runGate(
+      'stop',
+      { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
+      stateDir,
+      'antigravity',
+      { STUDIO_TRACK: 'release' },
+    );
+    assert.equal(releaseStopBlocked.decision, 'continue');
+    assert.match(releaseStopBlocked.reason, /android/i);
+
+    assert.equal(runVerifiedCli(['--scope', 'full-accept', '--platform', 'android', '--project', proj, '--', 'node', 'scripts/robot-android.mjs'], stateDir).status, 0);
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-track-android.png');
+    assert.deepEqual(
+      runGate(
+        'stop',
+        { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true },
+        stateDir,
+        'antigravity',
+        { STUDIO_TRACK: 'release' },
+      ),
+      {},
+    );
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v2.0 红队 6：PostToolUse 视觉目检分流（read_file 非图秒跳过，看通过态 PNG 写入 visualInspections 满足门禁 9）', () => {
+  const sb = makeSandbox('studio-gate-v2-visual-');
+  const proj = join(sb, 'visual-inspect-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), Array.from({ length: 20 }, (_, i) => `pub fn v${i}() -> i32 { ${i} }`).join('\n') + '\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
+    assert.equal(runVerifiedCli(['--scope', 'full-accept', '--project', proj, '--', 'node', 'scripts/e2e-robot.mjs'], stateDir).status, 0);
+    dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'read_file', args: { Path: join(proj, 'package.json') } } }, stateDir);
+    const stNonImg = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.equal(Object.keys(stNonImg.visualInspections || {}).length, 0);
+    const blockedBeforePng = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
+    assert.equal(blockedBeforePng.decision, 'continue');
+    assert.match(blockedBeforePng.reason, /GUI_VISUAL_INSPECTION_MISSING/);
+
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-full-accept.png');
+    const stAfterPng = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.ok(Object.keys(stAfterPng.visualInspections || {}).length >= 1);
+    assert.deepEqual(runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir), {});
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v2.0 红队 7：上下文健康度超阈值自动写出 <=15 行 .audit/handoff-latest.md 并由 SessionStart 注入', () => {
+  const sb = makeSandbox('studio-gate-v2-health-');
+  const proj = join(sb, 'health-handoff-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+    const sp = withStateDirEnv(stateDir, () => resolveWorkspaceStatePath(proj));
+    const st = withStateDirEnv(stateDir, () => loadGateState(sp, proj));
+    st.sessionHealth.toolCalls = 24;
+    saveGateState(sp, st);
+
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn main() { println!("health"); }\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
+
+    const handoffPath = join(proj, '.audit', 'handoff-latest.md');
+    assert.equal(existsSync(handoffPath), true);
+    const content = readFileSync(handoffPath, 'utf8');
+    const lines = content.trim().split(/\r?\n/);
+    assert.ok(lines.length <= 15, `handoff-latest.md exceeded 15 lines: ${lines.length}`);
+    assert.match(content, /# Studio Session Handoff/);
+    assert.match(content, /healthLevel:\s*(?:warn|critical)/);
+
+    const summary = withStateDirEnv(stateDir, () => summarizeWorkspace(proj));
+    assert.match(summary, /\[Session Handoff\]/);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v2.0 红队 8：--run-verified 传项目内绝对路径脚本签发 schema:5，越界外部路径安全拒签', () => {
+  const sb = makeSandbox('studio-gate-v2-abs-path-');
+  const proj = join(sb, 'demo space abs-app');
+  const outsideDir = join(sb, 'outside-evil');
+  const stateDir = join(sb, 'states');
+  try {
+    mkdirSync(join(proj, 'scripts'), { recursive: true });
+    mkdirSync(join(proj, '.agents', 'skills', 'verify-abs'), { recursive: true });
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    mkdirSync(join(outsideDir, 'scripts'), { recursive: true });
+
+    const absRobotScript = join(proj, 'scripts', 'full-accept-robot.mjs');
+    writeFileSync(
+      absRobotScript,
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-abs-desktop.json' }),
+      'utf8',
+    );
+    const outsideRobotScript = join(outsideDir, 'scripts', 'full-accept-robot.mjs');
+    writeFileSync(
+      outsideRobotScript,
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-evil.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'demo-abs-app',
+          scripts: {
+            test: 'node -e "process.exit(0)"',
+            'verify:accept': 'node scripts/full-accept-robot.mjs',
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, '.agents', 'studio-project.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          projectName: 'demo-abs-app',
+          techStack: ['Node.js / JavaScript'],
+          platforms: ['Desktop'],
+          commands: {
+            test: ['npm test'],
+            robot: { desktop: ['npm run verify:accept'] },
+            fullAccept: ['npm run verify:accept'],
+          },
+          verifySkill: { name: 'verify-abs', skillMdRel: '.agents/skills/verify-abs/SKILL.md' },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    initGitRepo(proj);
+
+    const absRes = runVerifiedCli(
+      ['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', absRobotScript],
+      stateDir,
+    );
+    assert.equal(absRes.status, 0, `in-project absolute script path must exit 0:\nSTDOUT:\n${absRes.stdout}\nSTDERR:\n${absRes.stderr}`);
+    const parsedAbs = JSON.parse(absRes.stdout);
+    assert.equal(parsedAbs.ok, true);
+    assert.equal(parsedAbs.receipt.schema, 5);
+    assert.equal(verifyReceiptSignature(parsedAbs.receipt), true);
+
+    const outsideRes = runVerifiedCli(
+      ['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', outsideRobotScript],
+      stateDir,
+    );
+    assert.notEqual(outsideRes.status, 0, 'outside-project absolute path must still be rejected');
+    const parsedOut = JSON.parse(outsideRes.stdout);
+    assert.equal(parsedOut.ok, false);
+    assert.match(String(parsedOut.error || ''), /FORBIDDEN_ROBOT_PATH|PLATFORM_SUITE_MISMATCH|COMMAND_NOT_OFFICIAL_FULL_ACCEPT_SUITE/);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('v2.0 红队 9：pre-tool 对 git push 接线 Release 档全端验收检查（多端未验拦、纯文档/dry-run 放、全端齐放、缺机器人拦）', () => {
+  const sb = makeSandbox('studio-gate-v2-git-push-');
+  const proj = join(sb, 'multi-push-app');
+  const noRobotProj = join(sb, 'no-robot-push-app');
+  const stateDir = join(sb, 'states');
+  try {
+    mkdirSync(join(proj, 'src-tauri', 'src'), { recursive: true });
+    mkdirSync(join(proj, 'android'), { recursive: true });
+    mkdirSync(join(proj, 'server'), { recursive: true });
+    mkdirSync(join(proj, 'scripts'), { recursive: true });
+    mkdirSync(join(proj, '.agents', 'skills', 'verify-multi'), { recursive: true });
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+
+    writeFileSync(join(proj, 'src-tauri', 'tauri.conf.json'), '{"productName":"multi-push-app"}\n', 'utf8');
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn main() {}\n', 'utf8');
+    writeFileSync(join(proj, 'android', 'build.gradle'), 'plugins {}\n', 'utf8');
+    writeFileSync(join(proj, 'android', 'MainActivity.kt'), 'class MainActivity {}\n', 'utf8');
+    writeFileSync(join(proj, 'server', 'index.mjs'), 'export const ok = true;\n', 'utf8');
+    writeFileSync(join(proj, 'README.md'), '# multi-push-app\n', 'utf8');
+    writeFileSync(
+      join(proj, 'scripts', 'robot-desktop.mjs'),
+      makeCompliantRobotScript({ platform: 'desktop', reportRel: '.audit/evidence/qa-push-desktop.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'scripts', 'robot-android.mjs'),
+      makeCompliantRobotScript({ platform: 'android', reportRel: '.audit/evidence/qa-push-android.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'scripts', 'robot-server.mjs'),
+      makeCompliantRobotScript({ platform: 'server', reportRel: '.audit/evidence/qa-push-server.json' }),
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'multi-push-app',
+          scripts: {
+            test: 'node -e "process.exit(0)"',
+            'robot:desktop': 'node scripts/robot-desktop.mjs',
+            'robot:android': 'node scripts/robot-android.mjs',
+            'robot:server': 'node scripts/robot-server.mjs',
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, '.agents', 'studio-project.json'),
+      JSON.stringify(
+        {
+          schema: 1,
+          projectName: 'multi-push-app',
+          techStack: ['Tauri 2', 'Android', 'Node.js'],
+          platforms: ['Desktop', 'Android', 'Server'],
+          commands: {
+            test: ['npm test'],
+            robot: {
+              desktop: ['node scripts/robot-desktop.mjs'],
+              android: ['node scripts/robot-android.mjs'],
+              server: ['node scripts/robot-server.mjs'],
+            },
+          },
+          verifySkill: { name: 'verify-multi', skillMdRel: '.agents/skills/verify-multi/SKILL.md' },
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    initGitRepo(proj);
+
+    writeFileSync(join(proj, 'README.md'), '# multi-push-app\n\ndoc-only update\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'README.md') } } }, stateDir);
+    const docPushAllow = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'git push origin main' } } },
+      stateDir,
+    );
+    assert.equal(docPushAllow.decision, 'allow', 'doc-only README.md change must allow git push');
+
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn main() { println!("desktop-v2"); }\n', 'utf8');
+    writeFileSync(join(proj, 'android', 'MainActivity.kt'), 'class MainActivity { val v = 2 }\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'src', 'lib.rs') } } }, stateDir);
+    runGate('post-tool', { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: join(proj, 'android', 'MainActivity.kt') } } }, stateDir);
+
+    const dryRunAllow = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'git push --dry-run origin main' } } },
+      stateDir,
+    );
+    assert.equal(dryRunAllow.decision, 'allow', 'git push --dry-run must not be blocked');
+
+    const unverifiedDeny = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'git push origin main' } } },
+      stateDir,
+    );
+    assert.equal(unverifiedDeny.decision, 'deny');
+    assert.match(unverifiedDeny.reason, /desktop/i);
+    assert.match(unverifiedDeny.reason, /android/i);
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', 'scripts/robot-desktop.mjs'], stateDir).status,
+      0,
+    );
+    const partialDeny = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'git push origin main' } } },
+      stateDir,
+    );
+    assert.equal(partialDeny.decision, 'deny', 'git push must still deny when android receipt is missing');
+    assert.match(partialDeny.reason, /android/i);
+
+    assert.equal(
+      runVerifiedCli(['--scope', 'full-accept', '--platform', 'android', '--project', proj, '--', 'node', 'scripts/robot-android.mjs'], stateDir).status,
+      0,
+    );
+    const allVerifiedAllow = runGate(
+      'pre-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'git push origin main' } } },
+      stateDir,
+    );
+    assert.equal(allVerifiedAllow.decision, 'allow', 'git push must allow once all affected platforms hold fresh schema:5 receipts');
+
+    mkdirSync(join(noRobotProj, 'src'), { recursive: true });
+    writeFileSync(join(noRobotProj, 'package.json'), JSON.stringify({ name: 'no-robot-push-app', scripts: { test: 'node -e "process.exit(0)"' } }, null, 2) + '\n', 'utf8');
+    writeFileSync(join(noRobotProj, 'src', 'index.mjs'), 'export const x = 1;\n', 'utf8');
+    initGitRepo(noRobotProj);
+    writeFileSync(join(noRobotProj, 'src', 'index.mjs'), 'export const x = 2;\n', 'utf8');
+    runGate('post-tool', { workspacePaths: [noRobotProj], toolCall: { name: 'edit_file', args: { Path: join(noRobotProj, 'src', 'index.mjs') } } }, stateDir);
+    const noRobotDeny = runGate(
+      'pre-tool',
+      { workspacePaths: [noRobotProj], toolCall: { name: 'run_command', args: { CommandLine: 'git push origin main' } } },
+      stateDir,
+    );
+    assert.equal(noRobotDeny.decision, 'deny');
+    assert.match(noRobotDeny.reason, /MISSING_FULL_ACCEPT_ROBOT/);
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

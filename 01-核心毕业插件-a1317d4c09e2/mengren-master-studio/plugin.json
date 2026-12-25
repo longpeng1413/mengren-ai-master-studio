@@ -1,0 +1,17 @@
+{
+  "name": "mengren-master-studio",
+  "displayName": "猛人大师研发工坊 (pstack 定制版)",
+  "version": "2.0.0",
+  "description": "基于土豆姐 (Lauren Tan) pstack 深度汉化与本土化的 v2.0.0 微内核自治研发操作系统：源码拆解为 core/hooks/probes 精炼微内核（瘦身超 40%），由 9 项冗余约束收敛为 3 道硬底线；实行 Quick（默认单端 10~20 分钟真窗截图+零乱码）/ Release（正式发版全端）双轨制与三层指纹隔离（改文档/测试脚本不连坐产品回执）；内置连败 2 次早停与合法阻塞直通车（report-blocker 附真报错与选项免熔断）、内置 studio-probes 一行接入四模 GUI 证据与零乱码审计、零摩擦红→绿自动沉淀 .audit/lessons.jsonl 经验与 .audit/handoff-latest.md 极简断点接力；完整延续反假绿 4.0（schema:5 视觉防伪回执 + 像素验图 + 门禁 9 视觉目检）、五岗物理分权硬锁与六位一体实名播报。",
+  "author": {
+    "name": "Mengren Studio (adapted from Lauren Tan pstack)"
+  },
+  "homepage": "https://github.com/cursor/plugins/tree/main/pstack",
+  "repository": "https://github.com/cursor/plugins",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "帮我把这个需求做成稳定好用的功能，按 Quick 日常单端稳健档跑完真窗截图与零乱码质检再交给我验收",
+    "上重火力！这个改动涉及核心交易与多端发版，切 Release 轨道先多方案比武再派混乱猴子全端压测到零报错",
+    "我要休息了，启动无人值守模式死磕到底直到门禁全绿，遇外部真实阻塞登记 report-blocker 并留好决策账本明早我看"
+  ]
+}

@@ -39,6 +39,7 @@ export const KIT_ROOT = resolve(THIS_DIR, '..');
 export const BUNDLED_PLUGIN_SOURCE = join(KIT_ROOT, PLUGIN_DIR_NAME, 'mengren-master-studio');
 export const BUNDLED_UNIVERSAL_GUARD = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-universal-guard.mjs');
 export const BUNDLED_DELIVERY_GATE = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs');
+export const BUNDLED_PROBES = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-probes.mjs');
 
 function ensureDir(dirPath) {
   mkdirSync(dirPath, { recursive: true });
@@ -82,6 +83,12 @@ export function resolveDeliveryGateScript(homeDir = homedir()) {
   const globalGate = join(resolve(homeDir), '.gemini', 'config', 'tools', 'studio-delivery-gate-hook.mjs');
   if (existsSync(globalGate)) return globalGate;
   return BUNDLED_DELIVERY_GATE;
+}
+
+export function resolveProbesScript(homeDir = homedir()) {
+  const globalProbes = join(resolve(homeDir), '.gemini', 'config', 'tools', 'studio-probes.mjs');
+  if (existsSync(globalProbes)) return globalProbes;
+  return BUNDLED_PROBES;
 }
 
 export function removeEntrySafely(targetPath) {
@@ -246,12 +253,14 @@ function buildHostRulesContent(sourceRoot, hostName) {
   };
   const hint = hostHints[hostName] || `当前宿主为 ${hostName}。`;
   return [
-    `> **猛人大师研发工坊（通用插件自动同步块，请勿手改起止标记）**`,
+    `> **猛人大师研发工坊 v2.0.0（通用插件自动同步块，请勿手改起止标记）**`,
     `> - ${hint}`,
     `> - 确定性治理引擎路径：\`${enginePath}\``,
+    `> - 内置 GUI 标准探针：\`${join(sourceRoot, 'probes', 'gui-evidence.mjs')}\`（及全局 \`tools/studio-probes.mjs\`）`,
     `> - 五岗角色定义目录：\`${agentsDir}\``,
+    `> - v2.0.0 三道硬底线 + Quick/Release 双轨 + 三层指纹隔离：日常默认 Quick 单端（10~20 分钟真窗截图+零乱码），正式发版/多端切 Release 全端；改文档或测试脚本不连坐作废产品回执；同命令零改码连败 2 次自动早停，遇真实外部阻塞走 \`studio-engine.mjs report-blocker\` 附真报错与 \`>=2\` 选项免误熔断；红→绿修复自动沉淀至 \`.audit/lessons.jsonl\`。`,
     `> - 六位一体实名播报与异常即红灯：总管统筹 + 架构/研发/洁癖/质检四岗实名派单回报 + 确定性引擎落盘；任何报错、强杀、超时或证据异常立即判定红灯，严禁瞒报或把未验证当通过。`,
-    `> - 反假绿 4.0 确定性审计与总管视觉目检红线：质检报告须经 \`studio-engine.mjs audit-qa-report\` 与 \`audit-verify-skill\` 静态扫描机械拦截探针失明、前置跳过、黑盒无轨迹、尾部停滞、早退采样、GUI 无头/无图盲跑、黑/白/纯色残图与 UTF-8/GBK 乱码，签发 \`schema: 5\` 视觉防伪回执并由研发总管或 QA 通过 \`read_file\` 完成门禁 9 视觉目检且核查最差 Top 3 极值，发生放水事故按双单连坐同步修产品与修脚本。`,
+    `> - 反假绿 4.0 确定性审计与门禁 9 视觉目检红线：质检报告须经 \`studio-engine.mjs audit-qa-report\` 与 \`audit-verify-skill\` 静态扫描机械拦截探针失明、前置跳过、黑盒无轨迹、尾部停滞、早退采样、GUI 无头/无图盲跑、黑/白/纯色残图与 UTF-8/GBK 乱码，签发 \`schema: 5\` 视觉防伪回执并由研发总管或 QA 通过 \`read_file\` 完成门禁 9 视觉目检且核查最差 Top 3 极值，发生放水事故按双单连坐同步修产品与修脚本。`,
     '',
     coreRules,
   ].join('\n');
@@ -332,7 +341,7 @@ function statusAntigravity({ sourceRoot, homeDir }) {
   };
 }
 
-function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript }) {
+function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript, probesScript }) {
   const claudeDir = join(homeDir, '.claude');
   ensureDir(claudeDir);
   const mounted = mountSkills(sourceRoot, join(claudeDir, 'skills'), mode);
@@ -346,6 +355,11 @@ function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript }) {
   const srcGateScript = deliveryGateScript || resolveDeliveryGateScript(homeDir);
   const hostGateScript = join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs');
   syncFile(srcGateScript, hostGateScript);
+  const srcProbesScript = probesScript || resolveProbesScript(homeDir);
+  const hostProbesScript = join(claudeDir, 'tools', 'studio-probes.mjs');
+  if (existsSync(srcProbesScript)) {
+    syncFile(srcProbesScript, hostProbesScript);
+  }
 
   const settingsPath = join(claudeDir, 'settings.json');
   const settings = readJsonOrEmpty(settingsPath);
@@ -361,7 +375,7 @@ function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript }) {
   const existingPost = Array.isArray(settings.hooks.PostToolUse) ? settings.hooks.PostToolUse : [];
   const filteredPost = existingPost.filter((entry) => !isStudioHookEntry(entry));
   filteredPost.push({
-    matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|SendMessage',
+    matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|read_file|view_file|Read|Agent|Task|SendMessage',
     hooks: [{ type: 'command', command: `node "${hostGateScript}" --event post-tool --host claude`, timeout: 8 }],
   });
   settings.hooks.PostToolUse = filteredPost;
@@ -386,6 +400,7 @@ function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript }) {
     rulesUpdated: claudeMdPath,
     hookConfigured: true,
     hookScript: hostGateScript,
+    probesScript: existsSync(hostProbesScript) ? hostProbesScript : null,
   };
 }
 
@@ -399,6 +414,7 @@ function uninstallClaude({ sourceRoot, homeDir }) {
   }
   const rulesCleaned = cleanManagedMarkdownFile(join(claudeDir, 'CLAUDE.md'));
   const hostGateRemoved = removeEntrySafely(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs'));
+  const hostProbesRemoved = removeEntrySafely(join(claudeDir, 'tools', 'studio-probes.mjs'));
   removeDirIfEmpty(join(claudeDir, 'tools'));
   const settingsPath = join(claudeDir, 'settings.json');
   let hookCleaned = false;
@@ -430,6 +446,7 @@ function uninstallClaude({ sourceRoot, homeDir }) {
     rulesCleaned,
     hookCleaned,
     hostGateRemoved,
+    hostProbesRemoved,
   };
 }
 
@@ -447,6 +464,7 @@ function statusClaude({ sourceRoot, homeDir }) {
   const hasPost = Array.isArray(settings?.hooks?.PostToolUse) && settings.hooks.PostToolUse.some((e) => isStudioHookEntry(e));
   const hasStop = Array.isArray(settings?.hooks?.Stop) && settings.hooks.Stop.some((e) => isStudioHookEntry(e));
   const hostGateExists = existsSync(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs'));
+  const hostProbesExists = existsSync(join(claudeDir, 'tools', 'studio-probes.mjs'));
   const hookConfigured = hasPre && hasPost && hasStop && hostGateExists;
   return {
     target: 'claude',
@@ -456,6 +474,7 @@ function statusClaude({ sourceRoot, homeDir }) {
     agentsMounted,
     rulesInjected,
     hookConfigured,
+    hostProbesExists,
     root: claudeDir,
   };
 }
@@ -966,11 +985,12 @@ function buildWebPromptMarkdown({ coreRules, agents, skillSections, title, intro
     '',
     '---',
     '',
-    '## 六位一体实名播报与异常即红灯铁律',
+    '## 六位一体实名播报、v2.0.0 三道硬底线与异常即红灯铁律',
     '',
     '- 每次跨岗执行须实名标注「总管统筹 / 架构·研发·洁癖·质检专家回报 / 确定性引擎落盘」。',
+    '- 遵循 v2.0.0 三道硬底线与 Quick/Release 双轨制（日常默认 Quick 单端真窗截图+零乱码，正式发版切 Release 全端；三层指纹隔离保证调测试/改文档不连坐产品回执；同命令零改码连败 2 次早停，遇真实外部阻塞走 `studio-engine.mjs report-blocker` 附真报错与选项免熔断）。',
     '- 任何报错、强杀、超时、探针失败或校验缺失立即判定红灯，严禁瞒报或把未验证当通过。',
-    '- 质检报告须强制附带反假绿自证三栏（最差 Top 3 极值 + 探针自检 + 逐过程轨迹）与 GUI 真窗实见像素截图/零乱码文本审计，经 `studio-engine.mjs audit-qa-report` / `audit-verify-skill` 机械拦截假绿并签发 `schema: 5` 视觉防伪回执；总管转报 PASS 前须完成门禁 9 `read_file` 视觉目检与二次独立核验，放水事故一律双单连坐硬化。',
+    '- 质检报告优先接入内置 `studio-probes`，并强制附带反假绿自证四栏（探针活性 + 最差 Top 3 极值 + 前置命中率 + GUI 真窗像素截图/零乱码文本审计），经 `studio-engine.mjs audit-qa-report` / `audit-verify-skill` 机械拦截假绿并签发 `schema: 5` 视觉防伪回执；总管转报 PASS 前须完成门禁 9 `read_file` 视觉目检与二次独立核验，放水事故一律双单连坐硬化。',
     '',
     '## 五岗专家视角（按需在单会话中切换扮演）',
     '',
@@ -1122,6 +1142,7 @@ export function runUniversalInstaller({
   const resolvedProject = projectDir ? resolve(projectDir) : '';
   const guardScript = resolveUniversalGuardScript(resolvedSource, resolvedHome);
   const deliveryGateScript = resolveDeliveryGateScript(resolvedHome);
+  const probesScript = resolveProbesScript(resolvedHome);
 
   if (action === 'export-web') {
     return exportWebPromptBundle({
@@ -1147,6 +1168,7 @@ export function runUniversalInstaller({
       mode,
       guardScript,
       deliveryGateScript,
+      probesScript,
     });
   });
 
@@ -1216,7 +1238,7 @@ if (isMainEntry(import.meta.url)) {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.help) {
       console.log([
-        '猛人大师研发工坊 · 全平台多软件一键安装器 (v1.8.0)',
+        '猛人大师研发工坊 · 全平台多软件一键安装器 (v2.0.0)',
         '用法: node scripts/install-universal.mjs [选项]',
         '  --action  install | status | uninstall | export-web (默认: install)',
         `  --target  auto | all | ${SUPPORTED_TARGETS.join(',')} (默认: auto 自动识别本机已装软件)`,

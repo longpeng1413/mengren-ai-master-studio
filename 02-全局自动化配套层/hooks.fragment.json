@@ -23,7 +23,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "run_command|mcp_agy-fast_fast_run_checks|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits|invoke_subagent|manage_task|Agent|Task|send_message|swarm|run_workflow",
+        "matcher": "run_command|mcp_agy-fast_fast_run_checks|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits|read_file|view_file|Read|invoke_subagent|manage_task|Agent|Task|send_message|swarm|run_workflow",
         "hooks": [
           {
             "type": "command",

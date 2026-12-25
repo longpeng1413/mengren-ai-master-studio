@@ -131,7 +131,7 @@ test('All 10 AI hosts install, idempotency, existing-config preservation, and Ju
     assert.ok(
       claudeSettings.hooks.PostToolUse.some(
         (h) =>
-          h.matcher === 'Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|SendMessage' &&
+          h.matcher === 'Bash|Edit|Write|MultiEdit|NotebookEdit|read_file|view_file|Read|Agent|Task|SendMessage' &&
           h.hooks[0].command.includes('--host claude') &&
           h.hooks[0].command.includes(claudeGateScript),
       ),
@@ -398,6 +398,42 @@ test('Web/DeepSeek/Kimi prompt exports and CLI entrypoint work end-to-end', () =
     const missingHomeVal = spawnSync(process.execPath, [INSTALLER_SCRIPT, '--home'], { encoding: 'utf8', windowsHide: true });
     assert.equal(missingHomeVal.status, 2);
     assert.ok(missingHomeVal.stderr.includes('MISSING_CLI_FLAG_VALUE'));
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('Copy mode produces self-contained pstack-mode studio-engine.mjs CLI without ERR_MODULE_NOT_FOUND', () => {
+  const sandbox = makeSandbox('mengren-copy-engine-');
+  const fakeHome = join(sandbox, 'home');
+  try {
+    const inst = runUniversalInstaller({
+      action: 'install',
+      target: 'antigravity,claude,codex',
+      mode: 'copy',
+      sourceRoot: BUNDLED_PLUGIN_SOURCE,
+      homeDir: fakeHome,
+    });
+    assert.equal(inst.ok, true);
+
+    const copiedEngines = [
+      join(fakeHome, '.claude', 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs'),
+      join(fakeHome, '.codex', 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs'),
+      join(fakeHome, '.gemini', 'config', 'plugins', 'mengren-master-studio', 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs'),
+    ];
+    for (const enginePath of copiedEngines) {
+      assert.equal(existsSync(enginePath), true, `copied engine missing: ${enginePath}`);
+      const res = spawnSync(process.execPath, [enginePath, '--help'], {
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      assert.equal(res.status, 0, `${enginePath} failed (${res.status}): ${res.stderr}`);
+      assert.equal(res.stderr.includes('ERR_MODULE_NOT_FOUND'), false, res.stderr);
+      assert.ok(res.stdout.includes('Studio Deterministic Governance Engine CLI'));
+      assert.ok(res.stdout.includes('report-blocker'));
+      assert.ok(res.stdout.includes('sweep-zombies'));
+      assert.ok(res.stdout.includes('lessons'));
+    }
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }

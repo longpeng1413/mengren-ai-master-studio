@@ -1,17 +1,26 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  BUILT_IN_PRIVATE_DIR_NAMES,
   detectProjectRealPlatforms,
   discoverFullAcceptSuites,
   ensureWorkspaceBaseline,
   readCircuitBreakerStatus,
+  resolveModeRoot,
   resolveProjectRobotReadiness,
 } from './studio-delivery-gate-hook.mjs';
 import { resolveCurrentStudioBaselineId, upgradeProject } from './studio-project-bootstrap.mjs';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
+let lessonsApi = null;
+try {
+  const modeRoot = resolveModeRoot(THIS_DIR);
+  const lessonsPath = join(modeRoot, 'core', 'lessons.mjs');
+  if (existsSync(lessonsPath)) lessonsApi = await import(pathToFileURL(lessonsPath).href);
+} catch {}
+
 const BOOTSTRAP_SCRIPT = join(THIS_DIR, 'studio-project-bootstrap.mjs');
 const NORMALIZED_THIS_DIR = THIS_DIR.replace(/\\/g, '/').toLowerCase();
 const IS_GEMINI_TOOLS_DIR = NORMALIZED_THIS_DIR.endsWith('/.gemini/config/tools');
@@ -19,7 +28,6 @@ const GEMINI_DIR = IS_GEMINI_TOOLS_DIR ? resolve(THIS_DIR, '..', '..') : join(ho
 const GEMINI_CONFIG_DIR = IS_GEMINI_TOOLS_DIR ? resolve(THIS_DIR, '..') : join(GEMINI_DIR, 'config');
 const DIAG_LOG = join(GEMINI_DIR, 'antigravity', 'scratch', 'studio-session-hook.log');
 
-const BUILT_IN_PRIVATE_DIR_NAMES = new Set(['private', 'private-signing', '.ssh', '.gnupg', 'secrets']);
 const FORBIDDEN_PATH_RE = /(?:^|[\\/])(?:private|private-signing|secrets|\.ssh|\.gnupg)(?:$|[\\/])/i;
 const SECRET_FRAGMENT_RE =
   /([?&]?(?:api[_-]?key|secret|passphrase|leaseToken|token|password|signature|private[_-]?key)["']?\s*[=:]\s*["']?)[^\s&,'")\}]+/gi;
@@ -59,7 +67,7 @@ function resolveStudioLabel() {
       if (doc?.version) return `v${doc.version}`;
     }
   } catch {}
-  return 'v1.8.0';
+  return 'v2.0.0';
 }
 
 function isCodeProject(dir) {
@@ -311,6 +319,20 @@ export function summarizeWorkspace(ws) {
           if (Array.isArray(arr)) lessonsCount = arr.length;
         } catch {}
       }
+      let lessonsSuffix = '';
+      if (lessonsApi) {
+        try {
+          const recent = lessonsApi.readRecentLessons(root, 10);
+          if (Number(recent?.totalCount || 0) > lessonsCount) lessonsCount = Number(recent.totalCount);
+          const formatted = lessonsApi.formatLessonsForSessionStart(root, 10);
+          if (formatted) lessonsSuffix = `\n${formatted}`;
+        } catch {}
+      }
+      let handoffSuffix = '';
+      const handoffCheck = validateSafeSubpath(root, '.audit/handoff-latest.md');
+      if (handoffCheck.allowed && handoffCheck.exists && handoffCheck.lst?.isFile()) {
+        handoffSuffix = '\n[Session Handoff] 检测到 .audit/handoff-latest.md，接手前请先读取以承接上轮上下文进度。';
+      }
       const cp = inspectLatestCheckpoint(root);
       const cpTag = cp.state === 'corrupt' || cp.state === 'legacy_mismatch' ? ' ⚠' : '';
       const studioLabel = resolveStudioLabel();
@@ -346,7 +368,7 @@ export function summarizeWorkspace(ws) {
           error: err instanceof Error ? err.message : String(err),
         });
       }
-      return `${cbPrefix}${baselinePrefix}[Studio Context Loaded] 项目「${scrubSummary(p.projectName || 'unknown', 60)}」(${root}) 已接入研发体系 ${studioLabel}。技术栈: ${(p.techStack || []).join('/') || '通用'}；验证技能: ${p.verifySkill?.skillMdRel || '见 .agents/'}；历史经验数: ${lessonsCount}；检查点${cpTag}: ${cp.summary}${gateNote}。开工请直接读项目 AGENTS.md/CLAUDE.md 与 .agents/studio-project.json，无需让老板复述背景。`;
+      return `${cbPrefix}${baselinePrefix}[Studio Context Loaded] 项目「${scrubSummary(p.projectName || 'unknown', 60)}」(${root}) 已接入研发体系 ${studioLabel}。技术栈: ${(p.techStack || []).join('/') || '通用'}；验证技能: ${p.verifySkill?.skillMdRel || '见 .agents/'}；历史经验数: ${lessonsCount}；检查点${cpTag}: ${cp.summary}${gateNote}。开工请直接读项目 AGENTS.md/CLAUDE.md 与 .agents/studio-project.json，无需让老板复述背景。${handoffSuffix}${lessonsSuffix}`;
     } catch {
       return `[Studio Context Warning] 项目 (${root}) 的 .agents/studio-project.json 无法解析，开工请先检查配置文件。`;
     }
@@ -416,13 +438,8 @@ function main() {
 function isMainEntry(metaUrl) {
   if (!process.argv[1]) return false;
   const norm = (p) => {
-    let resolved = resolve(p);
-    try {
-      resolved = realpathSync(resolved);
-    } catch {
-      resolved = resolve(p);
-    }
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    const r = realpathSafe(p);
+    return process.platform === 'win32' ? r.toLowerCase() : r;
   };
   return norm(process.argv[1]) === norm(fileURLToPath(metaUrl));
 }

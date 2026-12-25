@@ -73,6 +73,7 @@ function backupCurrentEnvironment(paths) {
   recordFile('tools/studio-project-bootstrap.mjs', join(paths.toolsDir, 'studio-project-bootstrap.mjs'));
   recordFile('tools/studio-session-start-hook.mjs', join(paths.toolsDir, 'studio-session-start-hook.mjs'));
   recordFile('tools/studio-delivery-gate-hook.mjs', join(paths.toolsDir, 'studio-delivery-gate-hook.mjs'));
+  recordFile('tools/studio-probes.mjs', join(paths.toolsDir, 'studio-probes.mjs'));
   recordFile('tools/studio-universal-guard.mjs', join(paths.toolsDir, 'studio-universal-guard.mjs'));
   for (const rf of RECOMMENDED_RULES) {
     recordFile(`rules/${rf}`, join(paths.rulesDir, rf));
@@ -167,6 +168,10 @@ export async function runInstall(options = {}) {
     copyFileSync(
       join(paths.srcGlobalDir, 'tools', 'studio-delivery-gate-hook.mjs'),
       join(paths.toolsDir, 'studio-delivery-gate-hook.mjs'),
+    );
+    copyFileSync(
+      join(paths.srcGlobalDir, 'tools', 'studio-probes.mjs'),
+      join(paths.toolsDir, 'studio-probes.mjs'),
     );
     if (existsSync(join(paths.srcGlobalDir, 'tools', 'studio-universal-guard.mjs'))) {
       copyFileSync(

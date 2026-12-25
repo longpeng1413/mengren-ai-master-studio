@@ -2,6 +2,48 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v2.0.0] - 2026-12-25（微内核自治研发操作系统彻底重构：核心 25 模块 16,710 行瘦身 44.0% + 9 合 3 硬底线 + Quick/Release 双轨与三层指纹隔离 + 连败 2 次早停与合法阻塞直通车 + 内置 `studio-probes` 四模标准探针 + 零摩擦红→绿自动经验沉淀 & `.audit/handoff-latest.md` 断点接力 + 76/76 官方回归 + 验收机器人 C8 闭环，核心基线 `a1317d4c09e2`）
+
+### 核心插件基线重签（核心插件 53 文件纯 LF 冻结重签 · 官方回归 76/76 全绿）
+- **核心插件基线重签（53 文件，纯 LF，其中 51 个核心文件逐字节一致，2 个路径自适应文件）**：
+  - 整树 SHA-256：`a1317d4c09e22441646d8ada9c9d0e587d1e9e8111a4d45f05b4603c81afc7c4`（短指纹 `a1317d4c09e2`，承接 `v1.8.0` 基线 `c7edd7dcbfb5`）
+  - 核心引擎 `studio-engine.mjs` SHA-256：`f966954a72c45da6567d45786ab36a9f4f0c94ea37e1cf36756195b657e298af`（短指纹 `f966954a72c4`，284 行纯 CLI 调度与 API 出口；核心微内核 25 文件精确 **16,710 行**，较原 29,862 行瘦身 **44.0%**）
+  - 官方核心回归矩阵由 64 项升级至 **76 项（76/76 全绿）**：新增 `tests/v2-autonomy-and-probes.test.mjs` 12 项 v2.0.0 微内核自治、合法阻塞直通车、三层指纹隔离与 `studio-probes` 四模探针回归（0 fail / 0 skipped / 0 todo）。
+
+### 面向真实研发痛点的六大彻底架构手术（基于典型多端桌面/移动/插件实战项目集群 1,021 条真实决策日志审计驱动）
+针对早期单体架构在实际高频迭代中暴露出的“单体巨石维护难、日常单端改动也被跨端重门禁拖慢、修改测试脚本误伤产品回执、外部环境真阻塞反复触发 Stop 熔断、每个 GUI 项目重复手写像素/乱码探针、经验库依赖手工录入几乎空转”六大痛点，v2.0.0 完成了彻底的微内核重构：
+
+| 维度 | v1.8.0（重构前） | v2.0.0（彻底重构后） | 核心提升 |
+| :--- | :--- | :--- | :--- |
+| **核心代码体量与结构** | 2 个巨石单文件（总计 **29,862 行**） | 25 个高内聚微内核模块（16 `core/` + 5 `hooks/` + 1 `probes/` + 轻薄壳，精确 **16,710 行**） | **代码瘦身 44.0%**，防膨胀红线 `<= 17,900` 行入 C8 机器守卫 |
+| **门禁规则心智负担** | 9 项分散门禁叠加，小改动易连坐返工 | 收敛为 **3 道硬底线**（真运行与反假绿 4.0 / 源码冻结与三层指纹隔离 / 门禁 9 视觉目检与高危授权） | 防作弊零松动，日常迭代阻力骤降 |
+| **验证轨道与耗时** | 日常改码默认全端全编制重跑 | **Quick（默认单端 10~20 分钟真窗截图+零乱码） / Release（正式发版全端全编制）双轨制** | 日常交付提速，正式封版零降级 |
+| **指纹失效粒度** | 单一工作树指纹，改文档或测试脚本误废产品回执 | **三层指纹隔离**（`productCodeDigest` / `testScriptDigest` / `docsDigest`） | 调测试/改文档 0 连坐，改产品码 1 字节仍即刻作废 |
+| **异常重试与外部阻塞** | 易盲目重试死循环，合法阻塞易连撞 Stop 触发误熔断 | **连败 2 次早停** + **`report-blocker` 合法阻塞直通车**（真报错>=16字 + >=2选项免熔断，装病必拦） | 杜绝盲重试，外部真阻塞 0 误熔断 |
+| **GUI 探针与经验沉淀** | 各项目重复手写验图/乱码探针；手工经验沉淀偏重 | **内置 `studio-probes` 一行接入（file/cdp/adb/playwright）** + **红→绿自动写 `.audit/lessons.jsonl`** + `<=15` 行 `.audit/handoff-latest.md` | 新项目开箱即用，开窗自动注入最近 10 条避坑经验 |
+
+### 六大核心模块落地详情
+- **1. 微内核解耦与瘦身（`core/*` + `hooks/*` + `probes/*` + 轻薄外层壳）**：
+  - 将原 `studio-engine.mjs`（20,000+ 行）与 `studio-delivery-gate-hook.mjs`（9,000+ 行）彻底拆解为职责单一的微内核模块：`core/`（`blocker-circuit` / `collab-ledger` / `contract` / `delivery` / `fingerprint` / `fs-safety` / `lessons` / `mojibake-audit` / `qa-auditor` / `receipt` / `robot-registry` / `script-lint` / `shell-parse` / `surface` / `test-runners` / `visual-audit`）、`hooks/`（`gate-entry` / `pre-tool` / `post-tool` / `stop` / `run-verified`）与 `probes/gui-evidence.mjs`；
+  - `studio-engine.mjs` 瘦身为 284 行纯 CLI 调度与 API 出口，`02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs` 瘦身为 102 行动态加载壳，核心微内核 25 文件总代码量精确压至 **16,710 行**（较原 29,862 行瘦身 **44.0%**）。
+- **2. 9 合 3 硬底线 + Quick / Release 双轨 + 三层指纹隔离（`GateStateV4`）**：
+  - 日常开发默认运行 **Quick 单端轨道**（按优先级聚焦受影响主端，L2 单端改码由总管 + `pstack-builder` + `pstack-qa-monkey` 轻量三步完成，仍 100% 强制真窗截图 + 零乱码 + 门禁 9 目检）；
+  - 正式发版、`git push`/打 tag、跨多端发布或合同显式要求自动切入 **Release 全端轨道**，全受影响端 + 五岗全编制把关；
+  - `captureLayeredGitFingerprint` 按 `productCodeDigest` / `testScriptDigest` / `docsDigest` 三层隔离，修改测试脚本、机器人或文档绝不作废已绿产品回执。
+- **3. 连败 2 次早停 + 合法阻塞直通车（`report-blocker`）+ 孤儿进程清扫（`sweep-zombies`）**：
+  - `PreToolUse` 新增连败 2 次早停守卫：同一命令在产品代码与测试脚本零改动下连续失败 2 次即物理拦截第 3 次盲重试；
+  - 新增 `studio-engine.mjs report-blocker` 合法阻塞直通车：遇 `ENV_FAILURE` / `MISSING_AUTH_OR_CREDENTIAL` / `HUMAN_DECISION_REQUIRED` / `CONSECUTIVE_FAILURE_ESCALATION` 时附真实报错证据（`>=16` 字）与 `>=2` 个选项即可免触发 Stop 熔断直接向老板汇报；严防无证据装病、严禁存在未验桌面交付或抢跑宣称完工时绕过；
+  - 新增 `studio-engine.mjs sweep-zombies` 安全清理当前工作区白名单内的超时孤儿测试进程（自动保护祖先链）。
+- **4. 内置 `studio-probes` 四模 GUI 标准探针库（全局安装 & 10 宿主同步）**：
+  - 新增 `probes/gui-evidence.mjs` 与全局轻薄入口 `02-全局自动化配套层/tools/studio-probes.mjs`，支持 `file` / `cdp` / `adb` / `playwright` 四种模式一行抓拍并输出符合反假绿 4.0 标准的 QA JSON、零依赖 PNG/JPEG/WebP 像素验图、可见文本四类乱码审计与 `STUDIO_QA_REPORT=` 标记；
+  - `scripts/install.mjs` / `uninstall.mjs` / `verify-install.mjs` / `install-universal.mjs` 全面纳入 `studio-probes.mjs` 的安装拷贝、备份回滚、语法/导出校验与 Claude 同步。
+- **5. 零摩擦红→绿自动经验沉淀（`.audit/lessons.jsonl`）& 极简断点接力（`.audit/handoff-latest.md`）**：
+  - `PostToolUse` 与 `--run-verified` 在测试/验收从红灯修回绿灯时自动提炼去重经验卡追加至 `.audit/lessons.jsonl`，下次开窗由 `SessionStart` 注入最近 10 条历史避坑提示，并新增 `studio-engine.mjs lessons` 查询命令；
+  - `PostToolUse` 持续跟踪工具调用、读图数与会话体积，偏重时自动写入 `<=15` 行的 `.audit/handoff-latest.md`，新窗口由 `SessionStart` 自动提示承接。
+- **6. 跨宿主门禁 9 修复（Blocker 1）与本仓全功能检测机器人 C8 扩充**：
+  - 修复 `scripts/install-universal.mjs` 中 Claude `PostToolUse` hooks `matcher`，补齐 `read_file|view_file|Read`，确保 Claude Code 宿主下门禁 9 视觉目检闭环 100% 生效；
+  - `scripts/full-accept-robot.mjs` 新增 **`C8_v2_autonomy_probes_and_bloat_guard`** 真进程闭环用例（核心行数 `<= 17,900` 防膨胀守卫、`studio-probes.mjs` 正常/乱码/黑屏 CLI 实测、三层指纹隔离不连坐产品回执、合法阻塞直通车 3 次暂停 0 误熔断且装病被拦截、红→绿自动经验沉淀与 `SessionStart` 注入），全仓文档与离线/在线交互手册同步升级至 `v2.0.0`。
+
 ## [v1.8.0] - 2026-12-25（反假绿 4.0 全栈视觉与零乱码硬锁：GUI 真窗实见 + 零依赖像素验图 + UTF-8/GBK 逆向乱码审计 + `schema: 5` 视觉防伪回执 + 门禁 9 视觉目检闭环 + 64/64 官方回归 + 21 组反假绿 4.0 红队回归，核心基线 `c7edd7dcbfb5`）
 
 ### 核心升级（核心插件 30 文件纯 LF 冻结重签 · 官方回归 64/64 全绿 + `anti-fake-green-v4` 21 组红队回归 + `delivery-gate-hook` 51 组红队回归 + 全仓 7 套件 `npm test` 113/113 全绿）

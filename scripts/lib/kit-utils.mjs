@@ -15,16 +15,16 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const PLUGIN_VERSION = '1.8.0';
+export const PLUGIN_VERSION = '2.0.0';
 export const EXPECTED_TREE_SHA =
-  'c7edd7dcbfb5d3e2d74ebdc28f7133922e0868d8e0c9ef82a8da7f868af2f271';
+  'a1317d4c09e22441646d8ada9c9d0e587d1e9e8111a4d45f05b4603c81afc7c4';
 export const PLUGIN_SHORT_ID = EXPECTED_TREE_SHA.slice(0, 12);
 export const PLUGIN_DIR_NAME = `01-核心毕业插件-${PLUGIN_SHORT_ID}`;
 export const APPROVED_MANIFEST_NAME = `approved-plugin-files-sha256-${PLUGIN_SHORT_ID}.json`;
 export const EXPECTED_ENGINE_SHA =
-  '882fba01074a15ac576cecf488f1af0220eb9a17f4f75283aebe008deaf26d66';
-export const EXPECTED_PLUGIN_FILE_COUNT = 30;
-export const EXPECTED_OFFICIAL_TEST_COUNT = 64;
+  'f966954a72c45da6567d45786ab36a9f4f0c94ea37e1cf36756195b657e298af';
+export const EXPECTED_PLUGIN_FILE_COUNT = 53;
+export const EXPECTED_OFFICIAL_TEST_COUNT = 76;
 export const ORIGINAL_ADMIN_PLUGIN_DIR =
   'C:\\Users\\Administrator\\.gemini\\config\\plugins\\mengren-master-studio';
 export const HOOK_KEY_NAME = 'mengren-studio-session-context';
@@ -33,6 +33,16 @@ export const MANAGED_HOOK_KEYS = [HOOK_KEY_NAME, DELIVERY_GATE_HOOK_KEY_NAME];
 export const PATH_ADAPTABLE_FILES = new Set([
   'hooks/hooks.json',
   'skills/pstack-audit-log/SKILL.md',
+]);
+export const OPEN_SOURCE_PRIVACY_PATTERNS = Object.freeze([
+  { name: 'WINDOWS_ADMIN_PATH', re: /C:(?:\\+|\/)Users(?:\\+|\/)Administrator/i },
+  { name: 'HARDCODED_WIN_USER_PATH', re: /[A-Z]:(?:\\+|\/)Users(?:\\+|\/)[A-Za-z0-9._-]+/i },
+  { name: 'PRIVATE_PROJECTS', re: /猛人看盘|猛人输入法|猛人学习|猛人快传|猛人灵修|喜悦之道|峰级线/i },
+  { name: 'PRIVATE_DIR', re: /mengren(?:\\+|\/)private/i },
+  { name: 'PRIVATE_DRIVES', re: /[DE]:(?:\\+|\/)(?:猛人|mengren-(?!ai-master-studio)|交易指标)/i },
+  { name: 'SECRET_TOKEN', re: /\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z\-_]{30,})\b/ },
+  { name: 'PERSONAL_EMAIL', re: /[a-zA-Z0-9._%+-]+@(?:qq|163|126|gmail|outlook|hotmail)\.com/i },
+  { name: 'PRIVATE_DOMAIN_TERMS', re: /\b(?:23m|5h|secbars?)\b/i },
 ]);
 
 export function sha256Buf(buf) {

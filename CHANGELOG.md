@@ -2,6 +2,26 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v1.7.3] - 2026-12-25（5 项跨平台防误杀根治 + 零代码改动纯发版同 `treeDigest` 直通复用 & 按端候选构建隔离 + `V173-1 ~ V173-5` 红队回归扩至 51 组 + 全仓 92/92 回归，核心插件基线维持 `v1.7.1 / 0303bfa59f59`）
+
+### 核心升级（核心插件 30 文件纯 LF 冻结原件 0 字节不变 · 官方回归 57/57 全绿 + `delivery-gate-hook` 扩至 51 组红队回归 + 全仓 6 套件 `npm test` 92/92 全绿 + 机器人 `C4` 15 项真进程探针 7/7 全绿）
+- **核心插件冻结基线保持不变**：`01-核心毕业插件-0303bfa59f59/` 保持 0 字节改动（30 文件纯 LF，整树 SHA-256 `0303bfa59f59257d2dc48691936338cf71b18b6b7af4f0d1349b46c1b7bf679b`，核心引擎 `studio-engine.mjs` 指纹 `35d42965513e`）。
+- **1. 跨平台历史失败证据精准隔离（`detectEvidenceFilePlatforms`）**：
+  - 实施三层精准判定：结构化 `platform` / `coveredPlatforms` 权威优先早退，正文兜底剥离 `tauri.localhost` URL 并启用标识符词边界保护，彻底根治单端安卓失败报告（含 `tauri.localhost` 与 `totalObservedBackendReqs`）误连坐桌面端与服务端导致反复重跑。
+- **2. 构建自动生成目录精确排除（`isBuildGeneratedPath`）**：
+  - 精确排除 `src-tauri/gen/android/` 下 `build.gradle.kts` / `tauri.properties` / `gradle.properties` / `assets/` / `jniLibs/` 及 `schemas/`、`target/` 等构建自动生成物，同时 **100% 保留**人工维护的 `*.kt` / `*.java` / `AndroidManifest.xml` / `tauri*.conf.json` / `apps/android/build.gradle.kts`，彻底根治打正式包误触发 `codeMutatedAt` 清空全部已过验收。
+- **3. 只读进程/文件状态查询免误判 + 封堵子表达式/ScriptBlock 绕过**：
+  - 放行 `Get-Process` / `Get-CimInstance` / `Get-Item` / `Test-Path` / `ps` / `tasklist` 等只读查询命令免误拦为正式发版；
+  - 同步在 `unwrapSubshellCommands` 递归展开单引号外 `$(...)` 与 `iex`，并 100% 拦截含 ScriptBlock `{ ... }` 的 `Where-Object` / `Select-Object` 绕过。
+- **4. `SHELL_TAMPER_GATE_EVIDENCE` 写入目标精准绑定（`detectShellProtectedWriteTamper`）**：
+  - 基于叶子段展开与跨段变量追踪，仅拦截真正写入、删除或移动受保护证据或钩子配置的命令，彻底消除普通临时日志重定向（`> $env:TEMP/*.log`）与合法验证传参（`--out .audit/evidence/*.json`）的大量误杀；同时对未证明安全的动态写入路径保持 Fail-Closed 100% 拦截。
+- **5. 零代码改动纯发版同 `treeDigest` 直通复用 & 按端候选构建隔离（`isZeroDiffVerifiedReleaseEligible` + `lastCandidateBuildAtByPlatform`）**：
+  - 7 项硬锁全满足且各端 `schema: 4` 防伪回执 `treeDigest` 与当前工作树 100% 一致时，零代码改动纯发版直通复用免重开子代理重跑全量验收；
+  - 候选构建时间戳按端隔离（`lastCandidateBuildAtByPlatform`），单端重编候选包不再误伤其他端有效回执；源码改动 1 字节或产物哈希漂移仍 100% 强拦。
+- **回归与全功能检测机器人同步升级**：
+  - `tests/delivery-gate-hook.test.mjs` 新增 `V173-1 ~ V173-5` 五组红队渗透与防误杀回归（全套件扩至 **51 组**，全仓 6 套件 `npm test` **92/92 全绿**）；
+  - 本仓全功能检测机器人 `scripts/full-accept-robot.mjs` `C4` 增至 **15 项**真进程探针断言（7/7 全绿），并同步重签全仓文档、离线/在线单源 HTML 手册与权威校验清单。
+
 ## [v1.7.2] - 2026-12-24（按端熔断 `schema: 2` 强制防伪签名 + 纯 `server` 单端分层放行解死锁 + 5 项红队绕过根治与 N7～N11 回归单测 + `PostToolUse`/时间戳根治，核心插件基线维持 `v1.7.1 / 0303bfa59f59`）
 
 ### 核心升级（核心插件 30 文件纯 LF 冻结原件 0 字节不变 · 官方回归 57/57 全绿 + `delivery-gate-hook` 扩至 46 组红队回归 + 7 项真进程机器人闭环）

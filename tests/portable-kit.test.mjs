@@ -269,7 +269,7 @@ test('7. v1.4.0 物理分权/六位一体播报/引擎CLI 与 HTML 手册完整�
   assert.match(readme, /v1\.4\.1/);
   assert.ok(readme.includes(PLUGIN_SHORT_ID));
   assert.match(readme, /六位一体实名播报/);
-  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '1.7.2');
+  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '1.7.3');
   assert.equal(PLUGIN_VERSION, '1.7.1');
   assert.equal(EXPECTED_OFFICIAL_TEST_COUNT, 57);
 });
@@ -536,17 +536,26 @@ test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校�
   }
 
   const bootstrapCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-project-bootstrap.mjs'), 'utf8');
-  assert.ok(bootstrapCode.includes("STUDIO_VERSION_LABEL = 'v1.7.2'"));
+  assert.ok(bootstrapCode.includes("STUDIO_VERSION_LABEL = 'v1.7.3'"));
   assert.ok(bootstrapCode.includes('resolveCurrentStudioBaselineId()'));
   assert.ok(bootstrapCode.includes('parseCargoWorkspaceMembers'));
   const { resolveCurrentStudioBaselineId } = await import('../02-全局自动化配套层/tools/studio-project-bootstrap.mjs');
   assert.equal(resolveCurrentStudioBaselineId(), PLUGIN_SHORT_ID);
 
   const sessionHookCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-session-start-hook.mjs'), 'utf8');
-  assert.ok(sessionHookCode.includes("'v1.7.2'"));
+  assert.ok(sessionHookCode.includes("'v1.7.3'"));
 
   const gateHookCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs'), 'utf8');
   assert.ok(gateHookCode.includes('extractExplicitOutputPathsFromCommand'));
+  for (const sym of [
+    'detectEvidenceFilePlatforms',
+    'isBuildGeneratedPath',
+    'detectShellProtectedWriteTamper',
+    'isZeroDiffVerifiedReleaseEligible',
+    'lastCandidateBuildAtByPlatform',
+  ]) {
+    assert.ok(gateHookCode.includes(sym), `studio-delivery-gate-hook.mjs 缺少 v1.7.3 核心导出/字段: ${sym}`);
+  }
 
   const readme = readFileSync(join(KIT_ROOT, 'README.md'), 'utf8');
   const html = readFileSync(
@@ -557,8 +566,8 @@ test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校�
     ['README.md', readme],
     ['权威 HTML 手册', html],
   ]) {
-    for (const token of ['v1.6.0', '30', 'Cargo Workspace', 'DEFERRED', '反假绿 2.0', PLUGIN_SHORT_ID]) {
-      assert.ok(content.includes(token), `${label} 缺少 v1.6.0 必含标识: ${token}`);
+    for (const token of ['v1.6.0', 'v1.7.3', '51 组', 'treeDigest', '30', 'Cargo Workspace', 'DEFERRED', '反假绿 2.0', PLUGIN_SHORT_ID]) {
+      assert.ok(content.includes(token), `${label} 缺少 v1.6.0/v1.7.3 必含标识: ${token}`);
     }
   }
 });

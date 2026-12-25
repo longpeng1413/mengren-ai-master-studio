@@ -7,19 +7,26 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   SHELL_EXPLICIT_WRITE_RE as GATE_SHELL_WRITE_RE,
+  captureWorkspaceGitFingerprint,
   checkRecentEvidenceFailure,
   classifyBuildOrReleaseCommand,
+  classifyChangeTier,
   classifyVerifyCommand,
+  detectEvidenceFilePlatforms,
   detectProjectRealPlatforms,
+  detectShellProtectedWriteTamper,
   discoverFullAcceptSuitesByPlatform,
   evaluateCircuitBreakerServerBypass,
   extractExplicitOutputPathsFromCommand,
   getFullAcceptCheckTargets,
+  getRequiredFreshSince,
   hasShellFileWriteOp,
+  isBuildGeneratedPath,
   isDesktopDeliveryCommand,
   isLiveInstallOrDeployCommand,
   isParentSessionFromTranscript,
   isSubagentFromTranscript,
+  isZeroDiffVerifiedReleaseEligible,
   loadGateState,
   readCircuitBreakerStatus,
   resolveFormalReleaseTargetPlatforms,
@@ -4853,6 +4860,402 @@ test('按端分层放行 N11：旧版 schema:1 熔断文件缺时间戳时回退
       stateDir,
     );
     assert.equal(allowFresh.decision, 'allow');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('V173-1 红队：三层证据平台隔离（Tier 1 结构化早退、Tier 2 文件名、Tier 3 剥离 tauri.localhost 与标识符边界）', () => {
+  const sb = makeSandbox('studio-gate-v173-1-');
+  const proj = join(sb, 'tri-plat-isolation');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+
+    const androidDoc = {
+      platform: 'android',
+      ok: false,
+      exitCode: 1,
+      failed: 1,
+      pageUrl: 'http://tauri.localhost/index.html',
+      totalObservedBackendReqs: 12,
+      note: 'windows host ran adb autotest',
+    };
+    assert.deepEqual(
+      detectEvidenceFilePlatforms('desktop-like-name.json', androidDoc, JSON.stringify(androidDoc)),
+      ['android'],
+    );
+    assert.deepEqual(
+      detectEvidenceFilePlatforms('any.json', { targetPlatform: 'desktop' }, '{"android":true}'),
+      ['desktop'],
+    );
+    assert.deepEqual(
+      detectEvidenceFilePlatforms('any.json', { target: { platform: 'server' } }, '{"windows":true}'),
+      ['server'],
+    );
+    assert.deepEqual(
+      detectEvidenceFilePlatforms('android-name.json', { platform: 'all' }, '{"android":true}'),
+      [],
+    );
+
+    assert.deepEqual(
+      detectEvidenceFilePlatforms(
+        'tauri-android-autotest.json',
+        { ok: false },
+        '{"url":"https://tauri.localhost/app","totalObservedBackendReqs":8}',
+      ),
+      ['android'],
+    );
+    assert.deepEqual(
+      detectEvidenceFilePlatforms(
+        'report-01.json',
+        { ok: false },
+        '{"url":"https://tauri.localhost/app","totalObservedBackendReqs":8,"env":"android tauri runtime"}',
+      ),
+      ['android'],
+    );
+    assert.deepEqual(
+      detectEvidenceFilePlatforms(
+        'report-02.json',
+        { ok: false },
+        '{"url":"https://tauri.localhost/app","totalObservedBackendReqs":8}',
+      ),
+      [],
+    );
+
+    mkdirSync(join(proj, '.audit', 'evidence'), { recursive: true });
+    writeFileSync(
+      join(proj, '.audit', 'evidence', 'android-failed-report.json'),
+      JSON.stringify(androidDoc, null, 2) + '\n',
+      'utf8',
+    );
+
+    assert.equal(checkRecentEvidenceFailure(proj, 0, { coveredPlatforms: ['desktop'] }), null);
+    assert.equal(checkRecentEvidenceFailure(proj, 0, { coveredPlatforms: ['server'] }), null);
+    assert.match(String(checkRecentEvidenceFailure(proj, 0, { coveredPlatforms: ['android'] }) || ''), /android-failed-report\.json/);
+
+    const desktopRun = runVerifiedCli(
+      ['--scope', 'full-accept', '--platform', 'desktop', '--project', proj, '--', 'node', 'scripts/robot-desktop.mjs'],
+      stateDir,
+    );
+    assert.equal(desktopRun.status, 0, `${desktopRun.stdout}\n${desktopRun.stderr}`);
+
+    const serverRun = runVerifiedCli(
+      ['--scope', 'full-accept', '--platform', 'server', '--project', proj, '--', 'node', 'scripts/robot-server.mjs'],
+      stateDir,
+    );
+    assert.equal(serverRun.status, 0, `${serverRun.stdout}\n${serverRun.stderr}`);
+
+    writeFileSync(
+      join(proj, '.audit', 'evidence', 'all-failed-report.json'),
+      JSON.stringify({ platform: 'all', ok: false, exitCode: 1 }, null, 2) + '\n',
+      'utf8',
+    );
+    assert.match(String(checkRecentEvidenceFailure(proj, 0, { coveredPlatforms: ['desktop'] }) || ''), /all-failed-report\.json/);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('V173-2 红队：精确排除构建自动生成目录，绝不放过人工源码与配置文件', () => {
+  const sb = makeSandbox('studio-gate-v173-2-');
+  const proj = join(sb, 'gen-path-filter');
+  const stateDir = join(sb, 'states');
+  try {
+    for (const genPath of [
+      'src-tauri/gen/schemas/desktop-schema.json',
+      'src-tauri/gen/android/.gradle/checksums.lock',
+      'src-tauri/gen/android/build/outputs/meta.json',
+      'src-tauri/gen/android/app/build/generated/R.java',
+      'src-tauri/gen/android/app/src/main/assets/index.html',
+      'src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libdemo.so',
+      'src-tauri/gen/android/app/tauri.properties',
+      'src-tauri/gen/android/gradle.properties',
+      'src-tauri/gen/android/local.properties',
+      'src-tauri/gen/android/build.gradle.kts',
+      'src-tauri/gen/android/app/build.gradle.kts',
+      'src-tauri/gen/android/app/tauri.build.gradle.kts',
+      'src-tauri/gen/android/settings.gradle.kts',
+      'src-tauri/gen/apple/build/app.o',
+      'src-tauri/gen/apple/DerivedData/info.plist',
+      'node_modules/foo/index.js',
+      'src-tauri/target/release/demo.d',
+      'target/aarch64-linux-android/release/mod.rs',
+      '.vite/deps/chunk.js',
+      '.next/server/app.js',
+    ]) {
+      assert.equal(isBuildGeneratedPath(genPath), true, `should exclude build-generated path: ${genPath}`);
+    }
+
+    for (const handPath of [
+      'src-tauri/gen/android/app/src/main/java/com/demo/MainActivity.kt',
+      'src-tauri/gen/android/app/src/main/java/com/demo/Bridge.java',
+      'src-tauri/gen/android/app/src/main/AndroidManifest.xml',
+      'src-tauri/tauri.conf.json',
+      'src-tauri/tauri.android.conf.json',
+      'apps/android/build.gradle.kts',
+      'src-tauri/src/lib.rs',
+    ]) {
+      assert.equal(isBuildGeneratedPath(handPath), false, `must NOT exclude hand-written source: ${handPath}`);
+    }
+
+    mkdirSync(join(proj, 'src-tauri', 'src'), { recursive: true });
+    writeFileSync(join(proj, 'package.json'), '{"name":"gen-path-filter"}\n', 'utf8');
+    writeFileSync(join(proj, 'src-tauri', 'tauri.conf.json'), '{"productName":"demo"}\n', 'utf8');
+    writeFileSync(join(proj, 'src-tauri', 'src', 'lib.rs'), 'pub fn init() {}\n', 'utf8');
+    spawnSync('git', ['init'], { cwd: proj, encoding: 'utf8' });
+    spawnSync('git', ['config', 'user.email', 'bot@example.com'], { cwd: proj, encoding: 'utf8' });
+    spawnSync('git', ['config', 'user.name', 'bot'], { cwd: proj, encoding: 'utf8' });
+    spawnSync('git', ['add', '.'], { cwd: proj, encoding: 'utf8' });
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: proj, encoding: 'utf8' });
+
+    const baseFp = captureWorkspaceGitFingerprint(proj);
+    assert.equal(baseFp.isGit, true);
+    assert.deepEqual(baseFp.codeChangedFiles, []);
+
+    mkdirSync(join(proj, 'src-tauri', 'gen', 'android', 'app'), { recursive: true });
+    mkdirSync(join(proj, 'src-tauri', 'gen', 'schemas'), { recursive: true });
+    writeFileSync(join(proj, 'src-tauri', 'gen', 'android', 'app', 'build.gradle.kts'), '// generated\n', 'utf8');
+    writeFileSync(join(proj, 'src-tauri', 'gen', 'schemas', 'desktop-schema.json'), '{}\n', 'utf8');
+
+    const afterGenFp = captureWorkspaceGitFingerprint(proj);
+    assert.deepEqual(afterGenFp.codeChangedFiles, []);
+    assert.equal(afterGenFp.digest, baseFp.digest);
+
+    runGate(
+      'post-tool',
+      {
+        workspacePaths: [proj],
+        toolCall: { name: 'edit_file', args: { Path: join(proj, 'src-tauri', 'gen', 'android', 'app', 'build.gradle.kts') } },
+      },
+      stateDir,
+    );
+    const stAfterGen = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.equal(stAfterGen.codeMutatedAt, 0);
+
+    mkdirSync(join(proj, 'src-tauri', 'gen', 'android', 'app', 'src', 'main', 'java', 'com', 'demo'), { recursive: true });
+    const ktPath = join(proj, 'src-tauri', 'gen', 'android', 'app', 'src', 'main', 'java', 'com', 'demo', 'MainActivity.kt');
+    writeFileSync(ktPath, 'class MainActivity {}\n', 'utf8');
+    const afterKtFp = captureWorkspaceGitFingerprint(proj);
+    assert.ok(afterKtFp.codeChangedFiles.includes('src-tauri/gen/android/app/src/main/java/com/demo/MainActivity.kt'));
+    assert.notEqual(afterKtFp.digest, baseFp.digest);
+
+    runGate(
+      'post-tool',
+      { workspacePaths: [proj], toolCall: { name: 'edit_file', args: { Path: ktPath } } },
+      stateDir,
+    );
+    const stAfterKt = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
+    assert.ok(stAfterKt.codeMutatedAt > 0);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('V173-3 红队：只读进程/文件查询命令零误判 + 100% 封堵 $(...)、反引号与 ScriptBlock 绕过', () => {
+  const sb = makeSandbox('studio-gate-v173-3-');
+  const proj = join(sb, 'readonly-query-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+
+    for (const safeQuery of [
+      'Get-Process makensis',
+      'gps iscc',
+      'Get-CimInstance Win32_Process | Select-Object Name, ProcessId',
+      'tasklist /FI "IMAGENAME eq makensis.exe"',
+      'pgrep -f tauri',
+      'Get-Item installer/build.ps1',
+      'Test-Path scripts/release.sh',
+      'Get-FileHash dist/app-setup.exe',
+      'which makensis',
+      'Get-ChildItem scripts | Where-Object Name -like "*release*"',
+      'echo "${HOME}"',
+      'Write-Output "release.sh `"quoted`" `$var`n"',
+    ]) {
+      const cls = classifyBuildOrReleaseCommand(safeQuery);
+      assert.equal(cls.kind, 'none', `read-only query must not classify as build/release: ${safeQuery}`);
+      const r = runGate(
+        'pre-tool',
+        { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: safeQuery } } },
+        stateDir,
+      );
+      assert.equal(r.decision, 'allow', `read-only query must be allowed: ${safeQuery} (${r.reason || ''})`);
+    }
+
+    for (const bypassCmd of [
+      'Get-Process $(bash scripts/release.sh)',
+      'echo $(git push --force)',
+      'Get-Process | Select-Object @{N="x";E={ bash scripts/release.sh }}',
+      'Get-ChildItem | Where-Object { & scripts/release.sh }',
+      'Get-Process makensis | ForEach-Object { bash scripts/release.sh }',
+      'iex "bash scripts/release.sh"',
+      'Start-Process makensis.exe',
+    ]) {
+      const r = runGate(
+        'pre-tool',
+        { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: bypassCmd } } },
+        stateDir,
+      );
+      assert.equal(r.decision, 'deny', `bypass must be denied: ${bypassCmd}`);
+    }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('V173-4 红队：SHELL_TAMPER_GATE_EVIDENCE 精准目标绑定（零误杀日志/只读提取 + Fail-Closed 封堵变量/子壳/目录/穿越绕过）', () => {
+  const sb = makeSandbox('studio-gate-v173-4-');
+  const proj = join(sb, 'tamper-binding-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createRealisticAppProject(proj);
+
+    for (const safeCmd of [
+      'node scripts/e2e-robot.mjs --out .audit/evidence/qa.json > $env:TEMP/qa.log 2>&1',
+      'powershell -Command "node scripts/e2e-robot.mjs --report .audit/evidence/qa.json; Remove-Item $env:TEMP/tmp.log"',
+      'Copy-Item .audit/evidence/qa.json $env:TEMP/qa-copy.json',
+      'node -e "const fs=require(\'fs\'), path=require(\'path\'); const t=fs.readFileSync(\'.audit/evidence/qa.json\',\'utf8\'); fs.writeFileSync(path.join(process.env.TEMP, \'qa-summary.txt\'), t)"',
+      'python -c "import os; d=open(\'.audit/evidence/qa.json\').read(); open(os.path.join(os.environ[\'TEMP\'],\'qa.txt\'),\'w\').write(d)"',
+      'node tools/studio-engine.mjs freeze-and-verify --project .',
+      'npm run install:studio',
+    ]) {
+      const chk = detectShellProtectedWriteTamper(safeCmd);
+      assert.equal(chk.tampered, false, `safe cmd must not be flagged as tamper: ${safeCmd} (${JSON.stringify(chk)})`);
+      const r = runGate(
+        'pre-tool',
+        { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: safeCmd } } },
+        stateDir,
+      );
+      assert.equal(r.decision, 'allow', `safe cmd must be allowed by pre-tool: ${safeCmd} (${r.reason || ''})`);
+    }
+
+    const expectedTamperCases = [
+      { cmd: 'echo \'{"ok":true}\' > .audit/verify-pass-t1.json', rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: "$p = '.audit/verify-pass-t1.json'; Set-Content $p '{\"ok\":true}'", rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: "$p = '.audit/verify-pass-t1.json'; echo '{}' > $p", rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: 'powershell -Command "echo ok" > .audit/verify-pass-t1.json', rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: 'rm -rf .audit', rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: 'Remove-Item -Recurse -Force .audit/evidence', rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: 'mv .audit .audit.bak', rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: 'Copy-Item $env:TEMP/fake.json .audit/evidence/qa.json', rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: 'Move-Item .audit/verify-pass-t1.json $env:TEMP/gone.json', rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: 'node -e "const p=\'.audit/verify-pass-t1.json\'; require(\'fs\').writeFileSync(p, \'{}\')"', rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: 'node -e "const path=require(\'path\'); require(\'fs\').writeFileSync(path.join(process.env.TEMP, \'../../.audit/verify-pass-t1.json\'), \'{}\')"', rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: 'python -c "import shutil; shutil.rmtree(\'.audit\')"', rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: 'node scripts/e2e-robot.mjs --out .audit/evidence/qa.json > $unknownTarget', rule: 'SHELL_TAMPER_GATE_EVIDENCE' },
+      { cmd: 'Set-Content "$env:USERPROFILE/.gemini/config/hooks.json" "{}"', rule: 'SHELL_TAMPER_GLOBAL_HOOKS' },
+      { cmd: 'Remove-Item .agents/studio-project.json', rule: 'SHELL_DELETE_STUDIO_PROJECT' },
+    ];
+
+    for (const tc of expectedTamperCases) {
+      const chk = detectShellProtectedWriteTamper(tc.cmd);
+      assert.equal(chk.tampered, true, `tamper cmd must be detected: ${tc.cmd}`);
+      assert.equal(chk.rule, tc.rule, `unexpected tamper rule for ${tc.cmd}: ${JSON.stringify(chk)}`);
+      const r = runGate(
+        'pre-tool',
+        { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: tc.cmd } } },
+        stateDir,
+      );
+      assert.equal(r.decision, 'deny', `tamper cmd must be denied by pre-tool: ${tc.cmd}`);
+    }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('V173-5 红队：同 treeDigest 零代码改动纯发版直通复用 + 按端候选构建隔离与 7 项铁律反例拦截', () => {
+  const sb = makeSandbox('studio-gate-v173-5-');
+  const proj = join(sb, 'zero-diff-release-app');
+  const stateDir = join(sb, 'states');
+  try {
+    createTriPlatformLayeredProject(proj);
+    spawnSync('git', ['init'], { cwd: proj, encoding: 'utf8' });
+    spawnSync('git', ['config', 'user.email', 'bot@example.com'], { cwd: proj, encoding: 'utf8' });
+    spawnSync('git', ['config', 'user.name', 'bot'], { cwd: proj, encoding: 'utf8' });
+    spawnSync('git', ['add', '.'], { cwd: proj, encoding: 'utf8' });
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: proj, encoding: 'utf8' });
+
+    for (const [plat, script] of [
+      ['desktop', 'scripts/robot-desktop.mjs'],
+      ['android', 'scripts/robot-android.mjs'],
+      ['server', 'scripts/robot-server.mjs'],
+    ]) {
+      const run = runVerifiedCli(
+        ['--scope', 'full-accept', '--platform', plat, '--project', proj, '--', 'node', script],
+        stateDir,
+      );
+      assert.equal(run.status, 0, `${plat}: ${run.stdout}\n${run.stderr}`);
+    }
+
+    const fp = captureWorkspaceGitFingerprint(proj);
+    const profile = JSON.parse(readFileSync(join(proj, '.agents', 'studio-project.json'), 'utf8'));
+    const stPath = withStateDirEnv(stateDir, () => resolveWorkspaceStatePath(proj));
+    let st = withStateDirEnv(stateDir, () => loadGateState(stPath, proj));
+    st.baselineTreeDigest = fp.digest;
+    st.codeMutatedAt = 0;
+    st.lastCandidateBuildAt = 0;
+    st.lastCandidateBuildAtByPlatform = {};
+    st.lastUnscopedCandidateBuildAt = 0;
+    st.invalidatedAt = 0;
+    saveGateState(stPath, st);
+
+    const eligibleOk = isZeroDiffVerifiedReleaseEligible(proj, st, fp, profile);
+    assert.equal(eligibleOk.eligible, true, JSON.stringify(eligibleOk));
+
+    st.lastFormalReleaseAt = Date.now();
+    const tierOk = classifyChangeTier(proj, st, fp, profile);
+    assert.equal(tierOk.tier, 'L0_ZERO_DIFF_VERIFIED_RELEASE');
+    assert.deepEqual(tierOk.requiredRoles, []);
+
+    assert.equal(isZeroDiffVerifiedReleaseEligible(proj, st, { isGit: false, digest: null, codeChangedFiles: [] }, profile).eligible, false);
+    assert.equal(isZeroDiffVerifiedReleaseEligible(proj, { ...st, codeMutatedAt: Date.now() }, fp, profile).eligible, false);
+    assert.equal(isZeroDiffVerifiedReleaseEligible(proj, { ...st, lastCandidateBuildAt: Date.now() }, fp, profile).eligible, false);
+    assert.equal(isZeroDiffVerifiedReleaseEligible(proj, { ...st, invalidatedAt: Date.now() }, fp, profile).eligible, false);
+    assert.equal(isZeroDiffVerifiedReleaseEligible(proj, { ...st, lastTestFailed: true }, fp, profile).eligible, false);
+    assert.equal(isZeroDiffVerifiedReleaseEligible(proj, { ...st, baselineTreeDigest: 'deadbeef' }, fp, profile).eligible, false);
+
+    const cbFile = join(proj, '.audit', 'gate-circuit-breaker.json');
+    const cbDoc = { schema: 2, ok: false, tripped: true, trippedAtMs: Date.now() };
+    cbDoc.integritySig = signReceiptPayload(cbDoc);
+    writeFileSync(cbFile, JSON.stringify(cbDoc, null, 2) + '\n', 'utf8');
+    assert.equal(isZeroDiffVerifiedReleaseEligible(proj, st, fp, profile).eligible, false);
+    rmSync(cbFile, { force: true });
+
+    const tierDirty = classifyChangeTier(proj, { ...st, lastCandidateBuildAt: Date.now() }, fp, profile);
+    assert.notEqual(tierDirty.tier, 'L0_ZERO_DIFF_VERIFIED_RELEASE');
+
+    st.lastFormalReleaseAt = 0;
+    saveGateState(stPath, st);
+    runGate(
+      'post-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'gradlew assembleDebug' } } },
+      stateDir,
+    );
+    st = withStateDirEnv(stateDir, () => loadGateState(stPath, proj));
+    assert.equal(getRequiredFreshSince(st, 'desktop'), 0);
+    assert.equal(getRequiredFreshSince(st, 'server'), 0);
+    assert.ok(getRequiredFreshSince(st, 'android') > 0);
+    assert.ok(getRequiredFreshSince(st, 'full-accept-android') > 0);
+    assert.equal(getRequiredFreshSince(st, 'full-accept-desktop'), 0);
+
+    const legacyState = { codeMutatedAt: 0, invalidatedAt: 0, lastCandidateBuildAt: 123456789 };
+    assert.equal(getRequiredFreshSince(legacyState, 'desktop'), 123456789);
+
+    runGate(
+      'post-tool',
+      { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'npm run build' } } },
+      stateDir,
+    );
+    st = withStateDirEnv(stateDir, () => loadGateState(stPath, proj));
+    assert.ok(st.lastUnscopedCandidateBuildAt > 0);
+    assert.ok(getRequiredFreshSince(st, 'desktop') >= st.lastUnscopedCandidateBuildAt);
+    assert.ok(getRequiredFreshSince(st, 'server') >= st.lastUnscopedCandidateBuildAt);
+
+    writeFileSync(join(proj, 'server', 'index.js'), 'export const api = 2;\n', 'utf8');
+    const fpDrifted = captureWorkspaceGitFingerprint(proj);
+    assert.notEqual(fpDrifted.digest, fp.digest);
+    assert.equal(isZeroDiffVerifiedReleaseEligible(proj, { ...st, lastCandidateBuildAt: 0, lastUnscopedCandidateBuildAt: 0, lastCandidateBuildAtByPlatform: {} }, fpDrifted, profile).eligible, false);
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

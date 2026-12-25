@@ -29,7 +29,7 @@ const FORMAL_ENGINE_PATH = join(
   'studio-engine.mjs',
 );
 
-const STUDIO_VERSION_LABEL = 'v1.7.2';
+const STUDIO_VERSION_LABEL = 'v1.7.3';
 const DEFAULT_STUDIO_BASELINE_ID = '0303bfa59f59';
 const MANAGED_START = '<!-- STUDIO_MANAGED_SECTION:START -->';
 const MANAGED_END = '<!-- STUDIO_MANAGED_SECTION:END -->';

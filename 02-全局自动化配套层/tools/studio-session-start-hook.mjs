@@ -59,7 +59,7 @@ function resolveStudioLabel() {
       if (doc?.version) return `v${doc.version}`;
     }
   } catch {}
-  return 'v1.7.2';
+  return 'v1.7.3';
 }
 
 function isCodeProject(dir) {

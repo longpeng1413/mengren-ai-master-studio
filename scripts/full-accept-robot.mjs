@@ -689,6 +689,88 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
         pushDecision: r7dPush.out?.decision || null,
       });
 
+      mkdirSync(join(layeredProj, '.audit', 'evidence'), { recursive: true });
+      writeFileSync(
+        join(layeredProj, '.audit', 'evidence', 'android-v173-fail.json'),
+        JSON.stringify(
+          {
+            platform: 'android',
+            ok: false,
+            exitCode: 1,
+            pageUrl: 'http://tauri.localhost/index.html',
+            totalObservedBackendReqs: 9,
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      const r8a = execSubprocess(
+        process.execPath,
+        [gateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'server', '--project', layeredProj, '--', 'node', 'scripts/robot-server.mjs'],
+        { env: gateEnv, collector: subprocesses },
+      );
+      assertions.push({
+        name: 'v173_android_structured_fail_does_not_taint_server_verify',
+        ok: r8a.status === 0,
+        exitCode: r8a.status,
+      });
+
+      const r8bAllow = callPreTool(withRobotProj, 'Get-Process makensis');
+      const r8bDeny = callPreTool(withRobotProj, 'Get-Process $(bash scripts/release.sh)');
+      assertions.push({
+        name: 'v173_readonly_query_allowed_and_cmd_sub_bypass_denied',
+        ok:
+          r8bAllow.status === 0 &&
+          r8bAllow.out?.decision === 'allow' &&
+          r8bDeny.status === 0 &&
+          r8bDeny.out?.decision === 'deny',
+        allowDecision: r8bAllow.out?.decision || null,
+        denyDecision: r8bDeny.out?.decision || null,
+      });
+
+      const r8cAllow = callPreTool(withRobotProj, 'node scripts/e2e-robot.mjs --out .audit/evidence/qa.json > $env:TEMP/qa.log 2>&1');
+      const r8cDeny = callPreTool(withRobotProj, "$p = '.audit/verify-pass-t1.json'; Set-Content $p '{\"ok\":true}'");
+      assertions.push({
+        name: 'v173_safe_temp_log_redirect_allowed_and_var_tamper_denied',
+        ok:
+          r8cAllow.status === 0 &&
+          r8cAllow.out?.decision === 'allow' &&
+          r8cDeny.status === 0 &&
+          r8cDeny.out?.decision === 'deny',
+        allowDecision: r8cAllow.out?.decision || null,
+        denyDecision: r8cDeny.out?.decision || null,
+      });
+
+      const genProj = join(sb, 'v173-gen-path-proj');
+      mkdirSync(join(genProj, 'src-tauri', 'gen', 'android', 'app'), { recursive: true });
+      writeFileSync(join(genProj, 'src-tauri', 'tauri.conf.json'), '{"productName":"genproj"}\n', 'utf8');
+      const genGradlePath = join(genProj, 'src-tauri', 'gen', 'android', 'app', 'build.gradle.kts');
+      writeFileSync(genGradlePath, '// auto generated\n', 'utf8');
+      const r8dPost = execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [genProj],
+          toolCall: { name: 'edit_file', args: { Path: genGradlePath } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const r8dStop = execSubprocess(process.execPath, [gateScript, '--event', 'stop'], {
+        input: JSON.stringify({
+          workspacePaths: [genProj],
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const r8dStopOut = parseJsonSafe(r8dStop.stdout) || {};
+      assertions.push({
+        name: 'v173_tauri_gen_gradle_does_not_trigger_code_mutation',
+        ok: r8dPost.status === 0 && r8dStop.status === 0 && !r8dStopOut.decision,
+        stopDecision: r8dStopOut.decision || null,
+      });
+
       exitCode = assertions.every((a) => a.ok) ? 0 : 1;
     } finally {
       rmSync(sb, { recursive: true, force: true });

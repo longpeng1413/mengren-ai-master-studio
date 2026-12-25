@@ -1,6 +1,6 @@
-# 老板极简派活、新项目自动初始化与跨模型统一制度（v1.7.2）
+# 老板极简派活、新项目自动初始化与跨模型统一制度（v1.7.3）
 
-本规则与全局插件 `mengren-master-studio`（v1.7.2 / 核心基线 v1.7.1 · `0303bfa59f59`）协同生效，适用于任意自研项目与任意模型切换场景：
+本规则与全局插件 `mengren-master-studio`（v1.7.3 / 核心基线 v1.7.1 · `0303bfa59f59`）协同生效，适用于任意自研项目与任意模型切换场景：
 
 1. **老板极简派活模式（默认全自动闭环 + 六位一体实名播报）**：
    - 老板只需用自然语言说明业务目标；AI 研发总管必须统筹五岗大师（总管 + 首席架构师 `pstack-architect` + 主力研发 `pstack-builder` + 毒舌代码洁癖 `pstack-comment-sicko` + 破坏狂质检 `pstack-qa-monkey`）与第 6 项确定性治理引擎（`studio-engine.mjs`）六位一体协同，自主走完理解目标 → 盘点项目与影响面 → 架构评审 → 最小根因修复 → 注释除草 → 独立质检与真实入口运行验证 → 回归固化 → 反事实经验沉淀 → 整单交付。
@@ -43,6 +43,12 @@
        - 连续 3 次相同门禁打回后第 4 次触发防死循环熔断交还人类，但**绝不清零任何脏态**，同步落盘带按端明细（`requiredPlatforms`/`failedPlatforms`/`passedPlatforms`/`pendingPlatforms`）与强制 `integritySig` 防伪签名的 `schema: 2` `.audit/gate-circuit-breaker.json`（父目录 `.audit` 非目录/符号链接、篡改 `tripped: false` 或剥离签名均 Fail-Closed 拦截；向下兼容旧版 `schema: 1` 并在缺时间戳时回退文件 `mtimeMs` 防旧回执洗白）；
        - **纯 `server` 单端分层放行解死锁**：当多端项目（如客户端依赖后端新接口）处于熔断期且仅客户端失败时，若单条纯 `server` 部署命令无搭便车拼接段、无命令替换（`$(...)`/反引号）与未引号重定向，且在**熔断触发之后**重跑 `server` 全功能检测机器人取得 `schema: 4` + `audit-qa-report` 0 违规绿灯且无更新的 `server` 失败证据，`PreToolUse` 允许先部署 `server` 端以解除“客户端依赖后端新接口”死锁，但**绝不删除或解除熔断文件**，装机部署、投桌面、多端发版、`git tag`/`git push`/`gh release` 与提前 `Stop` 仍全维死锁，直至全部端真正全绿通过 `Stop` 终审才自动解除熔断；
        - 熔断解除前 `SessionStart` 置顶红字告警并按端展示失败端/已绿端/待验端明细，严防静默跳过。
+     - **v1.7.3 五项防误杀根治与零代码改动纯发版同 `treeDigest` 直通复用**：
+       - **跨平台历史失败证据精准隔离（`detectEvidenceFilePlatforms`）**：结构化 `platform`/`coveredPlatforms` 权威优先早退，正文兜底剥离 `tauri.localhost` URL 并做标识符词边界保护，杜绝单端安卓失败报告误连坐桌面端与服务端；
+       - **构建自动生成目录精确排除（`isBuildGeneratedPath`）**：精确排除 `src-tauri/gen/android/` 下构建生成物及 `schemas/`、`target/` 等目录，同时 100% 保护人工维护源码与配置文件，避免打正式包误触发 `codeMutatedAt` 清空全部已过验收；
+       - **只读进程/文件状态查询免误判 + 封堵子表达式/ScriptBlock 绕过**：放行 `Get-Process`/`Get-CimInstance`/`Get-Item`/`Test-Path`/`ps`/`tasklist` 等只读查询免误拦为发版，同时递归展开单引号外 `$(...)`/`iex` 并拦截含 ScriptBlock `{ ... }` 的 `Where-Object`/`Select-Object` 绕过；
+       - **`SHELL_TAMPER_GATE_EVIDENCE` 写入目标精准绑定（`detectShellProtectedWriteTamper`）**：基于叶子段展开与跨段变量追踪，仅拦截真正写入/删除/移动受保护证据或钩子配置的命令，彻底消除普通临时日志重定向与合法 `--out` 验证传参误杀，对未证明安全的动态写入路径保持 Fail-Closed 100% 拦截；
+       - **零代码改动纯发版同 `treeDigest` 直通复用 & 按端候选构建隔离（`isZeroDiffVerifiedReleaseEligible` + `lastCandidateBuildAtByPlatform`）**：7 项硬锁全满足且各端 `schema: 4` 防伪回执 `treeDigest` 与当前工作树 100% 一致时，零代码改动纯发版免重开子代理重跑全量验收；单端重编候选包不误伤其他端有效回执；源码改 1 字节或产物哈希漂移仍 100% 强拦。
      - **反“挑软柿子”全集冷态铁律**：涉及切换、列表、多窗口、多周期、批量功能或卡顿排查时，严禁只挑 3～4 个已热缓存项敷衍报 OK；必须实测冷态全集、加载遮罩状态、多端所有受影响端最终可执行产物（非黑屏/非白屏）及零报错。
      - **v1.5.0 → v1.7.0 反假绿 3.0 确定性审计、零绕过 8 大硬锁、原生多端大仓治理与放水双单连坐闭环**：
        - **Fail-Closed 强制全功能检测机器人（`MISSING_FULL_ACCEPT_ROBOT`）**：任何应用项目未配备真实可用的全功能检测机器人（空配置、缺脚本、空壳脚本或套壳单测）时，打包、正式发版、装机部署（`adb install` / `winget` / `msiexec`）与投桌面物理锁死；

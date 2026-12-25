@@ -251,7 +251,7 @@ function buildHostRulesContent(sourceRoot, hostName) {
     `> - 确定性治理引擎路径：\`${enginePath}\``,
     `> - 五岗角色定义目录：\`${agentsDir}\``,
     `> - 六位一体实名播报与异常即红灯：总管统筹 + 架构/研发/洁癖/质检四岗实名派单回报 + 确定性引擎落盘；任何报错、强杀、超时或证据异常立即判定红灯，严禁瞒报或把未验证当通过。`,
-    `> - 反假绿确定性审计与总管二次核验红线：质检报告须经 \`studio-engine.mjs audit-qa-report\` 与 \`audit-verify-skill\` 静态扫描机械拦截探针失明、前置跳过、黑盒无轨迹、尾部停滞与早退采样，转报 PASS 前总管须亲自目检最差 Top 3 极值，发生放水事故按双单连坐同步修产品与修脚本。`,
+    `> - 反假绿 4.0 确定性审计与总管视觉目检红线：质检报告须经 \`studio-engine.mjs audit-qa-report\` 与 \`audit-verify-skill\` 静态扫描机械拦截探针失明、前置跳过、黑盒无轨迹、尾部停滞、早退采样、GUI 无头/无图盲跑、黑/白/纯色残图与 UTF-8/GBK 乱码，签发 \`schema: 5\` 视觉防伪回执并由研发总管或 QA 通过 \`read_file\` 完成门禁 9 视觉目检且核查最差 Top 3 极值，发生放水事故按双单连坐同步修产品与修脚本。`,
     '',
     coreRules,
   ].join('\n');
@@ -970,7 +970,7 @@ function buildWebPromptMarkdown({ coreRules, agents, skillSections, title, intro
     '',
     '- 每次跨岗执行须实名标注「总管统筹 / 架构·研发·洁癖·质检专家回报 / 确定性引擎落盘」。',
     '- 任何报错、强杀、超时、探针失败或校验缺失立即判定红灯，严禁瞒报或把未验证当通过。',
-    '- 质检报告须强制附带反假绿自证三栏（最差 Top 3 极值 + 探针自检 + 逐过程轨迹）并由 `studio-engine.mjs audit-qa-report` / `audit-verify-skill` 机械拦截假绿；总管转报 PASS 前须二次独立核验，放水事故一律双单连坐硬化。',
+    '- 质检报告须强制附带反假绿自证三栏（最差 Top 3 极值 + 探针自检 + 逐过程轨迹）与 GUI 真窗实见像素截图/零乱码文本审计，经 `studio-engine.mjs audit-qa-report` / `audit-verify-skill` 机械拦截假绿并签发 `schema: 5` 视觉防伪回执；总管转报 PASS 前须完成门禁 9 `read_file` 视觉目检与二次独立核验，放水事故一律双单连坐硬化。',
     '',
     '## 五岗专家视角（按需在单会话中切换扮演）',
     '',
@@ -1216,7 +1216,7 @@ if (isMainEntry(import.meta.url)) {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.help) {
       console.log([
-        '猛人大师研发工坊 · 全平台多软件一键安装器 (v1.7.3)',
+        '猛人大师研发工坊 · 全平台多软件一键安装器 (v1.8.0)',
         '用法: node scripts/install-universal.mjs [选项]',
         '  --action  install | status | uninstall | export-web (默认: install)',
         `  --target  auto | all | ${SUPPORTED_TARGETS.join(',')} (默认: auto 自动识别本机已装软件)`,

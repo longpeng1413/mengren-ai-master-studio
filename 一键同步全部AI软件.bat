@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 echo ========================================================================
-echo   猛人大师研发工坊 · 全平台多 AI 软件一键同步向导 (v1.7.3)
+echo   猛人大师研发工坊 · 全平台多 AI 软件一键同步向导 (v1.8.0)
 echo   支持: Antigravity / Claude Code / Codex / Cursor / DeepSeek Harness
 echo         Kimi / Trae CN / WorkBuddy AI / GitHub Copilot / 通用 .agents
 echo ========================================================================

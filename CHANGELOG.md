@@ -2,6 +2,29 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v1.8.0] - 2026-12-25（反假绿 4.0 全栈视觉与零乱码硬锁：GUI 真窗实见 + 零依赖像素验图 + UTF-8/GBK 逆向乱码审计 + `schema: 5` 视觉防伪回执 + 门禁 9 视觉目检闭环 + 64/64 官方回归 + 21 组反假绿 4.0 红队回归，核心基线 `c7edd7dcbfb5`）
+
+### 核心升级（核心插件 30 文件纯 LF 冻结重签 · 官方回归 64/64 全绿 + `anti-fake-green-v4` 21 组红队回归 + `delivery-gate-hook` 51 组红队回归 + 全仓 7 套件 `npm test` 113/113 全绿）
+- **核心插件基线重签（30 文件，纯 LF，其中 28 个核心文件逐字节一致，2 个路径自适应文件）**：
+  - 整树 SHA-256：`c7edd7dcbfb5d3e2d74ebdc28f7133922e0868d8e0c9ef82a8da7f868af2f271`（短指纹 `c7edd7dcbfb5`，承接 `v1.7.1` 基线 `0303bfa59f59`）
+  - 核心引擎 `studio-engine.mjs` SHA-256：`882fba01074a15ac576cecf488f1af0220eb9a17f4f75283aebe008deaf26d66`（短指纹 `882fba01074a`，`20000+ 行`）
+  - 官方核心回归矩阵由 57 项升级至 **64 项（64/64 全绿）**：在 `tests/anti-fake-green.test.mjs` 新增 **6 项 v1.8.0 反假绿 4.0 真窗实见、像素验图、乱码逆向还原与静态扫描加固回归**（0 fail / 0 skipped / 0 todo）。
+- **1. GUI 端强制真窗实见与反伪装降级（`studio-engine.mjs audit-qa-report` & `audit-verify-skill`）**：
+  - 自动识别 Tauri / Electron / Flutter / WinUI / WPF / Web / Android 等 GUI 项目，彻底封杀无头/隐藏窗口（`headless: true`、`BrowserWindow show: false`）与报告内自填 `allowHeadlessCi: true` 自我豁免；
+  - 拦截 GUI 项目在报告中伪装写 `platform: cli / server` 企图逃避视觉核验（`GUI_PLATFORM_DISGUISED_AS_CLI`），同时对纯 CLI 仓库、多端仓库纯 `server` 端报告与无 UI 标志的 `.csproj` 保持 100% 零误杀。
+- **2. 零依赖 PNG/JPEG/WebP 像素级真图校验（杜绝无图盲跑、黑屏/白屏/纯色与损坏图）**：
+  - 强制通过态用例必须附带真实有效截图，拦截仅失败步截屏或通过步 `shot: null` 的盲跑放水（`NO_PASSING_SCREENSHOT_FOUND`）；
+  - 内置零外部依赖 PNG/JPEG/WebP 解析器，机械拦截空文件/假图/非法 `colorType`/截断 WebP/路径逃逸（`SCREENSHOT_FILE_MISSING_OR_INVALID`）、过小分辨率（`SCREENSHOT_RESOLUTION_TOO_SMALL`）以及全黑、全白、纯色或 16-bit 退化截图（`SCREENSHOT_DEGENERATE_BLANK_OR_SOLID`），并返回精准宽高与 SHA-256 摘要。
+- **3. 全链路四类乱码与 UI 占位符内容审计（含 UTF-8→GBK 逆向还原与 `0x80` 欧元符号覆盖）**：
+  - 机械扫描报告 `contentIntegrity` 与渲染文本字段，拦截 `\uFFFD` 替换符、`锟斤拷`、UTF-8 误按 Latin-1 解码、UTF-8 误按 GBK 解码（支持逆向还原原始中文词如“黄金/白银/自选股”，覆盖含 `0x80` 字节序列）以及 `NaN` / `[object Object]` 占位符（`RENDERED_TEXT_GARBLED_OR_CORRUPTED`）；
+  - 封杀往 `contentIntegrity` 塞入 `isNegativeTest` 穿透乱码检查与负向子树冒充通过态截图的绕过手法，同时保持正常中文、哈希与合法负向夹具零误报且性能 < 150ms。
+- **4. 防伪回执升级 `schema: 5` + 截图防篡改 + 门禁 9 视觉目检闭环（`studio-delivery-gate-hook.mjs`）**：
+  - `--run-verified` 全面升级签发 **`schema: 5`** 视觉防伪回执（新增 `surfaceKind`、`visualEvidence`、`contentIntegrity`、`visualInspection` 字段纳入深排序 HMAC 签名）；GUI 端硬拒旧版 `schema: 4` 回执（`GUI_RECEIPT_LEGACY_SCHEMA_FORBIDDEN`）并在验收/发版前实时复核通过态截图磁盘存在性与 SHA-256 防 1 字节篡改（`GUI_SCREENSHOT_MISSING_OR_TAMPERED`）；
+  - `Stop` 终审新增**门禁 9 视觉目检（`GUI_VISUAL_INSPECTION_MISSING`）**：L2+ GUI 改动在交付前必须由**研发总管或 `pstack-qa-monkey`** 调用 `read_file` 亲自目检至少 1 张本次通过态真图（彻底封杀报告自填 `visualInspection` 旁路与 `pstack-builder` 自看自批）。
+- **5. 静态脚本扫描 3 新规 + 本仓 7 套件全量闭环**：
+  - `audit-verify-skill` 新增拦截 GUI 无头/隐藏窗口启动、仅失败截屏与 0 文本内容校验，并精确放行合法 CDP/ADB 截屏与跨语句 `windowsHide`、对本仓纯 CLI 机器人零误杀；
+  - 新增 `tests/anti-fake-green-v4.test.mjs`（**21 组**反假绿 4.0 全链路红队回归）纳入 `npm test` **7 套件**，同步升级 `scripts/verify-install.mjs`（`schema: 5` 视觉回执自检）、`scripts/full-accept-robot.mjs`（`C4`/`C5` 反假绿 4.0 真进程探针）、全仓文档、离线/在线单源 HTML 手册与权威校验清单。
+
 ## [v1.7.3] - 2026-12-25（5 项跨平台防误杀根治 + 零代码改动纯发版同 `treeDigest` 直通复用 & 按端候选构建隔离 + `V173-1 ~ V173-5` 红队回归扩至 51 组 + 全仓 92/92 回归，核心插件基线维持 `v1.7.1 / 0303bfa59f59`）
 
 ### 核心升级（核心插件 30 文件纯 LF 冻结原件 0 字节不变 · 官方回归 57/57 全绿 + `delivery-gate-hook` 扩至 51 组红队回归 + 全仓 6 套件 `npm test` 92/92 全绿 + 机器人 `C4` 15 项真进程探针 7/7 全绿）

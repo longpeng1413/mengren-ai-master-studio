@@ -269,9 +269,9 @@ test('7. v1.4.0 物理分权/六位一体播报/引擎CLI 与 HTML 手册完整�
   assert.match(readme, /v1\.4\.1/);
   assert.ok(readme.includes(PLUGIN_SHORT_ID));
   assert.match(readme, /六位一体实名播报/);
-  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '1.7.3');
-  assert.equal(PLUGIN_VERSION, '1.7.1');
-  assert.equal(EXPECTED_OFFICIAL_TEST_COUNT, 57);
+  assert.equal(JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version, '1.8.0');
+  assert.equal(PLUGIN_VERSION, '1.8.0');
+  assert.equal(EXPECTED_OFFICIAL_TEST_COUNT, 64);
 });
 
 test('8. CLI --home 等价别名、未知参数/缺值强报错 exit 2 与 Junction 入口独立执行', () => {
@@ -536,14 +536,14 @@ test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校�
   }
 
   const bootstrapCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-project-bootstrap.mjs'), 'utf8');
-  assert.ok(bootstrapCode.includes("STUDIO_VERSION_LABEL = 'v1.7.3'"));
+  assert.ok(bootstrapCode.includes("STUDIO_VERSION_LABEL = 'v1.8.0'"));
   assert.ok(bootstrapCode.includes('resolveCurrentStudioBaselineId()'));
   assert.ok(bootstrapCode.includes('parseCargoWorkspaceMembers'));
   const { resolveCurrentStudioBaselineId } = await import('../02-全局自动化配套层/tools/studio-project-bootstrap.mjs');
   assert.equal(resolveCurrentStudioBaselineId(), PLUGIN_SHORT_ID);
 
   const sessionHookCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-session-start-hook.mjs'), 'utf8');
-  assert.ok(sessionHookCode.includes("'v1.7.3'"));
+  assert.ok(sessionHookCode.includes("'v1.8.0'"));
 
   const gateHookCode = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs'), 'utf8');
   assert.ok(gateHookCode.includes('extractExplicitOutputPathsFromCommand'));
@@ -553,8 +553,9 @@ test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校�
     'detectShellProtectedWriteTamper',
     'isZeroDiffVerifiedReleaseEligible',
     'lastCandidateBuildAtByPlatform',
+    'GUI_VISUAL_INSPECTION_MISSING',
   ]) {
-    assert.ok(gateHookCode.includes(sym), `studio-delivery-gate-hook.mjs 缺少 v1.7.3 核心导出/字段: ${sym}`);
+    assert.ok(gateHookCode.includes(sym), `studio-delivery-gate-hook.mjs 缺少 v1.7.3/v1.8.0 核心导出/字段: ${sym}`);
   }
 
   const readme = readFileSync(join(KIT_ROOT, 'README.md'), 'utf8');
@@ -566,8 +567,8 @@ test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校�
     ['README.md', readme],
     ['权威 HTML 手册', html],
   ]) {
-    for (const token of ['v1.6.0', 'v1.7.3', '51 组', 'treeDigest', '30', 'Cargo Workspace', 'DEFERRED', '反假绿 2.0', PLUGIN_SHORT_ID]) {
-      assert.ok(content.includes(token), `${label} 缺少 v1.6.0/v1.7.3 必含标识: ${token}`);
+    for (const token of ['v1.6.0', 'v1.7.3', 'v1.8.0', '51 组', 'treeDigest', '30', 'Cargo Workspace', 'DEFERRED', '反假绿 2.0', '反假绿 4.0', 'schema: 5', '门禁 9', PLUGIN_SHORT_ID]) {
+      assert.ok(content.includes(token), `${label} 缺少 v1.6.0~v1.8.0 必含标识: ${token}`);
     }
   }
 });
@@ -583,8 +584,11 @@ test('13. v1.7.0 零绕过 8 大硬锁 + 反假绿 3.0 + 全盘体检无损升�
     'VERIFY_CLI_SKIP_FILTER_REJECTED',
     'MISSING_FULL_ACCEPT_ROBOT',
     'DELIVERY_MISSING_FULL_ACCEPT_ROBOT',
+    'NO_PASSING_SCREENSHOT_FOUND',
+    'SCREENSHOT_DEGENERATE_BLANK_OR_SOLID',
+    'RENDERED_TEXT_GARBLED_OR_CORRUPTED',
   ]) {
-    assert.ok(engineCode.includes(symbol), `studio-engine.mjs 缺少 v1.7.0 核心硬锁标识: ${symbol}`);
+    assert.ok(engineCode.includes(symbol), `studio-engine.mjs 缺少 v1.7.0/v1.8.0 核心硬锁标识: ${symbol}`);
   }
 
   assert.equal(existsSync(join(KIT_ROOT, 'scripts', 'audit-projects.mjs')), true, '缺少 scripts/audit-projects.mjs');
@@ -605,15 +609,17 @@ test('13. v1.7.0 零绕过 8 大硬锁 + 反假绿 3.0 + 全盘体检无损升�
   ]) {
     for (const token of [
       'v1.7.0',
-      '57/57',
+      'v1.8.0',
+      '64/64',
       '反假绿 3.0',
+      '反假绿 4.0',
       'MISSING_FULL_ACCEPT_ROBOT',
       'audit:projects',
       'upgrade:projects',
       'verify:accept',
       PLUGIN_SHORT_ID,
     ]) {
-      assert.ok(content.includes(token), `${label} 缺少 v1.7.0 必含标识: ${token}`);
+      assert.ok(content.includes(token), `${label} 缺少 v1.7.0/v1.8.0 必含标识: ${token}`);
     }
   }
 });

@@ -1,19 +1,25 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import {
   auditOrBootstrapVerifySkill,
   auditQaReport,
   classifyAcceptanceCommand,
+  classifyQaReportSurface,
   CLI_SKIP_FILTER_RE,
+  detectProjectGuiCapabilities,
+  detectReportGuiSignals,
+  detectTextCorruption,
   discoverProjectQaReports,
   evaluateTaskDelivery,
   freezeAndVerifyCandidate,
   generateOnePageContract,
+  inspectImageFileSync,
   inspectProjectFullAcceptRobot,
   scanVerifyScriptsForFakeGreen,
   spawnCommandCrossPlatform,
@@ -37,6 +43,67 @@ function runEngineCli(args) {
     json = JSON.parse(raw);
   } catch {}
   return { status: res.status, stdout: res.stdout, stderr: res.stderr, json };
+}
+
+function makeCrc32(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let j = 0; j < 8; j++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(makeCrc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function writeTestPng(filePath, { width = 240, height = 240, mode = 'gradient', truncateIend = false } = {}) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const stride = width * 4;
+  const raw = Buffer.alloc(height * (1 + stride));
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (1 + stride);
+    raw[rowOff] = 0;
+    for (let x = 0; x < width; x++) {
+      const p = rowOff + 1 + x * 4;
+      if (mode === 'black') {
+        raw[p] = 0;
+        raw[p + 1] = 0;
+        raw[p + 2] = 0;
+        raw[p + 3] = 255;
+      } else if (mode === 'white') {
+        raw[p] = 255;
+        raw[p + 1] = 255;
+        raw[p + 2] = 255;
+        raw[p + 3] = 255;
+      } else if (mode === 'transparent') {
+        raw[p] = 0;
+        raw[p + 1] = 0;
+        raw[p + 2] = 0;
+        raw[p + 3] = 0;
+      } else {
+        raw[p] = (x * 3 + y) & 0xff;
+        raw[p + 1] = (y * 5 + (x >> 1)) & 0xff;
+        raw[p + 2] = ((x ^ y) * 7) & 0xff;
+        raw[p + 3] = 255;
+      }
+    }
+  }
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const chunks = [sig, makePngChunk('IHDR', ihdr), makePngChunk('IDAT', deflateSync(raw))];
+  if (!truncateIend) chunks.push(makePngChunk('IEND', Buffer.alloc(0)));
+  writeFileSync(filePath, Buffer.concat(chunks));
+  return filePath;
 }
 
 function makeHealthyDragTrace(steps = 14) {
@@ -811,19 +878,49 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
     assert.equal(rPremature.ok, false);
     assert.ok(rPremature.violations.some((v) => v.code === 'VIEWPORT_OR_COVERAGE_UNDERFILLED' && v.subcode === 'PREMATURE_AT_START'));
 
-    const legalShortHistory = {
-      ok: true,
-      steps: [{ name: 'series_a_short_listing', ok: true, atStart: true, expectedShortHistory: true, filledRatio: 0.45, leftBlankRatio: 0.55 }],
-    };
-    const rLegalShort = auditQaReport({ reports: [legalShortHistory] });
-    assert.equal(rLegalShort.ok, true, JSON.stringify(rLegalShort.violations));
+    const sbVp = mkdtempSync(join(tmpdir(), 'studio-afg2-vp-'));
+    try {
+      const vpShot = writeTestPng(join(sbVp, 'vp-ok.png'));
 
-    const healthyViewport = {
-      ok: true,
-      steps: [{ name: 'chart_viewport_filled', ok: true, filledRatio: 0.96, leftBlankRatio: 0.04, maskDelta: 0, maskVisible: false, allowColdMask: false }],
-    };
-    const rHealthyVp = auditQaReport({ reports: [healthyViewport] });
-    assert.equal(rHealthyVp.ok, true, JSON.stringify(rHealthyVp.violations));
+      const legalShortHistory = {
+        ok: true,
+        contentIntegrity: { checkedCount: 4, garbledCount: 0 },
+        steps: [
+          {
+            name: 'series_a_short_listing',
+            ok: true,
+            atStart: true,
+            expectedShortHistory: true,
+            filledRatio: 0.45,
+            leftBlankRatio: 0.55,
+            screenshot: vpShot,
+          },
+        ],
+      };
+      const rLegalShort = auditQaReport({ reports: [legalShortHistory] });
+      assert.equal(rLegalShort.ok, true, JSON.stringify(rLegalShort.violations));
+
+      const healthyViewport = {
+        ok: true,
+        contentIntegrity: { checkedCount: 4, garbledCount: 0 },
+        steps: [
+          {
+            name: 'chart_viewport_filled',
+            ok: true,
+            filledRatio: 0.96,
+            leftBlankRatio: 0.04,
+            maskDelta: 0,
+            maskVisible: false,
+            allowColdMask: false,
+            screenshot: vpShot,
+          },
+        ],
+      };
+      const rHealthyVp = auditQaReport({ reports: [healthyViewport] });
+      assert.equal(rHealthyVp.ok, true, JSON.stringify(rHealthyVp.violations));
+    } finally {
+      rmSync(sbVp, { recursive: true, force: true });
+    }
 
     const exemptionFlag = {
       ok: true,
@@ -850,8 +947,17 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
 
     const sb = mkdtempSync(join(tmpdir(), 'studio-afg2-cli-'));
     try {
+      const cliShot = writeTestPng(join(sb, 'cli-vp.png'));
       const rp = join(sb, 'qa-vp.json');
-      writeFileSync(rp, JSON.stringify({ ok: true, steps: [{ name: 'vp', ok: true, leftBlankRatio: 0.12, filledRatio: 0.88 }] }), 'utf8');
+      writeFileSync(
+        rp,
+        JSON.stringify({
+          ok: true,
+          contentIntegrity: { checkedCount: 3, garbledCount: 0 },
+          steps: [{ name: 'vp', ok: true, leftBlankRatio: 0.12, filledRatio: 0.88, screenshot: cliShot }],
+        }),
+        'utf8',
+      );
       const strictCli = runEngineCli(['audit-qa-report', '--report', rp, '--max-left-blank-ratio', '0.10', '--min-filled-ratio', '0.92']);
       assert.equal(strictCli.status, 1);
       assert.ok(strictCli.json.violations.some((v) => v.code === 'VIEWPORT_OR_COVERAGE_UNDERFILLED'));
@@ -995,57 +1101,63 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
   });
 
   it('v1.7.0 Red-Team 2: passes legitimate full-accept robot QA reports with runtimeEvidence, real cases, and telemetry', () => {
-    const healthyDesktopRobotReport = {
-      ok: true,
-      status: 'PASS',
-      platform: 'desktop',
-      scope: 'full-accept',
-      command: 'node scripts/full-accept-robot.mjs --platform desktop',
-      runtimeEvidence: {
-        pid: 48210,
-        windowTitle: 'Demo Desktop App',
-        cliInvocations: 4,
-        realSubprocessesExecuted: 3,
-        sandboxVerified: true,
-        httpChecks: 6,
-      },
-      telemetry: {
-        totalBackendReqs: 24,
-        resolvedCount: 24,
-        unresolvedCount: 0,
-        ipcCalls: 12,
-        uiEvents: 19,
-      },
-      cases: [
-        { name: 'launch-desktop-window', status: 'PASS', durationMs: 410 },
-        { name: 'commit-candidate-text', status: 'PASS', durationMs: 185, filledRatio: 0.96, leftBlankRatio: 0.04 },
-      ],
-    };
-
-    const healthyAndroidRobotReport = {
-      ok: true,
-      status: 'PASS',
-      platform: 'android',
-      scope: 'full-accept',
-      command: 'adb -s emulator-5554 shell am instrument -w com.demo.app.test/androidx.test.runner.AndroidJUnitRunner',
-      adbSerial: 'emulator-5554',
-      gfxinfo: { totalFrames: 240, jankyFrames: 2 },
-      cases: [
-        { name: 'cold-start-ime-service', status: 'PASS', durationMs: 620 },
-        { name: 'switch-input-mode-and-commit', status: 'PASS', durationMs: 280 },
-      ],
-    };
-
-    const rDesktop = auditQaReport({ reports: [healthyDesktopRobotReport] });
-    assert.equal(rDesktop.ok, true, JSON.stringify(rDesktop.violations));
-    assert.equal(rDesktop.violationCount, 0);
-
-    const rAndroid = auditQaReport({ reports: [healthyAndroidRobotReport] });
-    assert.equal(rAndroid.ok, true, JSON.stringify(rAndroid.violations));
-    assert.equal(rAndroid.violationCount, 0);
-
     const sb = mkdtempSync(join(tmpdir(), 'studio-afg3-good-robot-'));
     try {
+      const desktopShot = writeTestPng(join(sb, 'desktop-ok.png'));
+      const androidShot = writeTestPng(join(sb, 'android-ok.png'));
+
+      const healthyDesktopRobotReport = {
+        ok: true,
+        status: 'PASS',
+        platform: 'desktop',
+        scope: 'full-accept',
+        command: 'node scripts/full-accept-robot.mjs --platform desktop',
+        contentIntegrity: { checkedCount: 8, garbledCount: 0, samples: ['桌面主界面', '候选词条'] },
+        runtimeEvidence: {
+          pid: 48210,
+          windowTitle: 'Demo Desktop App',
+          cliInvocations: 4,
+          realSubprocessesExecuted: 3,
+          sandboxVerified: true,
+          httpChecks: 6,
+        },
+        telemetry: {
+          totalBackendReqs: 24,
+          resolvedCount: 24,
+          unresolvedCount: 0,
+          ipcCalls: 12,
+          uiEvents: 19,
+        },
+        cases: [
+          { name: 'launch-desktop-window', status: 'PASS', durationMs: 410, screenshot: desktopShot },
+          { name: 'commit-candidate-text', status: 'PASS', durationMs: 185, filledRatio: 0.96, leftBlankRatio: 0.04, screenshot: desktopShot },
+        ],
+      };
+
+      const healthyAndroidRobotReport = {
+        ok: true,
+        status: 'PASS',
+        platform: 'android',
+        scope: 'full-accept',
+        command: 'adb -s emulator-5554 shell am instrument -w com.demo.app.test/androidx.test.runner.AndroidJUnitRunner',
+        adbSerial: 'emulator-5554',
+        gfxinfo: { totalFrames: 240, jankyFrames: 2 },
+        renderedTextSamples: ['输入法已就绪', '中文拼音模式'],
+        cases: [
+          { name: 'cold-start-ime-service', status: 'PASS', durationMs: 620, screenshot: androidShot },
+          { name: 'switch-input-mode-and-commit', status: 'PASS', durationMs: 280, screenshot: androidShot },
+        ],
+      };
+
+      const rDesktop = auditQaReport({ reports: [healthyDesktopRobotReport] });
+      assert.equal(rDesktop.ok, true, JSON.stringify(rDesktop.violations));
+      assert.equal(rDesktop.violationCount, 0);
+      assert.equal(rDesktop.visualSummary.validScreenshots, 1);
+
+      const rAndroid = auditQaReport({ reports: [healthyAndroidRobotReport] });
+      assert.equal(rAndroid.ok, true, JSON.stringify(rAndroid.violations));
+      assert.equal(rAndroid.violationCount, 0);
+
       const rp = join(sb, 'qa-robot-ok.json');
       writeFileSync(rp, JSON.stringify(healthyDesktopRobotReport, null, 2), 'utf8');
       const cliOk = runEngineCli(['audit-qa-report', '--report', rp]);
@@ -1385,6 +1497,7 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
       rmSync(bindingsPath, { force: true });
       rmSync(fakeBindingReceiptPath, { force: true });
 
+      writeTestPng(join(proj, '.audit', 'desktop-robot-pass.png'));
       const realQaReportPath = join(proj, '.audit', 'qa-desktop-robot-report.json');
       writeFileSync(
         realQaReportPath,
@@ -1395,6 +1508,7 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
             platform: 'desktop',
             scope: 'full-accept',
             command: 'node scripts/full-accept-robot.mjs --platform desktop',
+            contentIntegrity: { checkedCount: 5, garbledCount: 0 },
             runtimeEvidence: {
               pid: 51200,
               windowTitle: 'Desktop Clean App',
@@ -1409,7 +1523,7 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
               ipcCalls: 8,
             },
             cases: [
-              { name: 'desktop-window-launch', status: 'PASS', durationMs: 320 },
+              { name: 'desktop-window-launch', status: 'PASS', durationMs: 320, screenshot: '.audit/desktop-robot-pass.png' },
               { name: 'clean-items-end-to-end', status: 'PASS', durationMs: 140, filledRatio: 0.97, leftBlankRatio: 0.03 },
             ],
           },
@@ -1516,6 +1630,7 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
       assert.equal(androidSpoofBoolBlocked.ok, false);
       assert.equal(androidSpoofBoolBlocked.code, 'DELIVERY_MISSING_OR_INVALID_FULL_ACCEPT_RECEIPT');
 
+      writeTestPng(join(proj, '.audit', 'android-robot-pass.png'));
       const realAndroidQaPath = join(proj, '.audit', 'qa-android-robot-report.json');
       writeFileSync(
         realAndroidQaPath,
@@ -1526,6 +1641,7 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
             platform: 'android',
             scope: 'full-accept',
             command: 'adb -s emulator-5554 shell am instrument -w com.demo.app.test/androidx.test.runner.AndroidJUnitRunner',
+            contentIntegrity: { checkedCount: 4, garbledCount: 0 },
             runtimeEvidence: {
               adbDevice: 'emulator-5554',
               realDeviceVerified: true,
@@ -1534,7 +1650,7 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
             adbSerial: 'emulator-5554',
             gfxinfo: { totalFrames: 240, jankyFrames: 2 },
             cases: [
-              { name: 'android-launch-activity', status: 'PASS', durationMs: 520 },
+              { name: 'android-launch-activity', status: 'PASS', durationMs: 520, screenshot: '.audit/android-robot-pass.png' },
               { name: 'android-clean-items-flow', status: 'PASS', durationMs: 210 },
             ],
           },
@@ -1816,6 +1932,7 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
       rmSync(bindingBadReceiptPath, { force: true });
       rmSync(fakeUnitQaPath, { force: true });
 
+      writeTestPng(join(proj, '.audit', 'multi-desktop-pass.png'));
       const realDesktopQa = join(proj, '.audit', 'qa-desktop-real.json');
       writeFileSync(
         realDesktopQa,
@@ -1826,9 +1943,10 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
             platform: 'desktop',
             scope: 'full-accept',
             command: 'node scripts/full-accept-robot.mjs --platform desktop',
+            contentIntegrity: { checkedCount: 4, garbledCount: 0 },
             runtimeEvidence: { pid: 12345, windowTitle: 'MultiEnd App', realSubprocessesExecuted: 2 },
             telemetry: { totalBackendReqs: 10, resolvedCount: 10, unresolvedCount: 0 },
-            cases: [{ name: 'desktop-open', status: 'PASS', filledRatio: 0.95, leftBlankRatio: 0.05 }],
+            cases: [{ name: 'desktop-open', status: 'PASS', filledRatio: 0.95, leftBlankRatio: 0.05, screenshot: '.audit/multi-desktop-pass.png' }],
           },
           null,
           2,
@@ -1860,6 +1978,7 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
       assert.equal(missingWebSymmetry.ok, false);
       assert.equal(missingWebSymmetry.code, 'DELIVERY_MISSING_OR_INVALID_FULL_ACCEPT_RECEIPT');
 
+      writeTestPng(join(proj, '.audit', 'multi-web-pass.png'));
       const realWebQa = join(proj, '.audit', 'qa-web-real.json');
       writeFileSync(
         realWebQa,
@@ -1870,9 +1989,10 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
             platform: 'web',
             scope: 'full-accept',
             command: 'pnpm exec playwright test',
+            contentIntegrity: { checkedCount: 4, garbledCount: 0 },
             runtimeEvidence: { baseUrl: 'http://127.0.0.1:4173', httpChecks: 5, sandboxVerified: true },
             telemetry: { totalBackendReqs: 12, resolvedCount: 12, unresolvedCount: 0 },
-            cases: [{ name: 'web-render', status: 'PASS', filledRatio: 0.96, leftBlankRatio: 0.04 }],
+            cases: [{ name: 'web-render', status: 'PASS', filledRatio: 0.96, leftBlankRatio: 0.04, screenshot: '.audit/multi-web-pass.png' }],
           },
           null,
           2,
@@ -1993,5 +2113,429 @@ describe('Anti-Fake-Green Deterministic Gates (4 Real-Incident Counterfactual Ma
     } finally {
       rmSync(sb, { recursive: true, force: true });
     }
+  });
+
+  it('Anti-Fake-Green 4.0 (Incident Replay): blocks 58-step shot:null blind run + GBK mojibake 榛勯噾 + self-exemption backdoors', () => {
+    const blind58Report = {
+      ok: true,
+      status: 'PASS',
+      exe: 'C:/App/market-viewer.exe',
+      title: '榛勯噾 分时行情',
+      steps: Array.from({ length: 58 }, (_, i) => ({
+        name: `step-${i + 1}`,
+        ok: true,
+        shot: null,
+      })),
+    };
+    assert.ok(detectReportGuiSignals(blind58Report).includes('shotKey:shot'));
+    const r58 = auditQaReport({ reports: [blind58Report] });
+    assert.equal(r58.ok, false);
+    assert.equal(r58.surfaceSummary.guiReportCount, 1);
+    assert.ok(r58.violations.some((v) => v.code === 'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE' && v.subcode === 'NO_PASSING_SCREENSHOT_FOUND'));
+    assert.ok(r58.violations.some((v) => v.code === 'GUI_CONTENT_INTEGRITY_UNAUDITED'));
+    const mojibakeV = r58.violations.find((v) => v.code === 'RENDERED_TEXT_GARBLED_OR_CORRUPTED' && v.subcode === 'MOJIBAKE_UTF8_AS_GBK');
+    assert.ok(mojibakeV, JSON.stringify(r58.violations));
+    assert.equal(mojibakeV.evidence.recoveredPreview, '黄金');
+
+    const selfExempt = {
+      ok: true,
+      platform: 'desktop',
+      allowHeadlessCi: true,
+      skipVisualCheck: true,
+      ignoreGarbled: true,
+      headless: true,
+      windowVisible: false,
+      steps: [{ name: 'blind', ok: true, shot: null }],
+    };
+    const rSelf = auditQaReport({ reports: [selfExempt] });
+    assert.equal(rSelf.ok, false);
+    assert.ok(rSelf.violations.some((v) => v.code === 'EXEMPTION_BACKDOOR_USED'));
+    assert.ok(rSelf.violations.some((v) => v.code === 'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE' && v.subcode === 'HEADLESS_OR_HIDDEN_WINDOW_FORBIDDEN'));
+
+    const sb = mkdtempSync(join(tmpdir(), 'studio-afg4-headless-'));
+    try {
+      const shot = writeTestPng(join(sb, 'ci-shot.png'));
+      const headlessReport = {
+        ok: true,
+        platform: 'web',
+        headless: true,
+        runtimeEvidence: { baseUrl: 'http://127.0.0.1:5173', httpChecks: 2 },
+        contentIntegrity: { checkedCount: 3, garbledCount: 0 },
+        steps: [{ name: 'web-load', ok: true, screenshot: shot }],
+      };
+      const rNoFlag = auditQaReport({ reports: [headlessReport] });
+      assert.equal(rNoFlag.ok, false);
+      assert.ok(rNoFlag.violations.some((v) => v.subcode === 'HEADLESS_OR_HIDDEN_WINDOW_FORBIDDEN'));
+      const rWithFlag = auditQaReport({ reports: [headlessReport], options: { allowHeadlessCi: true } });
+      assert.equal(rWithFlag.ok, true, JSON.stringify(rWithFlag.violations));
+    } finally {
+      rmSync(sb, { recursive: true, force: true });
+    }
+  });
+
+  it('Anti-Fake-Green 4.0 (Image & Pixel Verification): passes healthy multi-color PNG and blocks blank/black/transparent/tiny/corrupt/missing images', () => {
+    const sb = mkdtempSync(join(tmpdir(), 'studio-afg4-img-'));
+    try {
+      const okPng = writeTestPng(join(sb, 'ok.png'), { width: 240, height: 240, mode: 'gradient' });
+      const blackPng = writeTestPng(join(sb, 'black.png'), { width: 240, height: 240, mode: 'black' });
+      const whitePng = writeTestPng(join(sb, 'white.png'), { width: 240, height: 240, mode: 'white' });
+      const transpPng = writeTestPng(join(sb, 'transparent.png'), { width: 240, height: 240, mode: 'transparent' });
+      const tinyPng = writeTestPng(join(sb, 'tiny.png'), { width: 64, height: 64, mode: 'gradient' });
+      const truncPng = writeTestPng(join(sb, 'trunc.png'), { width: 240, height: 240, mode: 'gradient', truncateIend: true });
+      const fakePng = join(sb, 'fake.png');
+      writeFileSync(fakePng, 'not a real png file '.repeat(100), 'utf8');
+
+      const okRes = inspectImageFileSync(okPng, { baseDir: sb });
+      assert.equal(okRes.ok, true, JSON.stringify(okRes));
+      assert.equal(okRes.format, 'png');
+      assert.equal(okRes.width, 240);
+      assert.ok(okRes.pixelStats.uniqueColorBuckets > 10);
+      assert.ok(okRes.pixelStats.lumaStdDev > 10);
+
+      assert.equal(inspectImageFileSync(blackPng, { baseDir: sb }).code, 'DEGENERATE_SOLID_OR_BLANK_IMAGE');
+      assert.equal(inspectImageFileSync(whitePng, { baseDir: sb }).code, 'DEGENERATE_SOLID_OR_BLANK_IMAGE');
+      assert.equal(inspectImageFileSync(transpPng, { baseDir: sb }).code, 'DEGENERATE_FULLY_TRANSPARENT');
+      assert.equal(inspectImageFileSync(tinyPng, { baseDir: sb }).code, 'RESOLUTION_TOO_SMALL');
+      assert.equal(inspectImageFileSync(truncPng, { baseDir: sb }).code, 'TRUNCATED_OR_CORRUPT_IMAGE');
+      assert.equal(inspectImageFileSync(fakePng, { baseDir: sb }).code, 'INVALID_IMAGE_HEADER');
+      assert.equal(inspectImageFileSync(join(sb, 'missing.png'), { baseDir: sb }).code, 'FILE_MISSING');
+
+      const rBlack = auditQaReport({
+        reports: [{ ok: true, platform: 'desktop', contentIntegrity: { checkedCount: 2, garbledCount: 0 }, steps: [{ name: 's1', ok: true, screenshot: blackPng }] }],
+      });
+      assert.equal(rBlack.ok, false);
+      assert.ok(rBlack.violations.some((v) => v.code === 'SCREENSHOT_DEGENERATE_BLANK_OR_SOLID'));
+
+      const rTiny = auditQaReport({
+        reports: [{ ok: true, platform: 'desktop', contentIntegrity: { checkedCount: 2, garbledCount: 0 }, steps: [{ name: 's1', ok: true, screenshot: tinyPng }] }],
+      });
+      assert.equal(rTiny.ok, false);
+      assert.ok(rTiny.violations.some((v) => v.code === 'SCREENSHOT_RESOLUTION_TOO_SMALL'));
+
+      const rFailStepOnlyShot = auditQaReport({
+        reports: [
+          {
+            ok: true,
+            platform: 'desktop',
+            contentIntegrity: { checkedCount: 2, garbledCount: 0 },
+            steps: [
+              { name: 'pass-step-no-shot', ok: true, shot: null },
+              { name: 'fail-step-has-shot', ok: false, status: 'FAIL', shot: okPng },
+            ],
+          },
+        ],
+      });
+      assert.equal(rFailStepOnlyShot.ok, false);
+      assert.ok(rFailStepOnlyShot.violations.some((v) => v.code === 'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE' && v.subcode === 'NO_PASSING_SCREENSHOT_FOUND'));
+
+      const rOk = auditQaReport({
+        reports: [
+          {
+            ok: true,
+            platform: 'desktop',
+            runtimeEvidence: { windowTitle: 'Demo App', pid: 4001 },
+            contentIntegrity: { checkedCount: 2, garbledCount: 0 },
+            steps: [{ name: 's1', ok: true, screenshot: okPng }],
+          },
+        ],
+      });
+      assert.equal(rOk.ok, true, JSON.stringify(rOk.violations));
+      assert.equal(rOk.visualInspectionSummary.required, true);
+      assert.equal(rOk.visualInspectionSummary.inspectPaths.length, 1);
+    } finally {
+      rmSync(sb, { recursive: true, force: true });
+    }
+  });
+
+  it('Anti-Fake-Green 4.0 (Text Corruption & Mojibake): catches L1-L4 corruption with 0 false positives on normal Chinese/Latin text', () => {
+    assert.ok(detectTextCorruption('价格 \uFFFD 元').findings.some((f) => f.code === 'UNICODE_REPLACEMENT_CHAR'));
+    assert.ok(detectTextCorruption('bad\u0007bell').findings.some((f) => f.code === 'CONTROL_CHAR_CORRUPTION'));
+    assert.ok(detectTextCorruption('hello\uD800world').findings.some((f) => f.code === 'CONTROL_CHAR_CORRUPTION'));
+    assert.ok(detectTextCorruption('输出锟斤拷异常').findings.some((f) => f.code === 'MOJIBAKE_CLASSIC_SIGNATURE'));
+
+    const utf8GoldAsLatin1 = Buffer.from('黄金', 'utf8').toString('latin1');
+    const rLatin1 = detectTextCorruption(utf8GoldAsLatin1);
+    assert.equal(rLatin1.ok, false);
+    assert.equal(rLatin1.findings[0].code, 'MOJIBAKE_UTF8_AS_LATIN1');
+    assert.equal(rLatin1.findings[0].recoveredPreview, '黄金');
+
+    assert.equal(detectTextCorruption('café naïve über résumé').ok, true);
+
+    for (const [garbled, expected] of [
+      ['榛勯噾', '黄金'],
+      ['鐧介摱', '白银'],
+      ['鍒嗘椂', '分时'],
+      ['品种榛勯噾走势', '黄金'],
+    ]) {
+      const rGbk = detectTextCorruption(garbled);
+      assert.equal(rGbk.ok, false, `expected mojibake for ${garbled}`);
+      const f = rGbk.findings.find((x) => x.code === 'MOJIBAKE_UTF8_AS_GBK');
+      assert.ok(f, JSON.stringify(rGbk.findings));
+      assert.equal(f.recoveredPreview, expected);
+    }
+
+    const normalChineseSamples = [
+      '黄金白银原油期货分时图日线周期走势稳定流畅加载完成',
+      '全自动验收机器人已通过桌面端与网页端真机验证，零报错零卡顿',
+      '用户自选列表、画线模板、多图分屏与技术指标参数保存成功',
+      '猛人大师研发工坊 v1.8.0 确定性治理引擎运行正常',
+    ];
+    for (const sample of normalChineseSamples) {
+      const res = detectTextCorruption(sample, { isUiTextField: true });
+      assert.equal(res.ok, true, `false positive on "${sample}": ${JSON.stringify(res.findings)}`);
+    }
+
+    assert.equal(detectTextCorruption('NaN', { isUiTextField: true }).ok, false);
+    assert.equal(detectTextCorruption('undefined', { isUiTextField: true }).ok, false);
+    assert.equal(detectTextCorruption('[object Object]', { isUiTextField: true }).ok, false);
+    assert.equal(detectTextCorruption('null', { isUiTextField: true }).ok, false);
+    assert.equal(detectTextCorruption('handles undefined safely', { isUiTextField: false }).ok, true);
+
+    const negSubtreeOk = auditQaReport({
+      reports: [
+        {
+          ok: true,
+          platform: 'cli',
+          cases: [{ name: 'mojibake-detector-test', ok: true, isNegativeTest: true, sample: '榛勯噾' }],
+        },
+      ],
+    });
+    assert.equal(negSubtreeOk.ok, true, JSON.stringify(negSubtreeOk.violations));
+  });
+
+  it('Anti-Fake-Green 4.0 (Surface Routing & Zero False Positives): accurately classifies CLI/Server vs GUI projects and blocks downgrade attempts', () => {
+    const sb = mkdtempSync(join(tmpdir(), 'studio-afg4-surface-'));
+    try {
+      const cliProj = join(sb, 'cli-only');
+      mkdirSync(join(cliProj, 'docs'), { recursive: true });
+      mkdirSync(join(cliProj, '.agents'), { recursive: true });
+      writeFileSync(join(cliProj, 'docs', 'index.html'), '<html><body>Manual</body></html>\n', 'utf8');
+      writeFileSync(join(cliProj, 'ConsoleApp.csproj'), '<Project><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>\n', 'utf8');
+      writeFileSync(join(cliProj, 'package.json'), '{"name":"cli-only","dependencies":{}}\n', 'utf8');
+      writeFileSync(
+        join(cliProj, '.agents', 'studio-project.json'),
+        JSON.stringify({ platforms: ['Windows'], techStack: ['Node.js / JavaScript'] }),
+        'utf8',
+      );
+      const cliCap = detectProjectGuiCapabilities(cliProj);
+      assert.equal(cliCap.isGui, false, JSON.stringify(cliCap));
+      const cliSurf = classifyQaReportSurface({ doc: { ok: true, steps: [{ name: 'cli-run', ok: true }] }, projectDir: cliProj });
+      assert.equal(cliSurf.isGui, false);
+      assert.equal(cliSurf.surface, 'cli');
+
+      const wpfProj = join(sb, 'wpf-app');
+      mkdirSync(wpfProj, { recursive: true });
+      writeFileSync(join(wpfProj, 'Desktop.csproj'), '<Project><PropertyGroup><UseWPF>true</UseWPF></PropertyGroup></Project>\n', 'utf8');
+      const wpfCap = detectProjectGuiCapabilities(wpfProj);
+      assert.equal(wpfCap.isGui, true);
+      assert.deepEqual(wpfCap.guiPlatforms, ['desktop']);
+
+      const downgradeSurf = classifyQaReportSurface({ doc: { ok: true, platform: 'cli' }, projectDir: wpfProj });
+      assert.equal(downgradeSurf.isGui, true);
+      assert.equal(downgradeSurf.downgradeAttempt, true);
+
+      const serverClean = auditQaReport({
+        reports: [{ ok: true, platform: 'server', runtimeEvidence: { httpChecks: 4 }, steps: [{ name: 'healthz', ok: true }] }],
+        projectDir: wpfProj,
+      });
+      assert.equal(serverClean.ok, true, JSON.stringify(serverClean.violations));
+      assert.equal(serverClean.surfaceSummary.serverReportCount, 1);
+
+      const serverWithGuiDowngrade = auditQaReport({
+        reports: [{ ok: true, platform: 'server', windowTitle: 'Disguised Window', steps: [{ name: 's1', ok: true }] }],
+      });
+      assert.equal(serverWithGuiDowngrade.ok, false);
+      assert.ok(serverWithGuiDowngrade.violations.some((v) => v.subcode === 'GUI_PLATFORM_DISGUISED_AS_CLI'));
+    } finally {
+      rmSync(sb, { recursive: true, force: true });
+    }
+  });
+
+  it('Anti-Fake-Green 4.0 (Static Script Scanner): catches GUI headless launch, fail-only screenshot, missing content audit, with 0 false positives on CLI scripts', () => {
+    const cliRobotScript = [
+      'import assert from "node:assert/strict";',
+      'import { spawnSync } from "node:child_process";',
+      'for (let i = 0; i < 45; i++) {',
+      '  const res = spawnSync(process.execPath, ["-v"], { encoding: "utf8", windowsHide: true });',
+      '  assert.equal(res.status, 0);',
+      '}',
+    ].join('\n');
+    const rCli = scanVerifyScriptsForFakeGreen({ inlineSources: [{ source: 'cli-robot.mjs', code: cliRobotScript }] });
+    assert.equal(rCli.ok, true, JSON.stringify(rCli.violations));
+
+    const blindGuiScript = [
+      'import { chromium } from "playwright";',
+      'const browser = await chromium.launch({ headless: true });',
+      'const page = await browser.newPage();',
+      'await page.goto("http://127.0.0.1:5173");',
+      'const ok = true;',
+      'const shot = ok ? null : await page.screenshot({ path: "fail.png" });',
+      'if (!ok) { await page.screenshot({ path: "fail2.png" }); }',
+      ...Array.from({ length: 40 }, (_, i) => `const step${i} = await page.locator("#btn-${i}").isVisible();`),
+    ].join('\n');
+    const rBlindGui = scanVerifyScriptsForFakeGreen({ inlineSources: [{ source: 'blind-gui.mjs', code: blindGuiScript }] });
+    assert.equal(rBlindGui.ok, false);
+    assert.ok(rBlindGui.violations.some((v) => v.code === 'GUI_BLIND_HEADLESS_OR_HIDDEN_LAUNCH'));
+    assert.ok(rBlindGui.violations.some((v) => v.code === 'FAIL_ONLY_SCREENSHOT_BLIND_PASS'));
+    assert.ok(rBlindGui.violations.some((v) => v.code === 'GUI_SCRIPT_MISSING_CONTENT_INTEGRITY_CHECK'));
+
+    const healthyGuiScript = [
+      'import assert from "node:assert/strict";',
+      'import { chromium } from "playwright";',
+      'const browser = await chromium.launch({ headless: false });',
+      'const page = await browser.newPage();',
+      'await page.goto("http://127.0.0.1:5173");',
+      'await page.screenshot({ path: ".audit/pass-home.png" });',
+      'const visibleText = await page.locator("body").innerText();',
+      'assert.equal(visibleText.includes("\\uFFFD"), false);',
+      ...Array.from({ length: 36 }, (_, i) => `const check${i} = visibleText.length > ${i};`),
+    ].join('\n');
+    const rHealthyGui = scanVerifyScriptsForFakeGreen({ inlineSources: [{ source: 'healthy-gui.mjs', code: healthyGuiScript }] });
+    assert.equal(rHealthyGui.ok, true, JSON.stringify(rHealthyGui.violations));
+  });
+
+  it('Anti-Fake-Green 4.0 Hardening (MUST KILL #2~#7): blocks negative-flag bypass, 0x80 GBK mojibake, corrupt/16-bit/escaped images, and fixes CDP/ADB/spawn scanner precision', () => {
+    const sb = mkdtempSync(join(tmpdir(), 'studio-afg4-mk-'));
+    try {
+      const gbkSelfSelect = new TextDecoder('gbk').decode(Buffer.from('自选股', 'utf8'));
+      const gbkRes = detectTextCorruption(gbkSelfSelect, { isUiTextField: true });
+      assert.equal(gbkRes.ok, false);
+      assert.equal(gbkRes.findings.find((f) => f.code === 'MOJIBAKE_UTF8_AS_GBK')?.recoveredPreview, '自选股');
+
+      const longText = '黄金白银原油期货自选股分时图日线周期行情稳定流畅全功能验收零异常零卡顿'.repeat(38);
+      const t0 = performance.now();
+      const perfRes = detectTextCorruption(longText, { isUiTextField: true });
+      const elapsed = performance.now() - t0;
+      assert.equal(perfRes.ok, true, JSON.stringify(perfRes.findings));
+      assert.ok(elapsed < 150, `slow mojibake scan: ${elapsed.toFixed(2)}ms`);
+
+      const outsideDir = join(sb, 'outside');
+      const proj = join(sb, 'ws', 'proj');
+      mkdirSync(outsideDir, { recursive: true });
+      mkdirSync(proj, { recursive: true });
+      const validShot = writeTestPng(join(proj, 'valid.png'));
+      writeTestPng(join(outsideDir, 'outside.png'));
+      symlinkSync(outsideDir, join(proj, 'extlink'), process.platform === 'win32' ? 'junction' : 'dir');
+
+      const negContentRes = auditQaReport({
+        projectDir: proj,
+        reports: [
+          {
+            ok: true,
+            platform: 'desktop',
+            runtimeEvidence: { windowVisible: true },
+            screenshots: [validShot],
+            contentIntegrity: { isNegativeTest: true, checkedCount: 5, samples: ['榛勯噾'] },
+          },
+        ],
+      });
+      assert.equal(negContentRes.ok, false);
+      assert.ok(negContentRes.violations.some((v) => v.code === 'RENDERED_TEXT_GARBLED_OR_CORRUPTED'));
+      assert.ok(negContentRes.violations.some((v) => v.code === 'GUI_CONTENT_INTEGRITY_UNAUDITED'));
+
+      const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      const badIhdr = Buffer.alloc(13);
+      badIhdr.writeUInt32BE(240, 0);
+      badIhdr.writeUInt32BE(240, 4);
+      badIhdr[8] = 8;
+      badIhdr[9] = 99;
+      const badColorPath = join(proj, 'bad-color.png');
+      writeFileSync(badColorPath, Buffer.concat([sig, makePngChunk('IHDR', badIhdr), makePngChunk('IDAT', deflateSync(Buffer.alloc(512))), makePngChunk('IEND', Buffer.alloc(0))]));
+      assert.equal(inspectImageFileSync(badColorPath, { baseDir: proj }).code, 'TRUNCATED_OR_CORRUPT_IMAGE');
+
+      const ihdr16 = Buffer.alloc(13);
+      ihdr16.writeUInt32BE(240, 0);
+      ihdr16.writeUInt32BE(240, 4);
+      ihdr16[8] = 16;
+      ihdr16[9] = 2;
+      const black16Path = join(proj, 'black-16.png');
+      writeFileSync(black16Path, Buffer.concat([sig, makePngChunk('IHDR', ihdr16), makePngChunk('IDAT', deflateSync(Buffer.alloc(240 * (1 + 240 * 6)), { level: 1 })), makePngChunk('IEND', Buffer.alloc(0))]));
+      assert.equal(inspectImageFileSync(black16Path, { baseDir: proj }).code, 'DEGENERATE_SOLID_OR_BLANK_IMAGE');
+
+      const truncWebp = Buffer.alloc(1200);
+      truncWebp.write('RIFF', 0, 'ascii');
+      truncWebp.writeUInt32LE(99999, 4);
+      truncWebp.write('WEBP', 8, 'ascii');
+      truncWebp.write('VP8X', 12, 'ascii');
+      const truncWebpPath = join(proj, 'trunc.webp');
+      writeFileSync(truncWebpPath, truncWebp);
+      assert.equal(inspectImageFileSync(truncWebpPath, { baseDir: proj }).code, 'TRUNCATED_OR_CORRUPT_IMAGE');
+
+      assert.equal(inspectImageFileSync('../../outside/outside.png', { baseDir: proj }).code, 'SYMLINK_ESCAPE_FORBIDDEN');
+      assert.equal(inspectImageFileSync('extlink/outside.png', { baseDir: proj }).code, 'SYMLINK_ESCAPE_FORBIDDEN');
+
+      const cdpAndSpawnOk = [
+        'spawn(appExe, ["--debug"]);',
+        'spawnSync("git", ["status"], { windowsHide: true });',
+        'const wsUrl = "http://127.0.0.1:9222/json";',
+        'await client.send("Page.captureScreenshot", { format: "png" });',
+        'const texts = await page.locator("body").allInnerTexts();',
+        ...Array.from({ length: 38 }, (_, i) => `const k${i} = texts.length >= ${i};`),
+      ].join('\n');
+      const rCdpOk = scanVerifyScriptsForFakeGreen({ inlineSources: [{ source: 'cdp-ok.mjs', code: cdpAndSpawnOk }] });
+      assert.equal(rCdpOk.ok, true, JSON.stringify(rCdpOk.violations));
+
+      const nestedBw = 'const w = new BrowserWindow({ webPreferences: { nodeIntegration: false }, show: false });';
+      const rNestedBw = scanVerifyScriptsForFakeGreen({ inlineSources: [{ source: 'bw.mjs', code: nestedBw }] });
+      assert.equal(rNestedBw.ok, false);
+      assert.ok(rNestedBw.violations.some((v) => v.subcode === 'BROWSER_WINDOW_SHOW_FALSE'));
+    } finally {
+      rmSync(sb, { recursive: true, force: true });
+    }
+  });
+
+  it('Anti-Fake-Green 4.0 Redteam: catches helper-wrapped fail-only shot calls (single-line & block if) and bare DOM textContent without content integrity audit', () => {
+    const buildCdpRobotFixture = ({ withPassShot = false, withContentAudit = false } = {}) =>
+      [
+        'class CdpClient {',
+        '  async send(method, params) { return { data: "" }; }',
+        '  async shot(filePath) {',
+        '    const r = await this.send("Page.captureScreenshot", { format: "png" });',
+        '    return filePath || r.data;',
+        '  }',
+        '}',
+        'const wsUrl = "http://127.0.0.1:9222/json";',
+        'const cdp = new CdpClient();',
+        'async function clickTab(label) {',
+        '  return document.querySelectorAll("button").find((b) => b.textContent === label);',
+        '}',
+        'let ok = true;',
+        'let shot = null;',
+        'if (!ok) {',
+        '  shot = await cdp.shot("fail_matrix.png");',
+        '}',
+        'if (!ok) shot = await cdp.shot("fail_deeppan.png");',
+        'if (!ok) shot = await cdp.shot("fail_stress.png");',
+        'if (!ok) shot = await cdp.shot("fail_layout.png");',
+        'if (!ok) shot = await cdp.shot("fail_replay_a.png");',
+        'if (!ok) shot = await cdp.shot("fail_replay_b.png");',
+        withPassShot ? 'const passShot = await cdp.shot("pass_home.png");' : 'const passShot = null;',
+        withContentAudit
+          ? 'const contentIntegrity = detectTextCorruption(await cdp.eval("document.body.innerText"));'
+          : 'const rowBtn = clickTab("分类");',
+        ...Array.from({ length: 24 }, (_, i) => `const metric_${i} = ${i} + 1;`),
+      ].join('\n');
+
+    const badRes = scanVerifyScriptsForFakeGreen({
+      inlineSources: [{ source: 'cdp-helper-blind.mjs', code: buildCdpRobotFixture() }],
+    });
+    assert.equal(badRes.ok, false);
+    assert.ok(
+      badRes.violations.some(
+        (v) => v.code === 'FAIL_ONLY_SCREENSHOT_BLIND_PASS' && v.subcode === 'SCREENSHOT_ONLY_ON_FAILURE_BRANCH',
+      ),
+      JSON.stringify(badRes.violations),
+    );
+    assert.ok(
+      badRes.violations.some((v) => v.code === 'GUI_SCRIPT_MISSING_CONTENT_INTEGRITY_CHECK'),
+      JSON.stringify(badRes.violations),
+    );
+
+    const goodRes = scanVerifyScriptsForFakeGreen({
+      inlineSources: [
+        { source: 'cdp-helper-healthy.mjs', code: buildCdpRobotFixture({ withPassShot: true, withContentAudit: true }) },
+      ],
+    });
+    assert.equal(goodRes.ok, true, JSON.stringify(goodRes.violations));
   });
 });

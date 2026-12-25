@@ -176,7 +176,7 @@ test('bootstrapProject writes workspaceMembers, allowedIgnoredTests, commands.ro
     assert.match(skillMd, /L1 核心单测 \+ CLI 真跑/);
     assert.match(skillMd, /L2 桌面进程与 UI 探针/);
     assert.match(skillMd, /L3 Android adb 帧率与零崩溃探针/);
-    assert.match(skillMd, /反假绿 3\.0/);
+    assert.match(skillMd, /反假绿 4\.0/);
     assert.match(skillMd, /MISSING_FULL_ACCEPT_ROBOT/);
     assert.match(skillMd, /STUDIO_MANAGED_SECTION:START/);
     assert.match(skillMd, /allow\*Mask/);
@@ -333,7 +333,7 @@ test('漏洞 6 & 7：--upgrade 与重跑 --init 深度无损保留自定义配�
     assert.match(skillMd, /KEEP_THIS_HANDWRITTEN_NOTE_100_PERCENT/);
     assert.match(skillMd, /STUDIO_MANAGED_SECTION:START/);
     assert.match(skillMd, /MISSING_FULL_ACCEPT_ROBOT/);
-    assert.match(skillMd, /反假绿 3\.0/);
+    assert.match(skillMd, /反假绿 4\.0/);
 
     const govMd = readFileSync(join(proj, '.agents/rules/studio-governance.md'), 'utf8');
     assert.match(govMd, /KEEP_THIS_CUSTOM_GOV_RULE/);

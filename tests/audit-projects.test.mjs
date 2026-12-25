@@ -427,10 +427,48 @@ test('5. schema: 4 回执签发与 PreToolUse 放行/kill作废闭环 + full-acc
     writeFileSync(
       join(proj, 'scripts', 'e2e-robot.mjs'),
       [
+        "import { createHash } from 'node:crypto';",
         "import { mkdirSync, writeFileSync } from 'node:fs';",
         "import { join, resolve } from 'node:path';",
+        "import { deflateSync } from 'node:zlib';",
+        'function makeCrc32(buf) {',
+        '  let crc = 0xffffffff;',
+        '  for (let i = 0; i < buf.length; i++) {',
+        '    crc ^= buf[i];',
+        '    for (let j = 0; j < 8; j++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);',
+        '  }',
+        '  return (crc ^ 0xffffffff) >>> 0;',
+        '}',
+        'function pngChunk(type, data) {',
+        '  const t = Buffer.from(type, "ascii");',
+        '  const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);',
+        '  const body = Buffer.concat([t, data]);',
+        '  const crc = Buffer.alloc(4); crc.writeUInt32BE(makeCrc32(body), 0);',
+        '  return Buffer.concat([len, body, crc]);',
+        '}',
+        'function buildRichPng(w, h) {',
+        '  const ihdr = Buffer.alloc(13);',
+        '  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;',
+        '  const raw = Buffer.alloc((w * 3 + 1) * h);',
+        '  for (let y = 0; y < h; y++) {',
+        '    const row = y * (w * 3 + 1); raw[row] = 0;',
+        '    for (let x = 0; x < w; x++) {',
+        '      const p = row + 1 + x * 3;',
+        '      raw[p] = ((x * 5 + y * 3) ^ (x >> 2)) & 255;',
+        '      raw[p + 1] = ((x * 7 + y * 11) ^ (y >> 1)) & 255;',
+        '      raw[p + 2] = ((x * 13 + y * 17) ^ ((x + y) >> 2)) & 255;',
+        '    }',
+        '  }',
+        '  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);',
+        '  return Buffer.concat([sig, pngChunk("IHDR", ihdr), pngChunk("IDAT", deflateSync(raw)), pngChunk("IEND", Buffer.alloc(0))]);',
+        '}',
+        "const auditDir = resolve(join(process.cwd(), '.audit'));",
+        'mkdirSync(auditDir, { recursive: true });',
+        "const shotRel = '.audit/e2e-desktop-pass.png';",
+        'const shotBuf = buildRichPng(320, 240);',
+        'writeFileSync(resolve(process.cwd(), shotRel), shotBuf);',
+        'const shotSha = createHash("sha256").update(shotBuf).digest("hex");',
         "const reportPath = resolve(join(process.cwd(), '.audit', 'e2e-desktop-report.json'));",
-        "mkdirSync(resolve(join(process.cwd(), '.audit')), { recursive: true });",
         'const report = {',
         '  schema: 1,',
         "  platform: 'desktop',",
@@ -438,7 +476,10 @@ test('5. schema: 4 回执签发与 PreToolUse 放行/kill作废闭环 + full-acc
         '  startedAt: new Date().toISOString(),',
         '  finishedAt: new Date().toISOString(),',
         '  runtimeEvidence: { entryScript: "scripts/e2e-robot.mjs", cliInvocations: 1, realSubprocessesExecuted: 1, sandboxVerified: true },',
-        "  cases: [{ id: 'desktop-smoke', command: 'node scripts/e2e-robot.mjs', status: 'PASS', durationMs: 12 }],",
+        '  screenshots: [shotRel],',
+        "  contentIntegrity: { checkedCount: 2, garbledCount: 0, samples: ['黄金行情正常', '系统状态正常'] },",
+        '  visualInspection: { ok: true, inspectedSha256s: [shotSha] },',
+        "  cases: [{ id: 'desktop-smoke', command: 'node scripts/e2e-robot.mjs', status: 'PASS', durationMs: 12, screenshot: shotRel, renderedText: '黄金行情正常' }],",
         '  metrics: { totalDurationMs: 12, worstTop3LatencyMs: [12] },',
         '  anomalies: [],',
         "  verdict: 'PASS',",
@@ -475,7 +516,10 @@ test('5. schema: 4 回执签发与 PreToolUse 放行/kill作废闭环 + full-acc
     assert.equal(verifiedRun.status, 0, `${verifiedRun.stdout}\n${verifiedRun.stderr}`);
     assert.equal(existsSync(receiptPath), true);
     const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
-    assert.equal(receipt.schema, 4);
+    assert.equal(receipt.schema, 5);
+    assert.equal(receipt.surfaceKind, 'gui');
+    assert.equal(receipt.visualEvidence?.ok, true);
+    assert.equal(receipt.contentIntegrity?.ok, true);
     assert.equal(receipt.ok, true);
     assert.equal(receipt.qaAudit?.ok, true);
     assert.equal(receipt.qaAudit?.violationCount, 0);

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import {
   analyzeRequirementClauseSemantics,
   collectProjectSourceHashes,
@@ -42,13 +43,65 @@ function runEngineCli(args) {
   return { status: res.status, stdout: res.stdout, stderr: res.stderr, json };
 }
 
-function makeHealthyQaReport() {
+function makeCrc32(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let j = 0; j < 8; j++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(makeCrc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function writeHealthyTestPng(filePath, width = 240, height = 240) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const stride = width * 4;
+  const raw = Buffer.alloc(height * (1 + stride));
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (1 + stride);
+    raw[rowOff] = 0;
+    for (let x = 0; x < width; x++) {
+      const p = rowOff + 1 + x * 4;
+      raw[p] = (x * 3 + y) & 0xff;
+      raw[p + 1] = (y * 5 + (x >> 1)) & 0xff;
+      raw[p + 2] = ((x ^ y) * 7) & 0xff;
+      raw[p + 3] = 255;
+    }
+  }
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const png = Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))]);
+  writeFileSync(filePath, png);
+  return filePath;
+}
+
+function makeHealthyQaReport(shotPath) {
   return {
     ok: true,
     status: 'PASS',
     telemetry: { totalBackendReqs: 12, resolvedCount: 12, unresolvedCount: 0, restPollCount: 0 },
+    contentIntegrity: { checkedCount: 6, garbledCount: 0, samples: ['候选词已就绪', '桌面端视口正常'] },
     steps: [
-      { name: 'chart_viewport_check', ok: true, filledRatio: 0.96, leftBlankRatio: 0.04, maskDelta: 0, maskVisible: false },
+      {
+        name: 'chart_viewport_check',
+        ok: true,
+        filledRatio: 0.96,
+        leftBlankRatio: 0.04,
+        maskDelta: 0,
+        maskVisible: false,
+        screenshot: shotPath,
+      },
     ],
   };
 }
@@ -480,8 +533,10 @@ describe('v1.6.0 Native Multi-End & Cargo Workspace Governance Gates (1A~1F)', (
         JSON.stringify({ ok: true, exitCode: 0, manifestSha256: verify.manifestSha256, treeDigest: 'sha256-valid-digest-001' }),
         'utf8',
       );
+      const qaShotPath = join(sb, '.audit', 'qa-ime-viewport.png');
+      writeHealthyTestPng(qaShotPath);
       const qaPath = join(sb, '.audit', 'qa-ime-report.json');
-      writeFileSync(qaPath, JSON.stringify(makeHealthyQaReport(), null, 2), 'utf8');
+      writeFileSync(qaPath, JSON.stringify(makeHealthyQaReport('.audit/qa-ime-viewport.png'), null, 2), 'utf8');
 
       const bindingsPath = join(sb, '.audit', `requirement-bindings-${taskId}.json`);
       writeFileSync(

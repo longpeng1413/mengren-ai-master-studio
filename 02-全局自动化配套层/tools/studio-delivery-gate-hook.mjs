@@ -80,6 +80,16 @@ const EXEC_TOOL_NAMES = new Set([
 ]);
 
 const SUBAGENT_TOOL_NAMES = new Set(['invoke_subagent', 'agent', 'task']);
+const READ_IMAGE_TOOL_NAMES = new Set(['read_file', 'view_file', 'read']);
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
+const MAX_INSPECT_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_VISUAL_INSPECTIONS = 50;
+const GUI_TECH_DESKTOP_RE = /(?:tauri|electron|flutter|webview|wpf|winforms|winui|maui|qt)/i;
+const GUI_CARGO_DESKTOP_RE = /\b(?:tauri|eframe|egui|iced|slint|dioxus-desktop|gpui)\b/;
+const GUI_CSPROJ_UI_RE = /<(?:UseWPF|UseWindowsForms|UseWinUI|UseMaui)>\s*true\s*<\/(?:UseWPF|UseWindowsForms|UseWinUI|UseMaui)>/i;
+const GUI_CMAKE_UI_RE = /\b(?:Qt5|Qt6|SDL2|imgui)\b/;
+const GUI_WEB_PKG_DEPS = new Set(['react-dom', 'vue', 'svelte', 'next', 'nuxt', '@angular/core', 'solid-js']);
+const GUI_SCAN_SKIP_DIRS = new Set(['node_modules', 'target', 'dist', 'build', 'out', 'vendor', '__pycache__', 'venv', '.venv']);
 const MANAGE_TASK_TOOL_NAMES = new Set(['manage_task']);
 const SEND_MESSAGE_TOOL_NAMES = new Set(['send_message', 'sendmessage']);
 const WORKFLOW_SWARM_TOOL_NAMES = new Set(['swarm', 'run_workflow']);
@@ -847,6 +857,7 @@ function createEmptyState(workspaceDir) {
     lastTestFailureReason: null,
     runtimeVerifyPassedAt: 0,
     runtimeVerifyPlatforms: {},
+    visualInspections: {},
     lastRuntimeVerifyFailed: false,
     lastRuntimeVerifyFailure: null,
     invalidatedAt: 0,
@@ -940,6 +951,32 @@ export function loadGateState(statePath, workspaceDir) {
     : [];
   merged.lastGreenClearedAt = Number(parsed.lastGreenClearedAt || 0);
   merged.runtimeVerifyPlatforms = parsed.runtimeVerifyPlatforms && typeof parsed.runtimeVerifyPlatforms === 'object' ? { ...parsed.runtimeVerifyPlatforms } : {};
+  const rawVisualInspections =
+    parsed.visualInspections && typeof parsed.visualInspections === 'object' && !Array.isArray(parsed.visualInspections)
+      ? parsed.visualInspections
+      : {};
+  const validInspections = Object.entries(rawVisualInspections)
+    .filter(
+      ([sha, entry]) =>
+        /^[0-9a-f]{64}$/i.test(sha) &&
+        entry &&
+        typeof entry === 'object' &&
+        Number(entry.inspectedAt || 0) > 0,
+    )
+    .sort((a, b) => Number(a[1].inspectedAt || 0) - Number(b[1].inspectedAt || 0))
+    .slice(-MAX_VISUAL_INSPECTIONS);
+  merged.visualInspections = Object.fromEntries(
+    validInspections.map(([sha, entry]) => [
+      sha.toLowerCase(),
+      {
+        path: String(entry.path || ''),
+        sha256: sha.toLowerCase(),
+        inspectedAt: Number(entry.inspectedAt || 0),
+        bySubagent: Boolean(entry.bySubagent),
+        role: String(entry.role || 'pstack-mode'),
+      },
+    ]),
+  );
   const rawBuildByPlat =
     parsed.lastCandidateBuildAtByPlatform && typeof parsed.lastCandidateBuildAtByPlatform === 'object'
       ? parsed.lastCandidateBuildAtByPlatform
@@ -1336,6 +1373,155 @@ function detectPlatformsFromCargoWorkspace(root) {
   return plats;
 }
 
+function hasGuiCsprojOrCmake(root) {
+  let hasGuiCsproj = false;
+  let hasGuiCmake = false;
+  const scanDirs = [root];
+  try {
+    for (const ent of readdirSync(root, { withFileTypes: true })) {
+      if (ent.isDirectory() && !GUI_SCAN_SKIP_DIRS.has(ent.name) && !ent.name.startsWith('.')) {
+        scanDirs.push(join(root, ent.name));
+      }
+    }
+  } catch {}
+  for (const dir of scanDirs) {
+    let ents = [];
+    try {
+      ents = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of ents) {
+      if (!ent.isFile()) continue;
+      if (!hasGuiCsproj && /\.csproj$/i.test(ent.name)) {
+        try {
+          const st = statSync(join(dir, ent.name));
+          if (st.size <= 512 * 1024 && GUI_CSPROJ_UI_RE.test(readFileSync(join(dir, ent.name), 'utf8'))) {
+            hasGuiCsproj = true;
+          }
+        } catch {}
+      } else if (!hasGuiCmake && ent.name === 'CMakeLists.txt') {
+        try {
+          const st = statSync(join(dir, ent.name));
+          if (st.size <= 512 * 1024 && GUI_CMAKE_UI_RE.test(readFileSync(join(dir, ent.name), 'utf8'))) {
+            hasGuiCmake = true;
+          }
+        } catch {}
+      }
+    }
+  }
+  return { hasGuiCsproj, hasGuiCmake };
+}
+
+export function detectProjectGuiPlatformsLite(root, profile = null) {
+  const guiPlats = new Set();
+  if (!root || !existsSync(root)) return [];
+  const resolvedProfile = profile && typeof profile === 'object' ? profile : loadStudioProjectProfile(root);
+
+  for (const rel of [
+    'src-tauri',
+    'app/src-tauri',
+    'apps/desktop/src-tauri',
+    'tauri.conf.json',
+    'src-tauri/tauri.conf.json',
+    'pubspec.yaml',
+    'app/pubspec.yaml',
+    'apps/windows',
+  ]) {
+    if (existsSync(join(root, rel))) guiPlats.add('desktop');
+  }
+
+  const pkgPath = join(root, 'package.json');
+  if (existsSync(pkgPath)) {
+    const pkg = safeJsonParse(readFileSync(pkgPath, 'utf8'), null);
+    const allDeps = {
+      ...(pkg?.dependencies || {}),
+      ...(pkg?.devDependencies || {}),
+      ...(pkg?.optionalDependencies || {}),
+    };
+    for (const dep of Object.keys(allDeps)) {
+      const ld = dep.toLowerCase();
+      if (ld === 'electron' || ld === 'electron-builder' || ld.startsWith('@tauri-apps/')) {
+        guiPlats.add('desktop');
+      }
+      if (GUI_WEB_PKG_DEPS.has(ld)) {
+        guiPlats.add('web');
+      }
+    }
+  }
+
+  for (const cPath of [join(root, 'Cargo.toml'), join(root, 'src-tauri', 'Cargo.toml')]) {
+    if (!existsSync(cPath)) continue;
+    try {
+      const st = statSync(cPath);
+      if (st.size <= 512 * 1024 && GUI_CARGO_DESKTOP_RE.test(readFileSync(cPath, 'utf8'))) {
+        guiPlats.add('desktop');
+      }
+    } catch {}
+  }
+
+  const { hasGuiCsproj, hasGuiCmake } = hasGuiCsprojOrCmake(root);
+  if (hasGuiCsproj || hasGuiCmake) guiPlats.add('desktop');
+
+  for (const rel of [
+    'AndroidManifest.xml',
+    'app/src/main/AndroidManifest.xml',
+    'android/app/src/main/AndroidManifest.xml',
+    'android',
+    'app/android',
+    'apps/android',
+    'android/app/build.gradle',
+    'android/app/build.gradle.kts',
+    'src-tauri/gen/android',
+    'app/src-tauri/gen/android',
+  ]) {
+    if (existsSync(join(root, rel))) guiPlats.add('android');
+  }
+
+  const iosDir = join(root, 'ios');
+  if (existsSync(iosDir)) {
+    try {
+      if (readdirSync(iosDir, { withFileTypes: true }).some((e) => /\.(?:xcodeproj|xcworkspace)$/i.test(e.name))) {
+        guiPlats.add('ios');
+      }
+    } catch {}
+  }
+
+  for (const rel of ['index.html', 'src/index.html', 'web/index.html', 'frontend/index.html', 'apps/web/index.html']) {
+    if (existsSync(join(root, rel))) guiPlats.add('web');
+  }
+  for (const sub of ['', 'web', 'frontend', 'apps/web']) {
+    for (const cfg of [
+      'vite.config.js', 'vite.config.ts', 'vite.config.mjs', 'vite.config.cjs',
+      'next.config.js', 'next.config.ts', 'next.config.mjs', 'next.config.cjs',
+      'nuxt.config.js', 'nuxt.config.ts', 'nuxt.config.mjs', 'nuxt.config.cjs',
+      'svelte.config.js', 'svelte.config.ts', 'svelte.config.mjs', 'svelte.config.cjs',
+      'angular.json',
+    ]) {
+      if (existsSync(join(root, sub ? `${sub}/${cfg}` : cfg))) guiPlats.add('web');
+    }
+  }
+
+  if (resolvedProfile) {
+    const stackText = Array.isArray(resolvedProfile.techStack)
+      ? resolvedProfile.techStack.join(' ')
+      : String(resolvedProfile.techStack || '');
+    if (GUI_TECH_DESKTOP_RE.test(stackText)) guiPlats.add('desktop');
+    if (/\b(?:android|mobile)\b/i.test(stackText)) guiPlats.add('android');
+    if (/\bios\b/i.test(stackText)) guiPlats.add('ios');
+
+    const plats = Array.isArray(resolvedProfile.platforms) ? resolvedProfile.platforms : [];
+    for (const p of plats) {
+      const lp = String(p || '').trim().toLowerCase();
+      if (lp === 'android' || lp === 'mobile') guiPlats.add('android');
+      else if (lp === 'ios') guiPlats.add('ios');
+      else if (lp === 'web' || lp === 'browser') guiPlats.add('web');
+    }
+  }
+
+  return [...guiPlats].sort();
+}
+
 export function detectProjectRealPlatforms(root, profile = null) {
   const plats = new Set();
   if (!root || !existsSync(root)) return [];
@@ -1374,10 +1560,7 @@ export function detectProjectRealPlatforms(root, profile = null) {
   const allDeps = { ...(pkg?.dependencies || {}), ...(pkg?.devDependencies || {}) };
   const depKeys = Object.keys(allDeps).map((k) => k.toLowerCase());
   const hasElectronOrTauriDep = depKeys.some((k) => k === 'electron' || k.startsWith('@tauri-apps/'));
-  let hasCsproj = false;
-  try {
-    hasCsproj = readdirSync(root).some((f) => /\.csproj$/i.test(f));
-  } catch {}
+  const { hasGuiCsproj } = hasGuiCsprojOrCmake(root);
 
   const hasDesktopFs =
     existsSync(join(root, 'src-tauri')) ||
@@ -1387,7 +1570,7 @@ export function detectProjectRealPlatforms(root, profile = null) {
     existsSync(join(root, 'pubspec.yaml')) ||
     existsSync(join(root, 'app', 'pubspec.yaml')) ||
     hasElectronOrTauriDep ||
-    hasCsproj;
+    hasGuiCsproj;
   const hasDesktopProfile =
     profilePlats.some((p) => p.includes('desktop')) ||
     profileStack.some((t) => /(?:tauri|electron|flutter|webview|wpf|winforms|qt)/i.test(t));
@@ -3867,9 +4050,28 @@ function hasStructuredEvidenceMetrics(doc) {
   return false;
 }
 
-function inspectValidRuntimeProofOnDisk(root, platform, sinceMs, currentTreeDigest, invalidatedAt = 0) {
+export function inspectValidRuntimeProofOnDisk(root, platform, sinceMs, currentTreeDigest, invalidatedAt = 0) {
   const auditDir = join(root, '.audit');
   if (!existsSync(auditDir)) return { ok: false, reason: 'NO_AUDIT_DIR' };
+
+  const profile = loadStudioProjectProfile(root);
+  const projectGuiPlatforms = detectProjectGuiPlatformsLite(root, profile);
+  const isServerRequest = platform === 'server' || platform === 'full-accept-server';
+  const isExplicitGuiPlatformRequest =
+    platform === 'android' ||
+    platform === 'full-accept-android' ||
+    platform === 'ios' ||
+    platform === 'full-accept-ios' ||
+    platform === 'web' ||
+    platform === 'full-accept-web';
+  const isDesktopGuiRequest =
+    (platform === 'desktop' || platform === 'full-accept-desktop') &&
+    projectGuiPlatforms.includes('desktop');
+  const isGeneralGuiRequest =
+    (platform === 'full-accept' || platform === 'runtime') &&
+    projectGuiPlatforms.length > 0;
+  const isPlatformGuiRequest =
+    !isServerRequest && (isExplicitGuiPlatformRequest || isDesktopGuiRequest || isGeneralGuiRequest);
 
   const receiptCandidates = [];
   if (platform === 'full-accept') {
@@ -3915,7 +4117,7 @@ function inspectValidRuntimeProofOnDisk(root, platform, sinceMs, currentTreeDige
     if (verifiedAt > Date.now() + MAX_FUTURE_CLOCK_SKEW_MS) {
       return { ok: false, reason: `RECEIPT_FUTURE_TIMESTAMP:${basename(rp)} 时间戳异常超前当前时间` };
     }
-    const cmdCls = classifyVerifyCommand(doc.command || '', [], root, loadStudioProjectProfile(root));
+    const cmdCls = classifyVerifyCommand(doc.command || '', [], root, profile);
     if (!cmdCls.ok) {
       return { ok: false, reason: `INVALID_UNIT_TEST_COMMAND:${basename(rp)} (${cmdCls.code})` };
     }
@@ -3931,6 +4133,61 @@ function inspectValidRuntimeProofOnDisk(root, platform, sinceMs, currentTreeDige
         ok: false,
         reason: `RECEIPT_UNAUDITED_OR_LEGACY:${basename(rp)} 缺少 schema>=4 与 0 违规结构化 QA 报告审计结果`,
       };
+    }
+    const isGuiProofRequired =
+      doc.surfaceKind === 'gui' ||
+      doc.surfaceKind === 'mixed' ||
+      isPlatformGuiRequest;
+    if (isGuiProofRequired) {
+      if (Number(doc.schema || 0) < 5) {
+        return {
+          ok: false,
+          reason: `GUI_RECEIPT_LEGACY_SCHEMA_FORBIDDEN:${basename(rp)}（v1.8.0 起 GUI 端拒收旧版 schema<5 盲测回执，请重跑带真屏截图与零乱码审计的 --run-verified）`,
+        };
+      }
+      if (
+        doc.visualEvidence?.required !== true ||
+        doc.visualEvidence?.ok !== true ||
+        !Array.isArray(doc.visualEvidence?.images) ||
+        doc.visualEvidence.images.length < 1
+      ) {
+        return {
+          ok: false,
+          reason: `GUI_VISUAL_EVIDENCE_MISSING:${basename(rp)} 缺少有效通过态真屏截图证据`,
+        };
+      }
+      for (const img of doc.visualEvidence.images) {
+        const rawImgPath = String(img?.absPath || img?.path || '').trim();
+        const expectedImgSha = typeof img?.sha256 === 'string' ? img.sha256.trim().toLowerCase() : '';
+        const absImg = rawImgPath
+          ? isAbsolute(rawImgPath)
+            ? resolve(rawImgPath)
+            : resolve(root, rawImgPath)
+          : '';
+        if (!absImg || !existsSync(absImg) || !/^[0-9a-f]{64}$/.test(expectedImgSha)) {
+          return {
+            ok: false,
+            reason: `GUI_SCREENSHOT_MISSING_OR_TAMPERED:${basename(absImg || 'unknown')} 通过态截图缺失或缺少有效哈希`,
+          };
+        }
+        const actualImgSha = sha256File(absImg);
+        if (!actualImgSha || actualImgSha.toLowerCase() !== expectedImgSha) {
+          return {
+            ok: false,
+            reason: `GUI_SCREENSHOT_MISSING_OR_TAMPERED:${basename(absImg)} 截图文件已被篡改，与签发时哈希不一致`,
+          };
+        }
+      }
+      if (
+        doc.contentIntegrity?.required !== true ||
+        doc.contentIntegrity?.ok !== true ||
+        Number(doc.contentIntegrity?.garbledCount ?? 1) !== 0
+      ) {
+        return {
+          ok: false,
+          reason: `GUI_CONTENT_INTEGRITY_MISSING:${basename(rp)} 缺少零乱码可见文本内容完整性审计证据`,
+        };
+      }
     }
     const shaMap = doc.qaReportSha256s && typeof doc.qaReportSha256s === 'object' ? doc.qaReportSha256s : null;
     if (!shaMap || Object.keys(shaMap).length === 0) {
@@ -3988,6 +4245,10 @@ function inspectValidRuntimeProofOnDisk(root, platform, sinceMs, currentTreeDige
 
   if (platform === 'full-accept' || platform.startsWith('full-accept-')) {
     return { ok: false, reason: lastRejectReason || `NO_FRESH_FULL_ACCEPT_ROBOT_PROOF:${platform}` };
+  }
+
+  if (isPlatformGuiRequest) {
+    return { ok: false, reason: lastRejectReason || `NO_FRESH_RUNTIME_PROOF:${platform}:GUI_SIGNED_RECEIPT_REQUIRED` };
   }
 
   const evDir = join(auditDir, 'evidence');
@@ -4280,7 +4541,7 @@ export function evaluateCircuitBreakerServerBypass({
           : '';
       const detail = stalePreTrip
         ? `仅检测到熔断前旧回执 (verifiedAtMs=${verifiedAtMs} <= trippedAtMs=${cbStatus.trippedAtMs})`
-        : proof.reason || '未满足 schema:4 / audit-qa-report 0 违规 / 熔断后新鲜回执要求';
+        : proof.reason || '未满足 schema:5 / audit-qa-report 0 违规 / 熔断后新鲜回执要求';
       const platArg = tgt.platform ? ` --platform ${tgt.platform}` : '';
       return {
         allowed: false,
@@ -5926,6 +6187,82 @@ export function evaluatePostToolGate(payload) {
   const isManageTask = MANAGE_TASK_TOOL_NAMES.has(toolName);
   const isSendMessage = SEND_MESSAGE_TOOL_NAMES.has(toolName);
   const isWorkflowSwarm = WORKFLOW_SWARM_TOOL_NAMES.has(toolName);
+  const isReadImageCandidate = READ_IMAGE_TOOL_NAMES.has(toolName);
+
+  if (isReadImageCandidate) {
+    if (hasError) return {};
+    const rawReadPath = String(
+      args?.Path ?? args?.path ?? args?.file_path ?? args?.AbsolutePath ?? args?.filePath ?? '',
+    ).trim();
+    if (!rawReadPath || !IMAGE_FILE_EXT_RE.test(rawReadPath)) return {};
+    const absImg = isAbsolute(rawReadPath) ? resolve(rawReadPath) : resolve(workspaceDir, rawReadPath);
+    if (!existsSync(absImg)) return {};
+    let st = null;
+    try {
+      st = statSync(absImg);
+    } catch {
+      return {};
+    }
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_INSPECT_IMAGE_BYTES) return {};
+    const imgSha = sha256File(absImg);
+    if (!imgSha) return {};
+    const shaKey = imgSha.toLowerCase();
+    const statePath = resolveWorkspaceStatePath(workspaceDir);
+    const state = loadGateState(statePath, workspaceDir);
+    const now = Date.now();
+    const convId = getConversationId(payload);
+    const bySubagent =
+      isSubagentFromTranscript(payload) ||
+      Boolean(
+        payload?.isSubagent === true ||
+        payload?.parentConversationId ||
+        payload?.subagentName ||
+        payload?.subagentType ||
+        (convId && state.knownSubagentConversationIds?.includes(convId)),
+      );
+    const role =
+      normalizeSubagentRole(payload?.subagentName || payload?.subagentType || payload?.agent_type || '') ||
+      (convId && state.subagentRoleByConvId?.[convId]) ||
+      (bySubagent ? 'subagent' : 'pstack-mode');
+    const relImg = normalizeRelPosix(relative(workspaceDir, absImg));
+    const storedPath = relImg && !relImg.startsWith('..') ? relImg : absImg;
+    if (!state.visualInspections || typeof state.visualInspections !== 'object') {
+      state.visualInspections = {};
+    }
+    const allowedInspectorRoles = new Set(['pstack-mode', 'pstack-qa-monkey', 'subagent', '']);
+    const prevInsp = state.visualInspections[shaKey];
+    const prevRole = String(prevInsp?.role || '').trim().toLowerCase();
+    const nextRole = String(role || '').trim().toLowerCase();
+    const keepPriorTrustedInspection =
+      prevInsp && allowedInspectorRoles.has(prevRole) && !allowedInspectorRoles.has(nextRole);
+    if (!keepPriorTrustedInspection) {
+      state.visualInspections[shaKey] = {
+        path: storedPath,
+        sha256: shaKey,
+        inspectedAt: now,
+        bySubagent,
+        role,
+      };
+    }
+    const allEntries = Object.entries(state.visualInspections);
+    if (allEntries.length > MAX_VISUAL_INSPECTIONS) {
+      allEntries.sort((a, b) => Number(a[1]?.inspectedAt || 0) - Number(b[1]?.inspectedAt || 0));
+      state.visualInspections = Object.fromEntries(allEntries.slice(-MAX_VISUAL_INSPECTIONS));
+    }
+    saveGateState(statePath, state);
+    safeRecordCollab('visual-inspection', () => {
+      appendCollabLog(workspaceDir, {
+        from: role,
+        to: 'all',
+        badge: '👁️ 视觉目检',
+        message: `已目检通过态截图 ${basename(absImg)} (sha256=${shaKey.slice(0, 12)})`,
+        diff: '-',
+        conclusion: 'OK',
+        state,
+      });
+    });
+    return {};
+  }
 
   if (isSendMessage) {
     safeRecordCollab('send-message', () => {
@@ -6692,6 +7029,7 @@ export function evaluateStopGate(payload, opts = {}) {
     robotReadiness.invalidEntries.length > 0 ||
     robotReadiness.validEntries.length > 0;
 
+  const robotProofResults = [];
   if (mustHaveRobot && robotReadiness.status === 'MISSING_ROBOT') {
     blockers.push(
       `【缺门禁 6 · MISSING_FULL_ACCEPT_ROBOT】${robotReadiness.reason}！严禁在缺少有效全功能检测机器人的情况下交付应用/发布版本。请先建设 L1/L2/L3 三层全自动检测机器人并登记至 .agents/studio-project.json（commands.robot / commands.fullAccept），再通过 \`--run-verified --scope full-accept\` 跑通 100% 全绿！`,
@@ -6700,6 +7038,7 @@ export function evaluateStopGate(payload, opts = {}) {
     for (const tgt of robotReadiness.targets) {
       const tgtFreshSince = getRequiredFreshSince(state, tgt.platform || tgt.key);
       const fullProof = inspectValidRuntimeProofOnDisk(workspaceDir, tgt.key, tgtFreshSince, fp.digest, invalidatedAt);
+      robotProofResults.push({ tgt, fullProof });
       if (!fullProof.ok) {
         const platArg = tgt.platform ? ` --platform ${tgt.platform}` : '';
         blockers.push(
@@ -6730,7 +7069,7 @@ export function evaluateStopGate(payload, opts = {}) {
         });
       if (!hasPostTripAuditedFullAccept) {
         blockers.push(
-          '【缺门禁 8 · 熔断防洗白锁】触发熔断后严禁用旧回执、空转或单测假回执洗白解除！必须先在熔断之后重新通过 `--run-verified --scope full-accept` 跑通全功能检测机器人并生成经 `audit-qa-report` 0 违规通过的 schema:4 新鲜回执，方可解除熔断。',
+          '【缺门禁 8 · 熔断防洗白锁】触发熔断后严禁用旧回执、空转或单测假回执洗白解除！必须先在熔断之后重新通过 `--run-verified --scope full-accept` 跑通全功能检测机器人并生成经 `audit-qa-report` 0 违规通过的 schema:5 新鲜回执，方可解除熔断。',
         );
       }
     }
@@ -6741,6 +7080,64 @@ export function evaluateStopGate(payload, opts = {}) {
   const sep = evaluateSeparationOfPowers(workspaceDir, state, fp, profile, { host: opts.host || 'antigravity' });
   if (sep.blockers.length > 0) {
     blockers.push(...sep.blockers);
+  }
+
+  const visualInspectPolicy = String(profile?.visualInspectionPolicy || '').toLowerCase();
+  const shouldCheckGate9 =
+    SUBAGENT_CAPABLE_HOSTS.has(String(opts.host || 'antigravity').toLowerCase()) &&
+    ['L2_SUBSTANTIVE_SINGLE', 'L3_MULTI_FILE', 'L4_CROSS_MODULE'].includes(sep.tier) &&
+    visualInspectPolicy !== 'advisory';
+  if (shouldCheckGate9) {
+    const freshGuiProofs = [];
+    const seenReceiptKeys = new Set();
+    const collectGuiProof = (proof) => {
+      if (
+        !proof?.ok ||
+        proof.source !== 'signed_receipt' ||
+        proof.doc?.visualEvidence?.required !== true ||
+        !Array.isArray(proof.doc?.visualEvidence?.images) ||
+        proof.doc.visualEvidence.images.length === 0
+      ) {
+        return;
+      }
+      const key = normalizePathKey(proof.path || `${proof.doc?.platform}:${proof.doc?.verifiedAtMs}`);
+      if (seenReceiptKeys.has(key)) return;
+      seenReceiptKeys.add(key);
+      freshGuiProofs.push(proof);
+    };
+    for (const r of platProofResults) collectGuiProof(r.diskProof);
+    for (const r of robotProofResults) collectGuiProof(r.fullProof);
+
+    const allowedInspectorRoles = new Set(['pstack-mode', 'pstack-qa-monkey', 'subagent', '']);
+    const inspectionEntries = Object.values(state.visualInspections || {}).filter(
+      (e) => e && typeof e === 'object' && typeof e.sha256 === 'string',
+    );
+    for (const proof of freshGuiProofs) {
+      const images = proof.doc.visualEvidence.images;
+      const imageShas = new Set(
+        images.map((img) => String(img?.sha256 || '').trim().toLowerCase()).filter((s) => /^[0-9a-f]{64}$/.test(s)),
+      );
+      if (imageShas.size === 0) continue;
+      const trackA = inspectionEntries.some((entry) => {
+        const entryRole = String(entry.role || '').trim().toLowerCase();
+        if (!allowedInspectorRoles.has(entryRole)) return false;
+        return (
+          imageShas.has(entry.sha256.toLowerCase()) &&
+          Number(entry.inspectedAt || 0) >= requiredFreshSince - 1500 &&
+          Number(entry.inspectedAt || 0) > invalidatedAt
+        );
+      });
+      if (!trackA) {
+        const samplePaths = images
+          .slice(0, 3)
+          .map((img) => img.path || img.absPath)
+          .filter(Boolean)
+          .join(', ');
+        blockers.push(
+          `【缺门禁 9 · GUI_VISUAL_INSPECTION_MISSING】已产出通过态真屏截图但尚未完成视觉目检！请由研发总管或 pstack-qa-monkey 调用 read_file 亲自目检至少 1 张本次通过态截图（${samplePaths}）确认无乱码、无黑/白屏、无错位后再交差！`,
+        );
+      }
+    }
   }
 
   if (blockers.length === 0) {
@@ -6823,7 +7220,8 @@ export function evaluateStopGate(payload, opts = {}) {
   const cbPassedPlats = [];
   const cbPendingPlats = [];
   const proofMap = new Map(platProofResults.map((r) => [r.plat, r.diskProof]));
-  const EXPLICIT_FAIL_REASON_RE = /^(?:RECEIPT_FAILED|SIGNATURE_INVALID|INVALID_UNIT_TEST_COMMAND|QA_REPORT_|ANDROID_RUNTIME_EVIDENCE_MISSING|ARTIFACT_SHA_DRIFT)/;
+  const EXPLICIT_FAIL_REASON_RE =
+    /^(?:RECEIPT_FAILED|SIGNATURE_INVALID|INVALID_UNIT_TEST_COMMAND|QA_REPORT_|ANDROID_RUNTIME_EVIDENCE_MISSING|ARTIFACT_SHA_DRIFT|GUI_RECEIPT_LEGACY_SCHEMA_FORBIDDEN|GUI_VISUAL_EVIDENCE_MISSING|GUI_SCREENSHOT_MISSING_OR_TAMPERED|GUI_CONTENT_INTEGRITY_MISSING)/;
 
   for (const plat of cbEffectivePlats) {
     const runtimeProof =
@@ -7081,7 +7479,114 @@ function inspectReportForUnitTestForgery(reportPath, root, profile) {
   return { ok: true };
 }
 
-function auditQaReportsViaEngine(root, reportPaths, profile) {
+function collectDeclaredVisualInspectionShas(reportPaths) {
+  const shas = new Set();
+  for (const rp of Array.isArray(reportPaths) ? reportPaths : []) {
+    try {
+      const doc = safeJsonParse(readFileSync(rp, 'utf8'), null);
+      const vi = doc?.visualInspection;
+      if (!vi || typeof vi !== 'object' || vi.ok === false) continue;
+      const arr = Array.isArray(vi.inspectedSha256s) ? vi.inspectedSha256s : [];
+      for (const s of arr) {
+        const clean = String(s || '').trim().toLowerCase();
+        if (/^[0-9a-f]{64}$/.test(clean)) shas.add(clean);
+      }
+    } catch {}
+  }
+  return [...shas];
+}
+
+function normalizeEngineAuditSummaries(parsed, reportPaths, root) {
+  const rawSurface = parsed?.surfaceSummary && typeof parsed.surfaceSummary === 'object' ? parsed.surfaceSummary : null;
+  const guiCount = Number(rawSurface?.guiReportCount || 0);
+  const cliCount = Number(rawSurface?.cliReportCount || 0);
+  const serverCount = Number(rawSurface?.serverReportCount || 0);
+  const overallSurface =
+    guiCount > 0 && (cliCount > 0 || serverCount > 0)
+      ? 'mixed'
+      : guiCount > 0
+        ? 'gui'
+        : serverCount > 0 && cliCount === 0
+          ? 'server'
+          : 'cli';
+  const surfaceSummary = rawSurface
+    ? { ...rawSurface, overallSurface }
+    : { guiReportCount: 0, cliReportCount: 0, serverReportCount: 0, downgradeAttemptCount: 0, reports: [], overallSurface };
+
+  const rawVisual = parsed?.visualSummary && typeof parsed.visualSummary === 'object' ? parsed.visualSummary : null;
+  const verifiedImages = Array.isArray(rawVisual?.verifiedImages) ? rawVisual.verifiedImages : [];
+  const normalizedImages = verifiedImages.map((img) => {
+    const absPath = img?.absPath ? resolve(img.absPath) : '';
+    const relPath =
+      img?.relPath ||
+      (absPath && root ? normalizeRelPosix(relative(root, absPath)) : '');
+    const displayPath = relPath && !relPath.startsWith('..') ? relPath : absPath;
+    return {
+      path: displayPath,
+      absPath,
+      sha256: String(img?.sha256 || '').toLowerCase(),
+      width: Number(img?.width || 0),
+      height: Number(img?.height || 0),
+      format: String(img?.format || ''),
+      bytes: Number(img?.bytes || 0),
+    };
+  });
+  const visualRequired = guiCount > 0;
+  const visualSummary = {
+    ...(rawVisual || {}),
+    required: visualRequired,
+    ok: visualRequired
+      ? normalizedImages.length >= 1 &&
+        Number(rawVisual?.invalidScreenshots || 0) === 0 &&
+        Number(rawVisual?.degenerateScreenshots || 0) === 0
+      : true,
+    passingCount: normalizedImages.length,
+    images: normalizedImages,
+  };
+
+  const rawContent =
+    parsed?.contentIntegritySummary && typeof parsed.contentIntegritySummary === 'object'
+      ? parsed.contentIntegritySummary
+      : null;
+  const auditedGuiReports = Number(rawContent?.auditedGuiReports || 0);
+  const unauditedGuiReports = Number(rawContent?.unauditedGuiReports || 0);
+  const garbledFindingCount = Number(rawContent?.garbledFindingCount || 0);
+  const contentRequired = guiCount > 0;
+  const contentIntegritySummary = {
+    ...(rawContent || {}),
+    required: contentRequired,
+    ok: contentRequired
+      ? auditedGuiReports > 0 && unauditedGuiReports === 0 && garbledFindingCount === 0
+      : garbledFindingCount === 0,
+    auditedReportCount: auditedGuiReports,
+    sampledTextCount: auditedGuiReports,
+    garbledCount: garbledFindingCount,
+  };
+
+  const rawVi =
+    parsed?.visualInspectionSummary && typeof parsed.visualInspectionSummary === 'object'
+      ? parsed.visualInspectionSummary
+      : null;
+  const declaredShas = collectDeclaredVisualInspectionShas(reportPaths);
+  const verifiedShaSet = new Set(normalizedImages.map((i) => i.sha256).filter(Boolean));
+  const matchedDeclaredShas = declaredShas.filter((s) => verifiedShaSet.has(s));
+  const visualInspectionSummary = {
+    ...(rawVi || {}),
+    required: visualRequired,
+    declared: declaredShas.length > 0,
+    ok: matchedDeclaredShas.length > 0,
+    inspectedSha256s: matchedDeclaredShas,
+  };
+
+  return {
+    surfaceSummary,
+    visualSummary,
+    contentIntegritySummary,
+    visualInspectionSummary,
+  };
+}
+
+function auditQaReportsViaEngine(root, reportPaths, profile, opts = {}) {
   if (!Array.isArray(reportPaths) || reportPaths.length === 0) {
     return {
       ok: false,
@@ -7126,6 +7631,10 @@ function auditQaReportsViaEngine(root, reportPaths, profile) {
   }
 
   const cliArgs = [engineScript, 'audit-qa-report', '--project', root];
+  const targetPlatform = typeof opts?.targetPlatform === 'string' ? opts.targetPlatform.trim() : '';
+  if (targetPlatform) {
+    cliArgs.push('--platform', targetPlatform);
+  }
   for (const rp of reportPaths) {
     cliArgs.push('--report', rp);
   }
@@ -7136,6 +7645,7 @@ function auditQaReportsViaEngine(root, reportPaths, profile) {
     windowsHide: true,
   });
   const parsed = safeJsonParse(run.stdout || '', null);
+  const summaries = normalizeEngineAuditSummaries(parsed, reportPaths, root);
   const ok =
     run.status === 0 &&
     Boolean(parsed && parsed.ok === true && Number(parsed.violationCount ?? -1) === 0);
@@ -7152,6 +7662,7 @@ function auditQaReportsViaEngine(root, reportPaths, profile) {
       violationCount: Number(parsed?.violationCount || violations.length),
       violations,
       reportPaths,
+      ...summaries,
     };
   }
 
@@ -7162,6 +7673,7 @@ function auditQaReportsViaEngine(root, reportPaths, profile) {
     violationCount: 0,
     violations: [],
     reportPaths,
+    ...summaries,
   };
 }
 
@@ -7597,8 +8109,22 @@ export function runVerifiedRuntimeCommand({
   let rejectError = spawnErrorCode;
   let rejectReason = spawnError ? spawnErrorLine : null;
 
+  const targetsServerOnly =
+    (coveredPlatforms.length === 1 && coveredPlatforms[0] === 'server') ||
+    (platformExplicit && normPlat === 'server') ||
+    receiptKey === 'full-accept-server';
+  const auditTargetPlatform = targetsServerOnly
+    ? 'server'
+    : platformExplicit && ['android', 'ios', 'web', 'desktop'].includes(normPlat)
+      ? normPlat
+      : coveredPlatforms.length === 1 &&
+          ['android', 'ios', 'web', 'desktop'].includes(coveredPlatforms[0]) &&
+          realPlatforms.length > 0
+        ? coveredPlatforms[0]
+        : '';
+
   if (passed) {
-    qaAudit = auditQaReportsViaEngine(root, qaReportPaths, profile);
+    qaAudit = auditQaReportsViaEngine(root, qaReportPaths, profile, { targetPlatform: auditTargetPlatform });
     if (!qaAudit.ok) {
       passed = false;
       rejectError = qaAudit.code || 'QA_REPORT_AUDIT_FAILED';
@@ -7657,11 +8183,21 @@ export function runVerifiedRuntimeCommand({
   const receiptPath = join(auditDir, `runtime-verify-${receiptKey}.json`);
 
   const receipt = {
-    schema: 4,
+    schema: 5,
     ok: passed,
     scope: normScope,
     platform: receiptKey,
     coveredPlatforms,
+    surfaceKind: qaAudit?.surfaceSummary?.overallSurface || (targetsServerOnly ? 'server' : 'cli'),
+    visualEvidence: qaAudit?.visualSummary || { required: false, ok: true, passingCount: 0, images: [] },
+    contentIntegrity: qaAudit?.contentIntegritySummary || {
+      required: false,
+      ok: true,
+      auditedReportCount: 0,
+      sampledTextCount: 0,
+      garbledCount: 0,
+    },
+    visualInspection: qaAudit?.visualInspectionSummary || { declared: false, ok: false, inspectedSha256s: [] },
     projectDir: root,
     command: cmdStr.slice(0, 400),
     scenarios: String(scenarios || '').slice(0, 400),

@@ -38,4 +38,5 @@ description: 项目真机验证技能与用户功能地图生成及维护器（�
    - **禁止视口欠充与左留白假绿**：图表/列表/分页场景必须上报并硬断言 `filledRatio >= 0.90`、`leftBlankRatio <= 0.15`（仅合法到顶且 `prematureAtStart !== true` 豁免），严禁用 `barCount > 0` 或 `barCount >= 20` 等弱下界充数；
    - **禁止放水豁免后门**：严禁在脚本或报告中留存 `allowColdMask`、`allowMask`、`allowFailure`、`ignoreFailure`、`bypassGate`、`skipMaskCheck` 等豁免开关或默认 `true`，异常遮罩（`maskDelta > 0`、`maskVisible`）一律按红灯拦截；
    - **禁止恒真与死分支断言**：严禁 `assert(true)`、`if (false) { assert... }`、同变量自比（`x <= x`）以及视口区间恒真比较（`vr.to - vr.from <= barCount`）。
+   - **反假绿 4.0 真窗实见 + 像素验图 + 零乱码内容审计（GUI 端硬锁）**：GUI 验收严禁 `headless: true` / 隐藏窗口 / 伪装成 `cli` 降级绕过，也严禁“仅失败才截屏、通过态 `shot: null`”；每个核心通过态步骤必须落盘真实 PNG/JPEG/WebP 截图（通过 `audit-qa-report` 魔数/分辨率/像素防黑屏纯色验图并纳入门禁 9 `read_file` 目检），同时在报告中输出 `contentIntegrity` 或可见文本样本并确保全链路零 `\uFFFD`、零 UTF-8→GBK/Latin-1 乱码、零 `NaN`/`undefined`/`[object Object]`（纯 CLI / Server 项目零误杀）。
    - **分期交付显式申报**：多端/多阶段任务中暂缓项须通过 `intake --defer REQ-x --reason "..." --phase phase-2` 显式标记 `DEFERRED`，禁止全量延后零交付。

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { deflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
   computeTreeSha,
@@ -24,6 +25,44 @@ import {
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
+
+function buildVerifyRichPng(width = 240, height = 240) {
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      c ^= buf[i];
+      for (let j = 0; j < 8; j++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const t = Buffer.from(type, 'ascii');
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const body = Buffer.concat([t, data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body), 0);
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 3 + 1);
+    raw[row] = 0;
+    for (let x = 0; x < width; x++) {
+      const p = row + 1 + x * 3;
+      raw[p] = ((x * 5 + y * 3) ^ (x >> 2)) & 255;
+      raw[p + 1] = ((x * 7 + y * 11) ^ (y >> 1)) & 255;
+      raw[p + 2] = ((x * 13 + y * 17) ^ ((x + y) >> 2)) & 255;
+    }
+  }
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
+}
 
 function parseNodeTestSummary(output) {
   const getNum = (key) => {
@@ -271,13 +310,17 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     mkdirSync(join(tauriProj, 'src-tauri'), { recursive: true });
     mkdirSync(join(tauriProj, 'scripts'), { recursive: true });
     writeFileSync(join(tauriProj, 'src-tauri', 'tauri.conf.json'), '{"productName":"demo"}\n', 'utf8');
+    const verifyShotB64 = buildVerifyRichPng(240, 240).toString('base64');
     writeFileSync(
       join(tauriProj, 'scripts', 'e2e-robot.mjs'),
       [
         "import { mkdirSync, writeFileSync } from 'node:fs';",
         "import { join, resolve } from 'node:path';",
-        "const reportPath = resolve(join(process.cwd(), '.audit', 'e2e-desktop-report.json'));",
-        "mkdirSync(resolve(join(process.cwd(), '.audit')), { recursive: true });",
+        "const auditDir = resolve(join(process.cwd(), '.audit'));",
+        "const shotRel = '.audit/e2e-desktop-pass.png';",
+        "const reportPath = resolve(join(auditDir, 'e2e-desktop-report.json'));",
+        'mkdirSync(auditDir, { recursive: true });',
+        `writeFileSync(resolve(join(process.cwd(), shotRel)), Buffer.from(${JSON.stringify(verifyShotB64)}, 'base64'));`,
         'const report = {',
         '  schema: 1,',
         "  platform: 'desktop',",
@@ -289,8 +332,11 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
         '    cliInvocations: 1,',
         '    realSubprocessesExecuted: 1,',
         '    sandboxVerified: true,',
+        '    windowVisible: true,',
         '  },',
-        "  cases: [{ id: 'desktop-smoke', command: 'node scripts/e2e-robot.mjs', status: 'PASS', durationMs: 12 }],",
+        '  screenshots: [shotRel],',
+        "  contentIntegrity: { checkedCount: 2, garbledCount: 0, samples: ['桌面主界面正常', '菜单状态正常'] },",
+        "  cases: [{ id: 'desktop-smoke', command: 'node scripts/e2e-robot.mjs', status: 'PASS', durationMs: 12, screenshot: shotRel, renderedText: '桌面主界面正常' }],",
         '  metrics: { totalDurationMs: 12, worstTop3LatencyMs: [12] },',
         '  anomalies: [],',
         "  verdict: 'PASS',",
@@ -407,13 +453,17 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       [deliveryGateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', tauriProj, '--', 'npm', 'run', 'verify:accept'],
       { encoding: 'utf8', env: gateEnv, timeout: 30000 },
     );
-    let verifiedSchema4Issued = false;
+    let verifiedSchema5Issued = false;
     if (verifiedRun.status === 0 && existsSync(receiptPath)) {
       try {
         const receiptDoc = JSON.parse(readFileSync(receiptPath, 'utf8'));
-        verifiedSchema4Issued =
-          receiptDoc.schema === 4 &&
+        verifiedSchema5Issued =
+          receiptDoc.schema === 5 &&
           receiptDoc.ok === true &&
+          receiptDoc.surfaceKind === 'gui' &&
+          receiptDoc.visualEvidence?.required === true &&
+          receiptDoc.visualEvidence?.ok === true &&
+          receiptDoc.visualEvidence?.passingCount >= 1 &&
           receiptDoc.qaAudit?.ok === true &&
           receiptDoc.qaAudit?.violationCount === 0 &&
           Array.isArray(receiptDoc.qaReportPaths) &&
@@ -421,7 +471,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       } catch {}
     }
     const desktopCopyAllowedAfterVerify =
-      verifiedSchema4Issued &&
+      verifiedSchema5Issued &&
       callGate('pre-tool', {
         workspacePaths: [tauriProj],
         toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' } },
@@ -443,7 +493,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       fullyIdle: true,
     }).out;
     const killInvalidatesReceipt =
-      verifiedSchema4Issued &&
+      verifiedSchema5Issued &&
       desktopCopyBlockedAfterKill &&
       afterKillStop?.decision === 'continue' &&
       /VERIFY_ABORTED_BY_KILL|RECEIPT_INVALIDATED_BY_ABORT/.test(String(afterKillStop?.reason || ''));
@@ -462,7 +512,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       subagentStopExempt &&
       unitTestFakeBlocked &&
       inlineEvalFakeBlocked &&
-      verifiedSchema4Issued &&
+      verifiedSchema5Issued &&
       desktopCopyAllowedAfterVerify &&
       desktopCopyBlockedAfterKill &&
       killInvalidatesReceipt &&
@@ -480,7 +530,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       subagentStopExempt,
       unitTestFakeBlocked,
       inlineEvalFakeBlocked,
-      verifiedSchema4Issued,
+      verifiedSchema5Issued,
       desktopCopyAllowedAfterVerify,
       desktopCopyBlockedAfterKill,
       killInvalidatesReceipt,
@@ -491,7 +541,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   }
 
   if (!skipOfficialTests) {
-    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT} 项官方全量回归矩阵（原 28 项毕业回归 + 8 项接入/安全/多语言/CLI/联接回归 + 15 项反假绿 3.0 确定性审计与跨平台执行回归 + 6 项原生多端与 Cargo Workspace 回归，预计 2~3 分钟）...\n`);
+    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT} 项官方全量回归矩阵（原 28 项毕业回归 + 8 项接入/安全/多语言/CLI/联接回归 + 22 项反假绿 4.0 全栈视觉/零乱码与确定性审计回归 + 6 项原生多端与 Cargo Workspace 回归，预计 2~3 分钟）...\n`);
     const cleanEnv = { ...process.env };
     delete cleanEnv.NODE_TEST_CONTEXT;
     const t1 = join(paths.targetPluginDir, 'tests', 'a3-graduation-matrix.test.mjs');

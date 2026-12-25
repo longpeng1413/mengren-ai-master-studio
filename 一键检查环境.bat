@@ -15,7 +15,7 @@ node "%~dp0scripts\verify-install.mjs" %*
 set "EXIT_CODE=%ERRORLEVEL%"
 echo.
 if "%EXIT_CODE%"=="0" (
-  echo [通过] 核心插件指纹、物理分权三联铁门、SessionStart 断点钩子与 57 项回归全部正常！
+  echo [通过] 核心插件指纹、物理分权三联铁门、SessionStart 断点钩子与 64 项回归全部正常！
 ) else (
   echo [未通过] 请查看上方自检报告定位具体缺失项（退出码: %EXIT_CODE%）。
 )

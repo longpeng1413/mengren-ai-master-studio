@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { spawnSync } from 'node:child_process';
+import { deflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
   EXPECTED_PLUGIN_FILE_COUNT,
@@ -25,7 +26,48 @@ import {
   sha256File,
   verifySourcePlugin,
 } from './lib/kit-utils.mjs';
-import { signReceiptPayload } from '../02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs';
+import {
+  inspectValidRuntimeProofOnDisk,
+  signReceiptPayload,
+} from '../02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs';
+
+function buildProbeRichPng(width = 240, height = 240) {
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      c ^= buf[i];
+      for (let j = 0; j < 8; j++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const t = Buffer.from(type, 'ascii');
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const body = Buffer.concat([t, data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body), 0);
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 3 + 1);
+    raw[row] = 0;
+    for (let x = 0; x < width; x++) {
+      const p = row + 1 + x * 3;
+      raw[p] = ((x * 5 + y * 3) ^ (x >> 2)) & 255;
+      raw[p + 1] = ((x * 7 + y * 11) ^ (y >> 1)) & 255;
+      raw[p + 2] = ((x * 13 + y * 17) ^ ((x + y) >> 2)) & 255;
+    }
+  }
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
+}
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
@@ -771,6 +813,172 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
         stopDecision: r8dStopOut.decision || null,
       });
 
+      const v180Proj = join(sb, 'v180-gui-probe');
+      mkdirSync(join(v180Proj, 'src-tauri', 'src'), { recursive: true });
+      mkdirSync(join(v180Proj, 'scripts'), { recursive: true });
+      mkdirSync(join(v180Proj, '.agents', 'skills', 'verify-v180'), { recursive: true });
+      mkdirSync(join(v180Proj, '.audit', 'evidence'), { recursive: true });
+      const richPngBuf = buildProbeRichPng(240, 240);
+      const richPngB64 = richPngBuf.toString('base64');
+      writeFileSync(join(v180Proj, 'src-tauri', 'tauri.conf.json'), '{"productName":"v180-probe"}\n', 'utf8');
+      const v180RsPath = join(v180Proj, 'src-tauri', 'src', 'main.rs');
+      writeFileSync(v180RsPath, 'fn main() {}\n', 'utf8');
+      writeFileSync(
+        join(v180Proj, 'package.json'),
+        JSON.stringify({ name: 'v180-probe', scripts: { 'verify:accept': 'node scripts/e2e-robot.mjs' } }, null, 2) + '\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(v180Proj, '.agents', 'studio-project.json'),
+        JSON.stringify(
+          {
+            schema: 1,
+            projectName: 'v180-probe',
+            techStack: ['Tauri 2 (Rust)'],
+            platforms: ['Desktop'],
+            commands: { robot: { desktop: ['node scripts/e2e-robot.mjs'] }, fullAccept: ['node scripts/e2e-robot.mjs'] },
+            verifySkill: { name: 'verify-v180', skillMdRel: '.agents/skills/verify-v180/SKILL.md' },
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(v180Proj, 'scripts', 'e2e-robot.mjs'),
+        `import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+const shotRel = '.audit/evidence/v180-pass.png';
+const outRel = '.audit/evidence/v180-report.json';
+mkdirSync(dirname(resolve(process.cwd(), outRel)), { recursive: true });
+writeFileSync(resolve(process.cwd(), shotRel), Buffer.from(${JSON.stringify(richPngB64)}, 'base64'));
+writeFileSync(resolve(process.cwd(), outRel), JSON.stringify({
+  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'desktop', exitCode: 0, passed: 1, failed: 0,
+  telemetry: { totalBackendReqs: 4, resolvedCount: 4, unresolvedCount: 0 },
+  runtimeEvidence: { processLaunched: true, windowVisible: true },
+  screenshots: [shotRel],
+  contentIntegrity: { checkedCount: 2, garbledCount: 0, samples: ['黄金行情正常', '伦敦金正常'] },
+  cases: [{ name: 'gui-pass', status: 'PASS', ok: true, durationMs: 40, screenshot: shotRel, renderedText: '黄金行情正常' }],
+  metrics: { worstTop3Ms: [40] }, anomalies: []
+}, null, 2), 'utf8');
+console.log('STUDIO_QA_REPORT=' + outRel);
+`,
+        'utf8',
+      );
+      const rsMutatedLines = Array.from({ length: 22 }, (_, i) => `fn v180_step_${i}() -> i32 { ${i} }`).join('\n');
+      writeFileSync(v180RsPath, `fn main() {}\n${rsMutatedLines}\n`, 'utf8');
+      const v180ParentConv = 'v180-parent-conv';
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v180Proj],
+          conversationId: v180ParentConv,
+          toolCall: { name: 'edit_file', args: { Path: v180RsPath } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      writeFileSync(join(v180Proj, '.audit', 'contract-task-v180.json'), JSON.stringify({ taskId: 'task-v180', revision: 1, status: 'OPEN', requirements: ['r1'] }), 'utf8');
+      writeFileSync(join(v180Proj, '.audit', 'verify-pass-task-v180.json'), JSON.stringify({ ok: true, taskId: 'task-v180', manifestSha256: 'm180' }), 'utf8');
+      writeFileSync(join(v180Proj, '.audit', 'verify-latest-task-v180.json'), JSON.stringify({ ok: true, taskId: 'task-v180', manifestSha256: 'm180' }), 'utf8');
+      writeFileSync(join(v180Proj, '.audit', 'delivery-qualified-task-v180.json'), JSON.stringify({ ok: true, taskId: 'task-v180', contractRevision: 1, manifestSha256: 'm180' }), 'utf8');
+
+      const v180VerifyRun = execSubprocess(
+        process.execPath,
+        [gateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', v180Proj, '--', 'node', 'scripts/e2e-robot.mjs'],
+        { env: gateEnv, collector: subprocesses },
+      );
+      const v180ReceiptPath = join(v180Proj, '.audit', 'runtime-verify-full-accept-desktop.json');
+      const v180ReceiptRaw = existsSync(v180ReceiptPath) ? readFileSync(v180ReceiptPath, 'utf8') : '';
+      const v180Receipt = parseJsonSafe(v180ReceiptRaw);
+
+      const legacyV4Doc = v180Receipt ? { ...v180Receipt, schema: 4 } : null;
+      let legacyV4Rejected = false;
+      if (legacyV4Doc) {
+        delete legacyV4Doc.surfaceKind;
+        delete legacyV4Doc.visualEvidence;
+        delete legacyV4Doc.contentIntegrity;
+        delete legacyV4Doc.visualInspection;
+        delete legacyV4Doc.integritySig;
+        legacyV4Doc.integritySig = signReceiptPayload(legacyV4Doc);
+        writeFileSync(v180ReceiptPath, JSON.stringify(legacyV4Doc, null, 2), 'utf8');
+        const legacyCheck = inspectValidRuntimeProofOnDisk(v180Proj, 'full-accept-desktop', 0, v180Receipt.treeDigest, 0);
+        legacyV4Rejected = legacyCheck.ok === false && /GUI_RECEIPT_LEGACY_SCHEMA_FORBIDDEN/.test(legacyCheck.reason || '');
+        writeFileSync(v180ReceiptPath, v180ReceiptRaw, 'utf8');
+      }
+
+      const v180ShotAbs = join(v180Proj, '.audit', 'evidence', 'v180-pass.png');
+      let shotTamperRejected = false;
+      if (v180Receipt && existsSync(v180ShotAbs)) {
+        writeFileSync(v180ShotAbs, Buffer.concat([richPngBuf, Buffer.from([0xff])]));
+        const tamperCheck = inspectValidRuntimeProofOnDisk(v180Proj, 'full-accept-desktop', 0, v180Receipt.treeDigest, 0);
+        shotTamperRejected = tamperCheck.ok === false && /GUI_SCREENSHOT_MISSING_OR_TAMPERED/.test(tamperCheck.reason || '');
+        writeFileSync(v180ShotAbs, richPngBuf);
+      }
+
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v180Proj],
+          conversationId: v180ParentConv,
+          toolCall: { name: 'invoke_subagent', args: { TypeName: 'pstack-qa-monkey' } },
+          toolResponse: { conversationId: 'v180-child-qa', ok: true },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const v180StopBeforeRead = execSubprocess(process.execPath, [gateScript, '--event', 'stop'], {
+        input: JSON.stringify({
+          workspacePaths: [v180Proj],
+          conversationId: v180ParentConv,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const v180StopBeforeOut = parseJsonSafe(v180StopBeforeRead.stdout) || {};
+      execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
+        input: JSON.stringify({
+          workspacePaths: [v180Proj],
+          conversationId: v180ParentConv,
+          toolCall: { name: 'read_file', args: { Path: v180ShotAbs } },
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const v180StopAfterRead = execSubprocess(process.execPath, [gateScript, '--event', 'stop'], {
+        input: JSON.stringify({
+          workspacePaths: [v180Proj],
+          conversationId: v180ParentConv,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+        }),
+        env: gateEnv,
+        collector: subprocesses,
+      });
+      const v180StopAfterOut = parseJsonSafe(v180StopAfterRead.stdout) || {};
+
+      assertions.push({
+        name: 'v180_gui_schema5_legacy_v4_rejection_and_screenshot_tamper_guard',
+        ok:
+          v180VerifyRun.status === 0 &&
+          v180Receipt?.schema === 5 &&
+          v180Receipt?.surfaceKind === 'gui' &&
+          legacyV4Rejected &&
+          shotTamperRejected,
+        schema: v180Receipt?.schema ?? null,
+        legacyV4Rejected,
+        shotTamperRejected,
+      });
+      assertions.push({
+        name: 'v180_gate9_visual_inspection_blocks_then_passes_after_read_file',
+        ok:
+          v180StopBeforeOut.decision === 'continue' &&
+          /GUI_VISUAL_INSPECTION_MISSING/.test(v180StopBeforeOut.reason || '') &&
+          !v180StopAfterOut.decision,
+        beforeDecision: v180StopBeforeOut.decision || null,
+        afterDecision: v180StopAfterOut.decision || null,
+      });
+
       exitCode = assertions.every((a) => a.ok) ? 0 : 1;
     } finally {
       rmSync(sb, { recursive: true, force: true });
@@ -878,6 +1086,106 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
         ok: validRun.status === 0 && validJson?.ok === true && Number(validJson?.violationCount) === 0,
         exitCode: validRun.status,
         violationCount: validJson?.violationCount ?? null,
+      });
+
+      const guiSb = join(sb, 'gui-tauri-c5');
+      mkdirSync(join(guiSb, 'src-tauri'), { recursive: true });
+      mkdirSync(join(guiSb, '.audit', 'evidence'), { recursive: true });
+      writeFileSync(join(guiSb, 'src-tauri', 'tauri.conf.json'), '{"productName":"gui-c5"}\n', 'utf8');
+
+      const accidentReportPath = join(guiSb, '.audit', 'evidence', 'accident-gold-mojibake.json');
+      writeFileSync(
+        accidentReportPath,
+        JSON.stringify(
+          {
+            schema: 1,
+            ok: true,
+            verdict: 'PASS',
+            platform: 'desktop',
+            telemetry: { totalBackendReqs: 12, resolvedCount: 12, unresolvedCount: 0 },
+            runtimeEvidence: { processLaunched: true, windowVisible: true },
+            steps: [
+              { step: 1, name: 'gold-quote', symbol: '榛勯噾', status: 'PASS', ok: true, durationMs: 35, shot: null },
+            ],
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      const accidentRun = execSubprocess(
+        process.execPath,
+        [engineScript, 'audit-qa-report', '--project', guiSb, '--report', accidentReportPath],
+        { collector: subprocesses },
+      );
+      const accidentJson = parseJsonSafe(accidentRun.stdout);
+      const accidentCodes = new Set((accidentJson?.violations || []).map((v) => v.code));
+      const recoveredGold = (accidentJson?.contentIntegritySummary?.findings || []).some(
+        (f) => f.recoveredPreview === '黄金',
+      );
+      assertions.push({
+        name: 'v180_real_accident_gold_mojibake_and_null_shot_rejected',
+        ok:
+          accidentRun.status !== 0 &&
+          accidentJson?.ok === false &&
+          accidentCodes.has('GUI_BLIND_RUN_NO_VISUAL_EVIDENCE') &&
+          accidentCodes.has('RENDERED_TEXT_GARBLED_OR_CORRUPTED') &&
+          accidentCodes.has('GUI_CONTENT_INTEGRITY_UNAUDITED') &&
+          recoveredGold,
+        exitCode: accidentRun.status,
+        detectedCodes: [...accidentCodes],
+        recoveredGold,
+      });
+
+      const greenShotRel = '.audit/evidence/c5-gui-pass.png';
+      writeFileSync(join(guiSb, greenShotRel), buildProbeRichPng(240, 240));
+      const greenGuiReportPath = join(guiSb, '.audit', 'evidence', 'green-gui-report.json');
+      writeFileSync(
+        greenGuiReportPath,
+        JSON.stringify(
+          {
+            schema: 1,
+            ok: true,
+            verdict: 'PASS',
+            platform: 'desktop',
+            telemetry: { totalBackendReqs: 6, resolvedCount: 6, unresolvedCount: 0 },
+            runtimeEvidence: { processLaunched: true, windowVisible: true },
+            screenshots: [greenShotRel],
+            contentIntegrity: { checkedCount: 2, garbledCount: 0, samples: ['黄金', '伦敦金'] },
+            cases: [
+              {
+                id: 'gold-screen',
+                status: 'PASS',
+                ok: true,
+                durationMs: 45,
+                screenshot: greenShotRel,
+                renderedText: '黄金 / 伦敦金',
+              },
+            ],
+            metrics: { worstTop3Ms: [45] },
+            anomalies: [],
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      const greenGuiRun = execSubprocess(
+        process.execPath,
+        [engineScript, 'audit-qa-report', '--project', guiSb, '--report', greenGuiReportPath],
+        { collector: subprocesses },
+      );
+      const greenGuiJson = parseJsonSafe(greenGuiRun.stdout);
+      assertions.push({
+        name: 'v180_valid_multicolor_png_and_chinese_gui_report_passes',
+        ok:
+          greenGuiRun.status === 0 &&
+          greenGuiJson?.ok === true &&
+          Number(greenGuiJson?.violationCount) === 0 &&
+          Number(greenGuiJson?.visualSummary?.validScreenshots) === 1,
+        exitCode: greenGuiRun.status,
+        violationCount: greenGuiJson?.violationCount ?? null,
+        validScreenshots: greenGuiJson?.visualSummary?.validScreenshots ?? null,
       });
 
       exitCode = assertions.every((a) => a.ok) ? 0 : 1;

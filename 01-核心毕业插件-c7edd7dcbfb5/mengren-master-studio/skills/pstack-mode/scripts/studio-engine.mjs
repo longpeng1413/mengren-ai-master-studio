@@ -19,8 +19,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { inflateSync } from 'node:zlib';
 
 const SECRET_RE = /([?&]?(?:api[_-]?key|secret|passphrase|token|leaseToken|password|signature|private[_-]?key)["']?\s*[=:]\s*["']?)[^\s&,'")\}]+/gi;
 const IGNORED_DIRS = new Set([
@@ -6071,6 +6072,1140 @@ function auditTraceSequence({ arr, parentNode, source, location, cfg, pushViolat
   }
 }
 
+const GUI_REPORT_SIGNAL_KEYS = new Set([
+  'window', 'windows', 'windowTitle', 'windowHandle', 'hwnd', 'windowVisible', 'windowHidden',
+  'headless', 'offscreen', 'minimized', 'viewport', 'viewportWidth', 'viewportHeight',
+  'chartWidthPx', 'chartHeightPx', 'canvas', 'webview', 'cdp', 'pageUrl', 'fps',
+  'frameTimeP95Ms', 'renderedFrames', 'gfxinfo', 'framestats', 'filledRatio', 'leftBlankRatio',
+  'pixelDiff', 'uiTreeCaptured', 'windowRendered', 'realAppLaunched', 'screenshots',
+  'visualEvidence', 'visualChecks', 'apkPath', 'adbSerial', 'adbDevice',
+]);
+const GUI_SHOT_ATTR_KEYS = new Set(['shot', 'screenshot', 'screenshotPath']);
+const CLI_TOOL_BASENAME_RE =
+  /^(?:node|nodejs|python|python3|py|cargo|rustc|git|cmd|powershell|pwsh|sh|bash|zsh|npm|npx|pnpm|yarn|bun|go|java|dotnet|mvn|gradle|gradlew|curl|wget|echo|true|false)$/i;
+const GUI_DRIVER_CMD_RE =
+  /\b(?:playwright|puppeteer|cypress|tauri-driver|winappdriver|pywinauto|uiautomation|cua-driver|flutter\s+drive|connected[A-Za-z0-9_]*AndroidTest|adb)\b/i;
+const GUI_TECH_DESKTOP_RE = /(?:tauri|electron|flutter|webview|wpf|winforms|winui|qt)/i;
+const GUI_CARGO_DESKTOP_RE = /\b(?:tauri|eframe|egui|iced|slint|dioxus-desktop|gpui)\b/;
+const GUI_CSPROJ_UI_RE = /<(?:UseWPF|UseWindowsForms|UseWinUI|UseMaui)>\s*true\s*<\/(?:UseWPF|UseWindowsForms|UseWinUI|UseMaui)>/i;
+const GUI_CMAKE_UI_RE = /\b(?:Qt5|Qt6|SDL2|imgui)\b/;
+const GUI_WEB_PKG_DEPS = new Set(['react-dom', 'vue', 'svelte', 'next', 'nuxt', '@angular/core', 'solid-js']);
+const GUI_HEADLESS_CMD_RE = /(?:(?:^|\s)--headless(?:=|\s|$)|-WindowStyle\s+Hidden\b)/i;
+
+const QA_CORRUPTION_SKIP_KEYS = new Set([
+  'integritySig', 'sha256', 'manifestSha256', 'treeDigest', 'hash', 'digest', 'signature',
+  'base64', 'dataUri', 'command', 'cmd', 'execCommand', 'verifyCommand', 'commands',
+  'args', 'verifyArgs', 'rawStdout', 'rawStderr', 'stack', 'source',
+  'path', 'absPath', 'relPath', 'filePath', 'reportPath', 'qaReportPath', 'qaReportPaths',
+  'shot', 'screenshot', 'screenshotPath', 'imagePath', 'capturePath', 'pngPath', 'apkPath',
+]);
+const QA_UI_TEXT_FIELD_RE =
+  /^(?:renderedText|visibleText|uiText|textSample|headerText|symbolName|windowTitle|title|label|caption|displayText|renderedTextSamples|visibleTexts|uiTextSamples|uiTextChecks|capturedTexts|ocrTexts|text|texts)$/i;
+const QA_CONTENT_AUDIT_OBJ_KEYS = new Set(['contentIntegrity', 'textAudit', 'textIntegrity', 'uiTextAudit']);
+const QA_CONTENT_SAMPLES_ARR_KEYS = new Set([
+  'renderedTextSamples', 'visibleTexts', 'uiTextSamples', 'uiTextChecks', 'capturedTexts', 'ocrTexts',
+]);
+const QA_STEP_UI_TEXT_KEYS = new Set([
+  'renderedText', 'visibleText', 'uiText', 'textSample', 'headerText', 'symbolName',
+]);
+const QA_SCREENSHOT_STR_KEYS = new Set([
+  'shot', 'screenshot', 'screenshotPath', 'imagePath', 'capturePath', 'pngPath',
+]);
+const QA_SCREENSHOT_ARR_KEYS = new Set([
+  'screenshots', 'visualEvidence', 'visualChecks', 'capturedScreenshots',
+]);
+
+const CLASSIC_MOJIBAKE_RE = /(?:锟斤拷|烫烫烫|屯屯屯|锘؟|锘挎)/;
+const CONTROL_CHAR_CORRUPTION_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+const UI_PLACEHOLDER_CORRUPTION_RE = /\b(?:NaN|Infinity|-Infinity|undefined)\b|\[object\s+[A-Z][A-Za-z0-9_]*\]/;
+const CP1252_EXTRA_BYTE_MAP = new Map([
+  [0x20AC, 0x80], [0x201A, 0x82], [0x0192, 0x83], [0x201E, 0x84], [0x2026, 0x85],
+  [0x2020, 0x86], [0x2021, 0x87], [0x02C6, 0x88], [0x2030, 0x89], [0x0160, 0x8A],
+  [0x2039, 0x8B], [0x0152, 0x8C], [0x017D, 0x8E], [0x2018, 0x91], [0x2019, 0x92],
+  [0x201C, 0x93], [0x201D, 0x94], [0x2022, 0x95], [0x2013, 0x96], [0x2014, 0x97],
+  [0x02DC, 0x98], [0x2122, 0x99], [0x0161, 0x9A], [0x203A, 0x9B], [0x0153, 0x9C],
+  [0x017E, 0x9E], [0x0178, 0x9F],
+]);
+
+let cachedGbkReverseMap = null;
+let cachedUtf8FatalDecoder = null;
+
+function getUtf8FatalDecoder() {
+  if (!cachedUtf8FatalDecoder) cachedUtf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
+  return cachedUtf8FatalDecoder;
+}
+
+function getGbkReverseMap() {
+  if (cachedGbkReverseMap) return cachedGbkReverseMap;
+  const map = new Map();
+  map.set(0x20ac, { bytes: [0x80], isLevel1: false });
+  const pairs = [];
+  const rawBytes = [];
+  for (let lead = 0x81; lead <= 0xfe; lead++) {
+    for (let trail = 0x40; trail <= 0xfe; trail++) {
+      if (trail === 0x7f) continue;
+      pairs.push([lead, trail]);
+      rawBytes.push(lead, trail, 0x0a);
+    }
+  }
+  const decoded = new TextDecoder('gbk').decode(Uint8Array.from(rawBytes)).split('\n');
+  for (let i = 0; i < pairs.length && i < decoded.length; i++) {
+    const ch = decoded[i];
+    if (!ch || ch.length !== 1) continue;
+    const cp = ch.codePointAt(0);
+    if (cp === 0xfffd || map.has(cp)) continue;
+    const [b1, b2] = pairs[i];
+    const isLevel1 =
+      b1 >= 0xb0 && b1 <= 0xd7 && b2 >= 0xa1 && b2 <= 0xfe && !(b1 === 0xd7 && b2 >= 0xfa);
+    map.set(cp, { bytes: [b1, b2], isLevel1 });
+  }
+  cachedGbkReverseMap = map;
+  return map;
+}
+
+function safeReadSmallText(filePath, maxBytes = 256 * 1024) {
+  try {
+    if (!existsSync(filePath)) return '';
+    const st = statSync(filePath);
+    if (!st.isFile() || st.size > maxBytes) return '';
+    return readFileSync(filePath, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+export function detectProjectGuiCapabilities(projectDir, profile = null) {
+  const guiPlatforms = new Set();
+  const signals = [];
+  const root = projectDir ? resolve(projectDir) : '';
+  const hasRoot = Boolean(root && existsSync(root));
+  const resolvedProfile = isPlainObject(profile) ? profile : hasRoot ? readStudioProjectProfile(root) : null;
+
+  const addCap = (plat, sig) => {
+    guiPlatforms.add(plat);
+    signals.push(sig);
+  };
+
+  if (hasRoot) {
+    for (const rel of ['src-tauri', 'app/src-tauri', 'apps/desktop/src-tauri', 'tauri.conf.json', 'src-tauri/tauri.conf.json', 'pubspec.yaml']) {
+      if (existsSync(join(root, rel))) addCap('desktop', `path:${rel}`);
+    }
+
+    const pkgText = safeReadSmallText(join(root, 'package.json'));
+    if (pkgText) {
+      try {
+        const pkg = JSON.parse(pkgText);
+        const allDeps = {
+          ...(isPlainObject(pkg.dependencies) ? pkg.dependencies : {}),
+          ...(isPlainObject(pkg.devDependencies) ? pkg.devDependencies : {}),
+          ...(isPlainObject(pkg.optionalDependencies) ? pkg.optionalDependencies : {}),
+        };
+        for (const dep of Object.keys(allDeps)) {
+          if (dep === 'electron' || dep === 'electron-builder' || dep.startsWith('@tauri-apps/')) {
+            addCap('desktop', `pkg:${dep}`);
+          }
+          if (GUI_WEB_PKG_DEPS.has(dep)) {
+            addCap('web', `pkg:${dep}`);
+          }
+        }
+      } catch {}
+    }
+
+    const cargoCandidates = [join(root, 'Cargo.toml'), join(root, 'src-tauri', 'Cargo.toml')];
+    for (const cPath of cargoCandidates) {
+      const text = safeReadSmallText(cPath);
+      if (text && GUI_CARGO_DESKTOP_RE.test(text)) {
+        addCap('desktop', `cargo:${relative(root, cPath).replace(/\\/g, '/')}`);
+      }
+    }
+
+    const scanDirs = [root];
+    try {
+      for (const ent of readdirSync(root, { withFileTypes: true })) {
+        if (ent.isDirectory() && !IGNORED_DIRS.has(ent.name) && !ent.name.startsWith('.')) {
+          scanDirs.push(join(root, ent.name));
+        }
+      }
+    } catch {}
+    for (const dir of scanDirs) {
+      let ents = [];
+      try {
+        ents = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const ent of ents) {
+        if (!ent.isFile()) continue;
+        if (/\.csproj$/i.test(ent.name)) {
+          const csText = safeReadSmallText(join(dir, ent.name));
+          if (csText && GUI_CSPROJ_UI_RE.test(csText)) {
+            addCap('desktop', `csproj:${relative(root, join(dir, ent.name)).replace(/\\/g, '/')}`);
+          }
+        } else if (ent.name === 'CMakeLists.txt') {
+          const cmText = safeReadSmallText(join(dir, ent.name));
+          if (cmText && GUI_CMAKE_UI_RE.test(cmText)) {
+            addCap('desktop', `cmake:${relative(root, join(dir, ent.name)).replace(/\\/g, '/')}`);
+          }
+        }
+      }
+    }
+
+    for (const rel of [
+      'AndroidManifest.xml',
+      'app/src/main/AndroidManifest.xml',
+      'android/app/src/main/AndroidManifest.xml',
+      'apps/android',
+      'android/app/build.gradle',
+      'android/app/build.gradle.kts',
+    ]) {
+      if (existsSync(join(root, rel))) addCap('android', `path:${rel}`);
+    }
+
+    const iosDir = join(root, 'ios');
+    if (existsSync(iosDir)) {
+      try {
+        for (const ent of readdirSync(iosDir, { withFileTypes: true })) {
+          if (/\.(?:xcodeproj|xcworkspace)$/i.test(ent.name)) {
+            addCap('ios', `path:ios/${ent.name}`);
+          }
+        }
+      } catch {}
+    }
+
+    for (const rel of ['index.html', 'src/index.html', 'web/index.html', 'frontend/index.html', 'apps/web/index.html']) {
+      if (existsSync(join(root, rel))) addCap('web', `path:${rel}`);
+    }
+    const webConfigDirs = ['', 'web', 'frontend', 'apps/web'];
+    const webConfigNames = [
+      'vite.config.js', 'vite.config.ts', 'vite.config.mjs', 'vite.config.cjs',
+      'next.config.js', 'next.config.ts', 'next.config.mjs', 'next.config.cjs',
+      'nuxt.config.js', 'nuxt.config.ts', 'nuxt.config.mjs', 'nuxt.config.cjs',
+      'svelte.config.js', 'svelte.config.ts', 'svelte.config.mjs', 'svelte.config.cjs',
+      'angular.json',
+    ];
+    for (const sub of webConfigDirs) {
+      for (const cfgName of webConfigNames) {
+        const rel = sub ? `${sub}/${cfgName}` : cfgName;
+        if (existsSync(join(root, rel))) addCap('web', `path:${rel}`);
+      }
+    }
+  }
+
+  if (resolvedProfile) {
+    const stackText = Array.isArray(resolvedProfile.techStack)
+      ? resolvedProfile.techStack.join(' ')
+      : String(resolvedProfile.techStack || '');
+    if (GUI_TECH_DESKTOP_RE.test(stackText)) addCap('desktop', 'profile:techStack');
+    if (/\b(?:android|mobile)\b/i.test(stackText)) addCap('android', 'profile:techStack');
+    if (/\bios\b/i.test(stackText)) addCap('ios', 'profile:techStack');
+
+    const plats = Array.isArray(resolvedProfile.platforms) ? resolvedProfile.platforms : [];
+    for (const p of plats) {
+      const lp = String(p || '').trim().toLowerCase();
+      if (lp === 'android' || lp === 'mobile') addCap('android', `profile:platform:${lp}`);
+      else if (lp === 'ios') addCap('ios', `profile:platform:${lp}`);
+      else if (lp === 'web' || lp === 'browser') addCap('web', `profile:platform:${lp}`);
+    }
+  }
+
+  const sortedPlatforms = [...guiPlatforms].sort();
+  return {
+    isGui: sortedPlatforms.length > 0,
+    guiPlatforms: sortedPlatforms,
+    signals: [...new Set(signals)],
+  };
+}
+
+export function detectReportGuiSignals(doc) {
+  const signals = new Set();
+  if (!doc || typeof doc !== 'object') return [];
+  const visited = new WeakSet();
+
+  const walk = (node) => {
+    if (!node || typeof node !== 'object' || visited.has(node)) return;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (GUI_SHOT_ATTR_KEYS.has(k)) {
+        signals.add(`shotKey:${k}`);
+      } else if (GUI_REPORT_SIGNAL_KEYS.has(k) && v !== undefined) {
+        signals.add(`key:${k}`);
+      }
+      if ((k === 'exe' || k === 'appBinary') && typeof v === 'string' && v.trim()) {
+        const base = basename(v.trim().replace(/\\/g, '/')).replace(/\.exe$/i, '');
+        if (base && !CLI_TOOL_BASENAME_RE.test(base)) {
+          signals.add(`exe:${base}`);
+        }
+      }
+    }
+    for (const cmdItem of extractCommandStringsFromNode(node, 'node')) {
+      const m = GUI_DRIVER_CMD_RE.exec(cmdItem.command);
+      if (m) signals.add(`cmd:${m[0].toLowerCase()}`);
+    }
+    for (const v of Object.values(node)) {
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(doc);
+  return [...signals];
+}
+
+function hasConfiguredCliFullAccept(profile) {
+  const cliCfg = profile?.commands?.fullAcceptByPlatform?.cli;
+  if (typeof cliCfg === 'string') return cliCfg.trim().length > 0;
+  if (Array.isArray(cliCfg)) return cliCfg.some((x) => typeof x === 'string' && x.trim().length > 0);
+  return false;
+}
+
+export function classifyQaReportSurface({ doc, projectDir = '', profile = null, targetPlatform = '' } = {}) {
+  const rawDeclared =
+    (typeof targetPlatform === 'string' && targetPlatform.trim()) ||
+    (isPlainObject(doc) && typeof doc.targetPlatform === 'string' && doc.targetPlatform.trim()) ||
+    (isPlainObject(doc) && typeof doc.platform === 'string' && doc.platform.trim()) ||
+    '';
+  const declaredPlatform = rawDeclared.toLowerCase();
+  const resolvedProfile = isPlainObject(profile)
+    ? profile
+    : projectDir && existsSync(resolve(projectDir))
+      ? readStudioProjectProfile(projectDir)
+      : null;
+  const projCap = detectProjectGuiCapabilities(projectDir, resolvedProfile);
+  const reportGuiSignals = detectReportGuiSignals(doc);
+  const targetLower = String(targetPlatform || '').trim().toLowerCase();
+
+  const buildResult = (surface, isGui, downgradeAttempt, reason) => ({
+    surface,
+    isGui,
+    downgradeAttempt,
+    declaredPlatform,
+    projectGuiPlatforms: projCap.guiPlatforms,
+    projectGuiSignals: projCap.signals,
+    reportGuiSignals,
+    reason,
+  });
+
+  if (/^(?:server|backend|api)$/.test(declaredPlatform)) {
+    if (reportGuiSignals.length === 0) {
+      return buildResult('server', false, false, 'DECLARED_SERVER_NO_GUI_SIGNALS');
+    }
+    return buildResult('gui', true, true, 'SERVER_REPORT_CONTAINS_GUI_SIGNALS');
+  }
+
+  if (/^(?:cli|library|headless)$/.test(declaredPlatform)) {
+    if (reportGuiSignals.length > 0) {
+      return buildResult('gui', true, true, 'CLI_REPORT_CONTAINS_GUI_SIGNALS');
+    }
+    if (projCap.guiPlatforms.length > 0 && !hasConfiguredCliFullAccept(resolvedProfile) && targetLower !== 'server') {
+      return buildResult('gui', true, true, 'GUI_PROJECT_DISGUISED_AS_CLI');
+    }
+    return buildResult('cli', false, false, 'DECLARED_CLI_CLEAN');
+  }
+
+  if (/^(?:android|ios|mobile|web|browser)$/.test(declaredPlatform)) {
+    return buildResult('gui', true, false, `DECLARED_GUI_PLATFORM:${declaredPlatform}`);
+  }
+
+  if (reportGuiSignals.length > 0) {
+    return buildResult('gui', true, false, 'REPORT_CONTAINS_GUI_SIGNALS');
+  }
+
+  if (
+    projCap.guiPlatforms.length > 0 &&
+    (!declaredPlatform ||
+      /^(?:full-accept(?:-[a-z0-9_-]+)?|all)$/.test(declaredPlatform) ||
+      (/^(?:desktop|windows|windows-desktop|win32|macos|linux)$/.test(declaredPlatform) &&
+        projCap.guiPlatforms.includes('desktop')))
+  ) {
+    return buildResult('gui', true, false, 'PROJECT_GUI_CAPABILITY_MATCHED');
+  }
+
+  return buildResult('cli', false, false, 'DEFAULT_NON_GUI_SURFACE');
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function computeByteShannonEntropy(buf) {
+  if (!buf || buf.length === 0) return 0;
+  const counts = new Uint32Array(256);
+  const step = Math.max(1, Math.floor(buf.length / 16384));
+  let total = 0;
+  for (let i = 0; i < buf.length; i += step) {
+    counts[buf[i]]++;
+    total++;
+  }
+  let entropy = 0;
+  for (let i = 0; i < 256; i++) {
+    if (counts[i] === 0) continue;
+    const p = counts[i] / total;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+function parsePngAndAnalyzePixels(buf, minWidth, minHeight) {
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  let hasIhdr = false;
+  let hasIend = false;
+  let plte = null;
+  let trns = null;
+  const idatChunks = [];
+
+  while (offset + 12 <= buf.length) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.toString('ascii', offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > buf.length) {
+      return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: `PNG chunk ${type} 长度越界` };
+    }
+    if (type === 'IHDR') {
+      if (length !== 13) return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'PNG IHDR 长度非法' };
+      hasIhdr = true;
+      width = buf.readUInt32BE(dataStart);
+      height = buf.readUInt32BE(dataStart + 4);
+      bitDepth = buf[dataStart + 8];
+      colorType = buf[dataStart + 9];
+      interlace = buf[dataStart + 12];
+    } else if (type === 'PLTE') {
+      plte = buf.subarray(dataStart, dataEnd);
+    } else if (type === 'tRNS') {
+      trns = buf.subarray(dataStart, dataEnd);
+    } else if (type === 'IDAT') {
+      idatChunks.push(buf.subarray(dataStart, dataEnd));
+    } else if (type === 'IEND') {
+      hasIend = true;
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+
+  if (!hasIhdr || !hasIend || width <= 0 || height <= 0 || idatChunks.length === 0) {
+    return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'PNG 缺少 IHDR/IDAT/IEND 完整结构' };
+  }
+  if (width < minWidth || height < minHeight) {
+    return {
+      ok: false,
+      code: 'RESOLUTION_TOO_SMALL',
+      width,
+      height,
+      reason: `截图分辨率过小 (${width}x${height} < ${minWidth}x${minHeight})`,
+    };
+  }
+
+  const validPngBitDepths = {
+    0: new Set([1, 2, 4, 8, 16]),
+    2: new Set([8, 16]),
+    3: new Set([1, 2, 4, 8]),
+    4: new Set([8, 16]),
+    6: new Set([8, 16]),
+  };
+  if (
+    !validPngBitDepths[colorType] ||
+    !validPngBitDepths[colorType].has(bitDepth) ||
+    (interlace !== 0 && interlace !== 1)
+  ) {
+    return {
+      ok: false,
+      code: 'TRUNCATED_OR_CORRUPT_IMAGE',
+      width,
+      height,
+      reason: `非法 PNG IHDR 参数 (colorType=${colorType}, bitDepth=${bitDepth}, interlace=${interlace})`,
+    };
+  }
+  if (colorType === 3 && !plte) {
+    return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', width, height, reason: '索引色 PNG 缺少 PLTE 调色板' };
+  }
+
+  const idatBuf = Buffer.concat(idatChunks);
+  let raw;
+  try {
+    raw = inflateSync(idatBuf, { maxOutputLength: 64 * 1024 * 1024 });
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'TRUNCATED_OR_CORRUPT_IMAGE',
+      width,
+      height,
+      reason: `PNG IDAT 解压失败: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (interlace !== 0 || bitDepth !== 8) {
+    const pixels = width * height;
+    const bytesPerPixel = pixels > 0 ? idatBuf.length / pixels : 0;
+    const idatEntropy = computeByteShannonEntropy(idatBuf);
+    const rawEntropy = computeByteShannonEntropy(raw);
+    const pixelStats = {
+      bytesPerPixel: Number(bytesPerPixel.toFixed(5)),
+      byteEntropy: Number(idatEntropy.toFixed(2)),
+      rawByteEntropy: Number(rawEntropy.toFixed(2)),
+      bitDepth,
+      interlace,
+    };
+    if (idatEntropy < 3.5 || rawEntropy < 1.5 || (pixels >= 40000 && bytesPerPixel < 0.01)) {
+      return {
+        ok: false,
+        code: 'DEGENERATE_SOLID_OR_BLANK_IMAGE',
+        width,
+        height,
+        pixelStats,
+        reason: `PNG 截图(${bitDepth}-bit/interlace=${interlace})为纯色或空白退化图 (bytesPerPixel=${pixelStats.bytesPerPixel}, byteEntropy=${pixelStats.byteEntropy}, rawByteEntropy=${pixelStats.rawByteEntropy})`,
+      };
+    }
+    return { ok: true, code: 'OK', width, height, pixelStats };
+  }
+
+  const bpp = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
+  const stride = width * bpp;
+  const rowLen = 1 + stride;
+  if (raw.length < height * rowLen) {
+    return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', width, height, reason: 'PNG 解压像素行数据不完整' };
+  }
+
+  const grid = 32;
+  const marginX = Math.floor(width * 0.02);
+  const marginY = Math.floor(height * 0.02);
+  const innerW = Math.max(1, width - marginX * 2);
+  const innerH = Math.max(1, height - marginY * 2);
+  const sampleCols = [];
+  for (let gx = 0; gx < grid; gx++) {
+    sampleCols.push(Math.min(width - 1, marginX + Math.floor(((gx + 0.5) * innerW) / grid)));
+  }
+  const sampleRowMap = new Map();
+  for (let gy = 0; gy < grid; gy++) {
+    const sy = Math.min(height - 1, marginY + Math.floor(((gy + 0.5) * innerH) / grid));
+    sampleRowMap.set(sy, (sampleRowMap.get(sy) || 0) + 1);
+  }
+  let maxSampleRow = 0;
+  for (const sy of sampleRowMap.keys()) {
+    if (sy > maxSampleRow) maxSampleRow = sy;
+  }
+
+  let prevRow = new Uint8Array(stride);
+  let currRow = new Uint8Array(stride);
+  const buckets = new Set();
+  let sampleCount = 0;
+  let transparentCount = 0;
+  let sumLuma = 0;
+  let sumLumaSq = 0;
+
+  for (let y = 0; y <= maxSampleRow; y++) {
+    const base = y * rowLen;
+    const filterType = raw[base];
+    const srcOff = base + 1;
+    if (filterType === 0) {
+      currRow.set(raw.subarray(srcOff, srcOff + stride));
+    } else if (filterType === 1) {
+      for (let x = 0; x < stride; x++) {
+        currRow[x] = (raw[srcOff + x] + (x >= bpp ? currRow[x - bpp] : 0)) & 0xff;
+      }
+    } else if (filterType === 2) {
+      for (let x = 0; x < stride; x++) {
+        currRow[x] = (raw[srcOff + x] + prevRow[x]) & 0xff;
+      }
+    } else if (filterType === 3) {
+      for (let x = 0; x < stride; x++) {
+        const a = x >= bpp ? currRow[x - bpp] : 0;
+        const b = prevRow[x];
+        currRow[x] = (raw[srcOff + x] + ((a + b) >>> 1)) & 0xff;
+      }
+    } else if (filterType === 4) {
+      for (let x = 0; x < stride; x++) {
+        const a = x >= bpp ? currRow[x - bpp] : 0;
+        const b = prevRow[x];
+        const c = x >= bpp ? prevRow[x - bpp] : 0;
+        currRow[x] = (raw[srcOff + x] + paethPredictor(a, b, c)) & 0xff;
+      }
+    } else {
+      return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', width, height, reason: `非法 PNG 滤镜类型: ${filterType}` };
+    }
+
+    const rowWeight = sampleRowMap.get(y);
+    if (rowWeight) {
+      for (let w = 0; w < rowWeight; w++) {
+        for (const sx of sampleCols) {
+          const px = sx * bpp;
+          let r = 0;
+          let g = 0;
+          let b = 0;
+          let a = 255;
+          if (colorType === 0) {
+            r = g = b = currRow[px];
+          } else if (colorType === 2) {
+            r = currRow[px];
+            g = currRow[px + 1];
+            b = currRow[px + 2];
+          } else if (colorType === 3) {
+            const idx = currRow[px];
+            if (idx * 3 + 2 < plte.length) {
+              r = plte[idx * 3];
+              g = plte[idx * 3 + 1];
+              b = plte[idx * 3 + 2];
+            }
+            if (trns && idx < trns.length) a = trns[idx];
+          } else if (colorType === 4) {
+            r = g = b = currRow[px];
+            a = currRow[px + 1];
+          } else {
+            r = currRow[px];
+            g = currRow[px + 1];
+            b = currRow[px + 2];
+            a = currRow[px + 3];
+          }
+          sampleCount++;
+          if (a < 16) transparentCount++;
+          buckets.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          sumLuma += luma;
+          sumLumaSq += luma * luma;
+        }
+      }
+    }
+
+    const tmp = prevRow;
+    prevRow = currRow;
+    currRow = tmp;
+  }
+
+  const transparentRatio = sampleCount > 0 ? transparentCount / sampleCount : 0;
+  const meanLuma = sampleCount > 0 ? sumLuma / sampleCount : 0;
+  const lumaStdDev = sampleCount > 0 ? Math.sqrt(Math.max(0, sumLumaSq / sampleCount - meanLuma * meanLuma)) : 0;
+  const pixelStats = {
+    sampleCount,
+    uniqueColorBuckets: buckets.size,
+    meanLuma: Number(meanLuma.toFixed(2)),
+    lumaStdDev: Number(lumaStdDev.toFixed(2)),
+    transparentRatio: Number(transparentRatio.toFixed(4)),
+  };
+
+  if (transparentRatio >= 0.98) {
+    return {
+      ok: false,
+      code: 'DEGENERATE_FULLY_TRANSPARENT',
+      width,
+      height,
+      pixelStats,
+      reason: `PNG 截图近乎全透明 (transparentRatio=${pixelStats.transparentRatio})`,
+    };
+  }
+  if (buckets.size <= 2 && lumaStdDev < 2.0) {
+    return {
+      ok: false,
+      code: 'DEGENERATE_SOLID_OR_BLANK_IMAGE',
+      width,
+      height,
+      pixelStats,
+      reason: `PNG 截图为纯色/黑屏/白屏退化图 (uniqueColorBuckets=${buckets.size}, lumaStdDev=${pixelStats.lumaStdDev})`,
+    };
+  }
+  return { ok: true, code: 'OK', width, height, pixelStats };
+}
+
+function parseJpegInfo(buf) {
+  let hasEoi = false;
+  const tailStart = Math.max(0, buf.length - 64);
+  for (let i = buf.length - 2; i >= tailStart; i--) {
+    if (buf[i] === 0xff && buf[i + 1] === 0xd9) {
+      hasEoi = true;
+      break;
+    }
+  }
+  if (!hasEoi) return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'JPEG 缺少 EOI (FF D9) 尾标记' };
+
+  let off = 2;
+  while (off + 4 <= buf.length) {
+    if (buf[off] !== 0xff) {
+      off++;
+      continue;
+    }
+    while (off < buf.length && buf[off] === 0xff) off++;
+    if (off >= buf.length) break;
+    const marker = buf[off++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (off + 2 > buf.length) break;
+    const segLen = buf.readUInt16BE(off);
+    if (segLen < 2 || off + segLen > buf.length) {
+      return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'JPEG 段长度越界' };
+    }
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (segLen < 7) return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'JPEG SOF 段过短' };
+      const height = buf.readUInt16BE(off + 3);
+      const width = buf.readUInt16BE(off + 5);
+      return { ok: true, width, height };
+    }
+    off += segLen;
+  }
+  return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'JPEG 未找到有效 SOF 尺寸头' };
+}
+
+function parseWebpInfo(buf) {
+  if (buf.length < 30) return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'WebP 头过短' };
+  const riffSize = buf.readUInt32LE(4);
+  if (riffSize < 22 || riffSize + 8 > buf.length) {
+    return {
+      ok: false,
+      code: 'TRUNCATED_OR_CORRUPT_IMAGE',
+      reason: `WebP RIFF 声明长度越界 (${riffSize + 8}B > ${buf.length}B)`,
+    };
+  }
+  const chunkType = buf.toString('ascii', 12, 16);
+  if (chunkType === 'VP8X') {
+    const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+    const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+    return { ok: true, width, height };
+  }
+  if (chunkType === 'VP8L') {
+    if (buf[20] !== 0x2f) return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'WebP VP8L 签名非法' };
+    const bits = buf.readUInt32LE(21);
+    const width = (bits & 0x3fff) + 1;
+    const height = ((bits >> 14) & 0x3fff) + 1;
+    return { ok: true, width, height };
+  }
+  if (chunkType === 'VP8 ') {
+    if (buf[23] !== 0x9d || buf[24] !== 0x01 || buf[25] !== 0x2a) {
+      return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'WebP VP8 关键帧签名非法' };
+    }
+    const width = buf.readUInt16LE(26) & 0x3fff;
+    const height = buf.readUInt16LE(28) & 0x3fff;
+    return { ok: true, width, height };
+  }
+  return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: `不支持的 WebP chunk: ${chunkType}` };
+}
+
+export function inspectImageFileSync(
+  imagePath,
+  { baseDir = '', allowedRoots = [], minBytes = 1024, maxBytes = 25 * 1024 * 1024, minWidth = 200, minHeight = 200 } = {},
+) {
+  const mkRes = (partial) => ({
+    ok: false,
+    code: 'FILE_MISSING',
+    absPath: '',
+    relPath: '',
+    sha256: null,
+    format: null,
+    width: 0,
+    height: 0,
+    bytes: 0,
+    pixelStats: null,
+    reason: '',
+    ...partial,
+  });
+
+  if (typeof imagePath !== 'string' || !imagePath.trim()) {
+    return mkRes({ code: 'FILE_MISSING', reason: '截图路径为空' });
+  }
+  const trimmed = imagePath.trim();
+  const resolvedBase = baseDir ? resolve(baseDir) : '';
+  const absPath = isAbsolute(trimmed) ? resolve(trimmed) : resolvedBase ? resolve(resolvedBase, trimmed) : resolve(trimmed);
+  const relPath = resolvedBase ? relative(resolvedBase, absPath).replace(/\\/g, '/') : trimmed.replace(/\\/g, '/');
+
+  if (!existsSync(absPath)) {
+    return mkRes({ code: 'FILE_MISSING', absPath, relPath, reason: `截图文件不存在: ${trimmed}` });
+  }
+
+  let lst;
+  try {
+    lst = lstatSync(absPath);
+  } catch {
+    return mkRes({ code: 'FILE_MISSING', absPath, relPath, reason: `无法读取截图状态: ${trimmed}` });
+  }
+  const explicitRoots = Array.isArray(allowedRoots)
+    ? allowedRoots.filter((r) => typeof r === 'string' && r.trim()).map((r) => resolve(r))
+    : [];
+  const boundaryRoots = explicitRoots.length > 0 ? explicitRoots : resolvedBase ? [resolvedBase] : [];
+  if (boundaryRoots.length > 0) {
+    const realTarget = realpathSafe(absPath);
+    const insideAnyRoot = boundaryRoots.some((rootDir) => {
+      const realRoot = realpathSafe(rootDir);
+      const relReal = relative(realRoot, realTarget);
+      return (
+        relReal === '' ||
+        (relReal !== '..' && !relReal.startsWith('../') && !relReal.startsWith('..\\') && !isAbsolute(relReal))
+      );
+    });
+    if (!insideAnyRoot) {
+      return mkRes({
+        code: 'SYMLINK_ESCAPE_FORBIDDEN',
+        absPath,
+        relPath,
+        reason: `截图路径或符号链接越界逃逸: ${trimmed}`,
+      });
+    }
+  } else if (lst.isSymbolicLink()) {
+    return mkRes({ code: 'SYMLINK_ESCAPE_FORBIDDEN', absPath, relPath, reason: `禁止无基目录符号链接截图: ${trimmed}` });
+  }
+
+  let st;
+  try {
+    st = statSync(absPath);
+  } catch {
+    return mkRes({ code: 'FILE_MISSING', absPath, relPath, reason: `无法访问截图文件: ${trimmed}` });
+  }
+  if (!st.isFile()) {
+    return mkRes({ code: 'NOT_A_REGULAR_FILE', absPath, relPath, reason: `截图路径不是普通文件: ${trimmed}` });
+  }
+
+  const ext = extname(absPath).toLowerCase();
+  if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
+    return mkRes({ code: 'UNSUPPORTED_IMAGE_FORMAT', absPath, relPath, bytes: st.size, reason: `不支持的截图扩展名: ${ext}` });
+  }
+  if (st.size > maxBytes) {
+    return mkRes({ code: 'FILE_TOO_LARGE', absPath, relPath, bytes: st.size, reason: `截图体积过大 (${st.size}B > ${maxBytes}B)` });
+  }
+  if (st.size < 24) {
+    return mkRes({ code: 'FILE_TOO_SMALL', absPath, relPath, bytes: st.size, reason: `截图体积过小 (${st.size}B < ${minBytes}B)` });
+  }
+
+  const buf = readFileSync(absPath);
+  const sha256 = createHash('sha256').update(buf).digest('hex');
+
+  const isPngMagic =
+    buf.length >= 24 &&
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+    buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+  const isJpegMagic = buf.length >= 16 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isWebpMagic =
+    buf.length >= 30 &&
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP';
+
+  if (isPngMagic) {
+    const parsed = parsePngAndAnalyzePixels(buf, minWidth, minHeight);
+    if (!parsed.ok) {
+      return mkRes({
+        ok: false,
+        code: parsed.code,
+        absPath,
+        relPath,
+        sha256,
+        format: 'png',
+        width: parsed.width || 0,
+        height: parsed.height || 0,
+        bytes: buf.length,
+        pixelStats: parsed.pixelStats || null,
+        reason: parsed.reason || '',
+      });
+    }
+    if (buf.length < minBytes) {
+      return mkRes({
+        ok: false,
+        code: 'FILE_TOO_SMALL',
+        absPath,
+        relPath,
+        sha256,
+        format: 'png',
+        width: parsed.width || 0,
+        height: parsed.height || 0,
+        bytes: buf.length,
+        pixelStats: parsed.pixelStats || null,
+        reason: `截图体积过小 (${buf.length}B < ${minBytes}B)`,
+      });
+    }
+    return mkRes({
+      ok: true,
+      code: 'OK',
+      absPath,
+      relPath,
+      sha256,
+      format: 'png',
+      width: parsed.width || 0,
+      height: parsed.height || 0,
+      bytes: buf.length,
+      pixelStats: parsed.pixelStats || null,
+    });
+  }
+
+  if (buf.length < minBytes) {
+    return mkRes({ code: 'FILE_TOO_SMALL', absPath, relPath, sha256, bytes: buf.length, reason: `截图体积过小 (${buf.length}B < ${minBytes}B)` });
+  }
+
+  if (isJpegMagic || isWebpMagic) {
+    const format = isJpegMagic ? 'jpeg' : 'webp';
+    const parsed = isJpegMagic ? parseJpegInfo(buf) : parseWebpInfo(buf);
+    if (!parsed.ok) {
+      return mkRes({ code: parsed.code, absPath, relPath, sha256, format, bytes: buf.length, reason: parsed.reason });
+    }
+    if (parsed.width < minWidth || parsed.height < minHeight) {
+      return mkRes({
+        code: 'RESOLUTION_TOO_SMALL',
+        absPath,
+        relPath,
+        sha256,
+        format,
+        width: parsed.width,
+        height: parsed.height,
+        bytes: buf.length,
+        reason: `截图分辨率过小 (${parsed.width}x${parsed.height} < ${minWidth}x${minHeight})`,
+      });
+    }
+    const pixels = parsed.width * parsed.height;
+    const bytesPerPixel = pixels > 0 ? buf.length / pixels : 0;
+    const entropy = computeByteShannonEntropy(buf);
+    const pixelStats = {
+      bytesPerPixel: Number(bytesPerPixel.toFixed(5)),
+      byteEntropy: Number(entropy.toFixed(2)),
+    };
+    if ((pixels >= 40000 && buf.length < 2048 && bytesPerPixel < 0.005) || entropy < 3.5) {
+      return mkRes({
+        code: 'DEGENERATE_SOLID_OR_BLANK_IMAGE',
+        absPath,
+        relPath,
+        sha256,
+        format,
+        width: parsed.width,
+        height: parsed.height,
+        bytes: buf.length,
+        pixelStats,
+        reason: `压缩图疑似纯色/空白退化 (bytesPerPixel=${pixelStats.bytesPerPixel}, entropy=${pixelStats.byteEntropy})`,
+      });
+    }
+    return mkRes({
+      ok: true,
+      code: 'OK',
+      absPath,
+      relPath,
+      sha256,
+      format,
+      width: parsed.width,
+      height: parsed.height,
+      bytes: buf.length,
+      pixelStats,
+    });
+  }
+
+  return mkRes({
+    code: 'INVALID_IMAGE_HEADER',
+    absPath,
+    relPath,
+    sha256,
+    bytes: buf.length,
+    reason: '文件魔数头非合法 PNG/JPEG/WebP 图像',
+  });
+}
+
+function hasUnpairedSurrogate(str) {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= str.length) return true;
+      const next = str.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isValidRecoveredChineseText(str) {
+  for (let i = 0; i < str.length; i++) {
+    const cp = str.charCodeAt(i);
+    const isAscii = cp >= 0x20 && cp <= 0x7e;
+    const isCjk = cp >= 0x4e00 && cp <= 0x9fff;
+    const isCjkPunct = (cp >= 0x3000 && cp <= 0x303f) || (cp >= 0xff00 && cp <= 0xffef) || cp === 0x2014 || cp === 0x2026 || cp === 0x2018 || cp === 0x2019 || cp === 0x201c || cp === 0x201d;
+    if (!isAscii && !isCjk && !isCjkPunct) return false;
+  }
+  return true;
+}
+
+function detectLatin1Mojibake(text) {
+  const re = /[\u0080-\u00FF\u20AC\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u017D\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u017E\u0178]{2,}/g;
+  const decoder = getUtf8FatalDecoder();
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const seg = m[0];
+    const bytes = [];
+    let okMap = true;
+    for (let i = 0; i < seg.length; i++) {
+      const cp = seg.charCodeAt(i);
+      if (cp <= 0xff) {
+        bytes.push(cp);
+      } else if (CP1252_EXTRA_BYTE_MAP.has(cp)) {
+        bytes.push(CP1252_EXTRA_BYTE_MAP.get(cp));
+      } else {
+        okMap = false;
+        break;
+      }
+    }
+    if (!okMap || bytes.length < 2) continue;
+    try {
+      const recovered = decoder.decode(Uint8Array.from(bytes));
+      if (recovered && recovered !== seg && /[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u3000-\u303F\uFF00-\uFFEF]/.test(recovered)) {
+        return { snippet: seg.slice(0, 40), recoveredPreview: recovered.slice(0, 40) };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function detectGbkMojibake(text) {
+  const segRe = /[^\x00-\x7F]{2,}/g;
+  const gbkMap = getGbkReverseMap();
+  const utf8Decoder = getUtf8FatalDecoder();
+  let m;
+
+  while ((m = segRe.exec(text)) !== null) {
+    const seg = m[0];
+    const mapped = [];
+    for (let i = 0; i < seg.length; i++) {
+      const cp = seg.charCodeAt(i);
+      const entry = gbkMap.get(cp);
+      mapped.push(entry || null);
+    }
+
+    let runStart = 0;
+    while (runStart < mapped.length) {
+      if (!mapped[runStart]) {
+        runStart++;
+        continue;
+      }
+      let runEnd = runStart;
+      while (runEnd < mapped.length && mapped[runEnd]) runEnd++;
+
+      const runLen = runEnd - runStart;
+      if (runLen >= 2) {
+        const maxTryStart = runEnd - 2;
+        for (let s = runStart; s <= maxTryStart; s++) {
+          const byteBuf = [];
+          let hasNonLevel1InOrig = false;
+          const maxEnd = Math.min(runEnd, s + 18);
+          for (let e = s; e < maxEnd; e++) {
+            const ent = mapped[e];
+            for (const b of ent.bytes) byteBuf.push(b);
+            if (!ent.isLevel1) hasNonLevel1InOrig = true;
+            const charLen = e - s + 1;
+            if (charLen < 2 || !hasNonLevel1InOrig) continue;
+            if (byteBuf.length % 3 !== 0 && byteBuf.length < 6) continue;
+            let recovered = '';
+            try {
+              recovered = utf8Decoder.decode(Uint8Array.from(byteBuf));
+            } catch {
+              continue;
+            }
+            const origSub = seg.slice(s, e + 1);
+            if (!recovered || recovered === origSub) continue;
+            if (!isValidRecoveredChineseText(recovered)) continue;
+            let recCjkCount = 0;
+            let recLevel1Count = 0;
+            for (let k = 0; k < recovered.length; k++) {
+              const rcp = recovered.charCodeAt(k);
+              if (rcp >= 0x4e00 && rcp <= 0x9fff) {
+                recCjkCount++;
+                const rEnt = gbkMap.get(rcp);
+                if (rEnt && rEnt.isLevel1) recLevel1Count++;
+              }
+            }
+            if (recCjkCount >= 2 && charLen >= recCjkCount * 1.35 && recLevel1Count >= Math.ceil(recCjkCount * 0.5)) {
+              return {
+                snippet: origSub.slice(0, 40),
+                recoveredPreview: recovered.slice(0, 40),
+              };
+            }
+          }
+        }
+      }
+      runStart = runEnd + 1;
+    }
+  }
+  return null;
+}
+
+export function detectTextCorruption(text, { isUiTextField = false } = {}) {
+  const s = typeof text === 'string' ? text : '';
+  if (!s) return { ok: true, findings: [] };
+  const findings = [];
+
+  if (s.includes('\uFFFD')) {
+    const idx = s.indexOf('\uFFFD');
+    findings.push({
+      code: 'UNICODE_REPLACEMENT_CHAR',
+      snippet: s.slice(Math.max(0, idx - 8), idx + 16),
+    });
+  }
+
+  const ctrlM = CONTROL_CHAR_CORRUPTION_RE.exec(s);
+  if (ctrlM || hasUnpairedSurrogate(s)) {
+    findings.push({
+      code: 'CONTROL_CHAR_CORRUPTION',
+      snippet: ctrlM ? `charCode=0x${ctrlM[0].charCodeAt(0).toString(16)}` : 'unpaired-surrogate',
+    });
+  }
+
+  const classicM = CLASSIC_MOJIBAKE_RE.exec(s);
+  if (classicM) {
+    findings.push({
+      code: 'MOJIBAKE_CLASSIC_SIGNATURE',
+      snippet: classicM[0],
+    });
+  }
+
+  const latin1Hit = detectLatin1Mojibake(s);
+  if (latin1Hit) {
+    findings.push({
+      code: 'MOJIBAKE_UTF8_AS_LATIN1',
+      snippet: latin1Hit.snippet,
+      recoveredPreview: latin1Hit.recoveredPreview,
+    });
+  }
+
+  const gbkHit = detectGbkMojibake(s);
+  if (gbkHit) {
+    findings.push({
+      code: 'MOJIBAKE_UTF8_AS_GBK',
+      snippet: gbkHit.snippet,
+      recoveredPreview: gbkHit.recoveredPreview,
+    });
+  }
+
+  if (isUiTextField) {
+    const trimmed = s.trim();
+    const phM = UI_PLACEHOLDER_CORRUPTION_RE.exec(trimmed);
+    if (phM || trimmed === 'null') {
+      findings.push({
+        code: 'RENDERED_PLACEHOLDER_CORRUPTION',
+        snippet: phM ? phM[0] : 'null',
+      });
+    }
+  }
+
+  return { ok: findings.length === 0, findings };
+}
+
+function resolveScreenshotBaseDir(rawPath, entry, projectDir) {
+  const trimmed = String(rawPath || '').trim();
+  if (isAbsolute(trimmed)) {
+    if (projectDir) return resolve(projectDir);
+    if (entry.kind === 'file') return dirname(resolve(entry.source));
+    return '';
+  }
+  const candidates = [];
+  if (projectDir) candidates.push(resolve(projectDir));
+  if (entry.kind === 'file') candidates.push(dirname(resolve(entry.source)));
+  candidates.push(process.cwd());
+  for (const dir of candidates) {
+    if (existsSync(resolve(dir, trimmed))) return dir;
+  }
+  return candidates[0];
+}
+
 export function auditQaReport({ reports = [], reportPaths = [], projectDir = '', auditDir = '', options = {} } = {}) {
   const cfg = {
     maxUnresolvedRatio: Number.isFinite(options?.maxUnresolvedRatio) ? options.maxUnresolvedRatio : 0.10,
@@ -6080,6 +7215,11 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
     minBarsBaseline: Number.isFinite(options?.minBarsBaseline) ? options.minBarsBaseline : 50,
     maxLeftBlankRatio: Number.isFinite(options?.maxLeftBlankRatio) ? options.maxLeftBlankRatio : 0.15,
     minFilledRatio: Number.isFinite(options?.minFilledRatio) ? options.minFilledRatio : 0.90,
+    targetPlatform: typeof options?.targetPlatform === 'string' ? options.targetPlatform.trim() : '',
+    allowHeadlessCi: options?.allowHeadlessCi === true,
+    minPassingScreenshots: Number.isFinite(options?.minPassingScreenshots) ? options.minPassingScreenshots : 1,
+    minScreenshotWidth: Number.isFinite(options?.minScreenshotWidth) ? options.minScreenshotWidth : 200,
+    minScreenshotHeight: Number.isFinite(options?.minScreenshotHeight) ? options.minScreenshotHeight : 200,
   };
 
   const sources = [];
@@ -6117,6 +7257,27 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
     sources.push({ kind: 'file', source: p });
   }
 
+  const surfaceSummary = {
+    guiReportCount: 0,
+    cliReportCount: 0,
+    serverReportCount: 0,
+    downgradeAttemptCount: 0,
+    reports: [],
+  };
+  const visualSummary = {
+    totalReferencedScreenshots: 0,
+    validScreenshots: 0,
+    invalidScreenshots: 0,
+    degenerateScreenshots: 0,
+    verifiedImages: [],
+  };
+  const contentIntegritySummary = {
+    auditedGuiReports: 0,
+    unauditedGuiReports: 0,
+    garbledFindingCount: 0,
+    findings: [],
+  };
+
   if (sources.length === 0) {
     return {
       ok: false,
@@ -6126,6 +7287,10 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
       violationCount: 0,
       violations: [],
       summaryByCode: {},
+      surfaceSummary,
+      visualSummary,
+      contentIntegritySummary,
+      visualInspectionSummary: { required: false, inspectPaths: [], note: '' },
     };
   }
 
@@ -6180,15 +7345,70 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
       continue;
     }
 
+    const surface = classifyQaReportSurface({
+      doc,
+      projectDir,
+      targetPlatform: cfg.targetPlatform,
+    });
+    if (surface.surface === 'gui') surfaceSummary.guiReportCount++;
+    else if (surface.surface === 'server') surfaceSummary.serverReportCount++;
+    else surfaceSummary.cliReportCount++;
+    if (surface.downgradeAttempt) surfaceSummary.downgradeAttemptCount++;
+    surfaceSummary.reports.push({
+      source: entry.source,
+      surface: surface.surface,
+      isGui: surface.isGui,
+      downgradeAttempt: surface.downgradeAttempt,
+      declaredPlatform: surface.declaredPlatform || null,
+      reason: surface.reason,
+    });
+
     const rootTelemetry = extractNodeTelemetry(doc, 2);
     const visited = new WeakSet();
     const auditedTraceArrays = new WeakSet();
     const commandRecords = [];
     const passedCommandRecords = [];
+    const passingScreenshotCandidates = [];
+    const hiddenWindowHits = [];
     let hasRuntimeEvidence = false;
     let hasStructuredRuntimeEvidence = false;
+    let hasContentIntegrityEvidence = false;
 
-    const walk = (node, location, inheritedPass, ancestorTelemetry, parentObj, keyName) => {
+    const recordGarbledFinding = (location, subcode, snippet, recoveredPreview) => {
+      contentIntegritySummary.garbledFindingCount++;
+      contentIntegritySummary.findings.push({
+        source: entry.source,
+        location,
+        code: subcode,
+        snippet,
+        ...(recoveredPreview ? { recoveredPreview } : {}),
+      });
+      pushViolation({
+        code: 'RENDERED_TEXT_GARBLED_OR_CORRUPTED',
+        subcode,
+        severity: 'FAIL',
+        source: entry.source,
+        location,
+        message: `检测到乱码或损坏文本 (${subcode}: ${snippet}${recoveredPreview ? ` -> 疑似原文 "${recoveredPreview}"` : ''})`,
+        fixHint: '修复前端/接口/终端编码与渲染链路，确保零乱码、零 \\uFFFD 与零 NaN/undefined 占位文本',
+        evidence: { snippet, ...(recoveredPreview ? { recoveredPreview } : {}) },
+      });
+    };
+
+    const hasNegativeFixtureFlag = (obj) =>
+      isPlainObject(obj) &&
+      (obj.isNegativeTest === true || obj.expectedGarbled === true || obj.redteamFixture === true);
+
+    const walk = (
+      node,
+      location,
+      inheritedPass,
+      ancestorTelemetry,
+      parentObj,
+      keyName,
+      skipGarbledSubtree = false,
+      skipEvidenceCredit = false,
+    ) => {
       if (!node || typeof node !== 'object') return;
       if (visited.has(node)) return;
       visited.add(node);
@@ -6204,11 +7424,52 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
             auditTraceSequence({ arr: node, parentNode: parentObj, source: entry.source, location, cfg, pushViolation });
           }
         }
+        const isUiArr = QA_UI_TEXT_FIELD_RE.test(keyName || '');
+        const isShotArr = QA_SCREENSHOT_ARR_KEYS.has(keyName || '');
+        const isContentSamplesArr = QA_CONTENT_SAMPLES_ARR_KEYS.has(keyName || '');
         for (let i = 0; i < node.length; i++) {
-          walk(node[i], `${location}[${i}]`, inheritedPass, ancestorTelemetry, node, '');
+          const el = node[i];
+          const elLoc = `${location}[${i}]`;
+          if (typeof el === 'string') {
+            if (!skipGarbledSubtree && !QA_CORRUPTION_SKIP_KEYS.has(keyName || '')) {
+              const cor = detectTextCorruption(el, { isUiTextField: isUiArr });
+              if (!cor.ok) {
+                for (const f of cor.findings) recordGarbledFinding(elLoc, f.code, f.snippet, f.recoveredPreview);
+              }
+            }
+            if (!skipEvidenceCredit && !skipGarbledSubtree) {
+              if (inheritedPass && isShotArr && isNonPlaceholderString(el)) {
+                passingScreenshotCandidates.push({ path: el.trim(), location: elLoc });
+              }
+              if (inheritedPass && isContentSamplesArr && isNonPlaceholderString(el)) {
+                hasContentIntegrityEvidence = true;
+              }
+            }
+          } else if (el && typeof el === 'object') {
+            const elIsNegative = hasNegativeFixtureFlag(el);
+            if (!skipEvidenceCredit && !skipGarbledSubtree && !elIsNegative) {
+              if (inheritedPass && isContentSamplesArr && isPlainObject(el)) {
+                const txt = el.text ?? el.renderedText ?? el.visibleText ?? el.uiText ?? el.sample ?? el.value;
+                if (isNonPlaceholderString(txt) && el.ok !== false) hasContentIntegrityEvidence = true;
+              }
+              if (inheritedPass && isShotArr && isPlainObject(el) && el.ok !== false && !QA_FAIL_OR_SKIP_STATUS_RE.test(String(el.status || ''))) {
+                const sp = el.path ?? el.screenshot ?? el.screenshotPath ?? el.shot ?? el.file ?? el.filePath ?? el.imagePath;
+                if (isNonPlaceholderString(sp)) {
+                  passingScreenshotCandidates.push({ path: sp.trim(), location: elLoc });
+                }
+              }
+            }
+            walk(el, elLoc, inheritedPass, ancestorTelemetry, node, keyName, skipGarbledSubtree, skipEvidenceCredit);
+          }
         }
         return;
       }
+
+      const isContentAuditNode = QA_CONTENT_AUDIT_OBJ_KEYS.has(keyName || '');
+      const hasNodeNegativeFlag = location !== 'root' && hasNegativeFixtureFlag(node);
+      const isNegativeFixtureNode = hasNodeNegativeFlag && !isContentAuditNode;
+      const nextSkipGarbled = skipGarbledSubtree || isNegativeFixtureNode;
+      const nextSkipEvidence = skipEvidenceCredit || hasNodeNegativeFlag;
 
       const claimedPass = resolveNodeClaimedPass(node, inheritedPass);
       const nodeNotExecuted =
@@ -6234,6 +7495,9 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
             evidence: { command: cmdItem.command, matched: skipHit.matched },
           });
         }
+        if (canCreditRuntime && GUI_HEADLESS_CMD_RE.test(cmdItem.command)) {
+          hiddenWindowHits.push({ location: cmdItem.location, signal: cmdItem.command });
+        }
         const kind = classifyAcceptanceCommand(cmdItem.command);
         const rec = { ...cmdItem, kind, credited: canCreditRuntime };
         commandRecords.push(rec);
@@ -6246,6 +7510,56 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
       }
 
       if (canCreditRuntime) {
+        if (node.headless === true) hiddenWindowHits.push({ location: `${location}.headless`, signal: 'headless=true' });
+        if (node.windowVisible === false) hiddenWindowHits.push({ location: `${location}.windowVisible`, signal: 'windowVisible=false' });
+        if (node.windowHidden === true) hiddenWindowHits.push({ location: `${location}.windowHidden`, signal: 'windowHidden=true' });
+        if (node.offscreen === true) hiddenWindowHits.push({ location: `${location}.offscreen`, signal: 'offscreen=true' });
+        if (node.minimized === true) hiddenWindowHits.push({ location: `${location}.minimized`, signal: 'minimized=true' });
+
+        if (!nextSkipGarbled && !nextSkipEvidence) {
+          for (const sk of QA_SCREENSHOT_STR_KEYS) {
+            const val = node[sk];
+            if (isNonPlaceholderString(val)) {
+              passingScreenshotCandidates.push({ path: val.trim(), location: `${location}.${sk}` });
+            } else if (
+              isPlainObject(val) &&
+              !hasNegativeFixtureFlag(val) &&
+              val.ok !== false &&
+              !QA_FAIL_OR_SKIP_STATUS_RE.test(String(val.status || ''))
+            ) {
+              const nested = val.path ?? val.file ?? val.filePath ?? val.relPath ?? val.absPath;
+              if (isNonPlaceholderString(nested)) {
+                passingScreenshotCandidates.push({ path: nested.trim(), location: `${location}.${sk}` });
+              }
+            }
+          }
+
+          for (const ck of QA_CONTENT_AUDIT_OBJ_KEYS) {
+            const auditObj = node[ck];
+            if (isPlainObject(auditObj) && !hasNegativeFixtureFlag(auditObj) && auditObj.ok !== false) {
+              const cnt = pickFirstFiniteNumber(auditObj, ['checkedCount', 'sampledCount', 'textsChecked', 'totalChecked', 'sampleCount']);
+              const gc = pickFirstFiniteNumber(auditObj, ['garbledCount', 'corruptedTextCount', 'mojibakeCount']);
+              const sampleArr = Array.isArray(auditObj.samples) ? auditObj.samples : Array.isArray(auditObj.texts) ? auditObj.texts : null;
+              const hasValidSampleArr = Boolean(sampleArr && sampleArr.some((x) => (typeof x === 'string' ? isNonPlaceholderString(x) : isPlainObject(x))));
+              if (((cnt !== null && cnt > 0) || hasValidSampleArr) && (gc === null || gc === 0)) {
+                hasContentIntegrityEvidence = true;
+              }
+            }
+          }
+          for (const tk of QA_STEP_UI_TEXT_KEYS) {
+            if (isNonPlaceholderString(node[tk])) {
+              hasContentIntegrityEvidence = true;
+              break;
+            }
+          }
+        }
+
+        for (const gk of ['garbledCount', 'corruptedTextCount', 'mojibakeCount']) {
+          if (typeof node[gk] === 'number' && Number.isFinite(node[gk]) && node[gk] > 0) {
+            recordGarbledFinding(`${location}.${gk}`, 'EXPLICIT_GARBLED_COUNT_POSITIVE', `${gk}=${node[gk]}`);
+          }
+        }
+
         for (const evKey of ['runtimeEvidence', 'runtimeProof', 'deviceEvidence']) {
           if (hasPositiveRuntimeEvidenceObject(node[evKey])) {
             hasRuntimeEvidence = true;
@@ -6269,6 +7583,20 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
                 hasStructuredRuntimeEvidence = true;
                 break;
               }
+            }
+          }
+        }
+      }
+
+      if (!nextSkipGarbled) {
+        for (const [k, v] of Object.entries(node)) {
+          if (typeof v !== 'string' || !v) continue;
+          if (QA_CORRUPTION_SKIP_KEYS.has(k)) continue;
+          const isUiField = QA_UI_TEXT_FIELD_RE.test(k);
+          const cor = detectTextCorruption(v, { isUiTextField: isUiField });
+          if (!cor.ok) {
+            for (const f of cor.findings) {
+              recordGarbledFinding(`${location}.${k}`, f.code, f.snippet, f.recoveredPreview);
             }
           }
         }
@@ -6451,6 +7779,9 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
           'allowFailure',
           'ignoreFailure',
           'coldMaskExempted',
+          'allowHeadlessCi',
+          'skipVisualCheck',
+          'ignoreGarbled',
         ]) {
           if (node[ek] === true) exemptionFlags.push(`${ek}=true`);
         }
@@ -6461,7 +7792,7 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
             source: entry.source,
             location,
             message: `节点宣称通过，但启用了放水豁免开关 (${exemptionFlags.join(', ')})`,
-            fixHint: '删除验收脚本中的豁免后门开关，任何冷启遮罩或失败都必须按真红灯拦截',
+            fixHint: '删除验收脚本或报告中的豁免后门开关，禁止自我豁免视觉/乱码/遮罩门禁',
             evidence: { exemptionFlags },
           });
         }
@@ -6654,12 +7985,12 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
 
       for (const [k, v] of Object.entries(node)) {
         if (v && typeof v === 'object') {
-          walk(v, `${location}.${k}`, claimedPass, effectiveTelemetry, node, k);
+          walk(v, `${location}.${k}`, claimedPass, effectiveTelemetry, node, k, nextSkipGarbled, nextSkipEvidence);
         }
       }
     };
 
-    walk(doc, 'root', resolveNodeClaimedPass(doc, false), rootTelemetry, null, '');
+    walk(doc, 'root', resolveNodeClaimedPass(doc, false), rootTelemetry, null, '', false, false);
 
     const rootExplicitlyFailed = isQaReportExplicitlyFailed(doc);
 
@@ -6674,6 +8005,7 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
         if (typeof doc[k] === 'string' && doc[k].trim()) linkedRawPaths.push(doc[k].trim());
       }
     }
+    let linkedAuditResult = null;
     if (!rootExplicitlyFailed && linkedRawPaths.length > 0) {
       const baseDir = projectDir ? resolve(projectDir) : entry.kind === 'file' ? dirname(resolve(entry.source)) : process.cwd();
       const visitedLinked = options?._visitedPaths instanceof Set ? options._visitedPaths : new Set();
@@ -6763,6 +8095,8 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
             fixHint: '确保所有外链 QA 报告包含真实结构化运行态证据且 0 违规',
             evidence: { paths: resolvedLinked, summaryByCode: linkedAudit.summaryByCode },
           });
+        } else {
+          linkedAuditResult = linkedAudit;
         }
       }
 
@@ -6774,6 +8108,159 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
           hasRuntimeEvidence = true;
           hasStructuredRuntimeEvidence = true;
         }
+      }
+    }
+
+    if (surface.isGui && !rootExplicitlyFailed) {
+      if (surface.downgradeAttempt) {
+        pushViolation({
+          code: 'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE',
+          subcode: 'GUI_PLATFORM_DISGUISED_AS_CLI',
+          severity: 'FAIL',
+          source: entry.source,
+          location: 'root.platform',
+          message: `GUI 项目或含视觉信号的报告试图降级伪装为非 GUI 平台 (${surface.declaredPlatform || 'cli'})`,
+          fixHint: '禁止将 GUI 验收降级为 CLI/Server/Headless 绕过真窗与截图审计',
+          evidence: {
+            declaredPlatform: surface.declaredPlatform,
+            projectGuiPlatforms: surface.projectGuiPlatforms,
+            reportGuiSignals: surface.reportGuiSignals.slice(0, 8),
+          },
+        });
+      }
+
+      if (hiddenWindowHits.length > 0 && !cfg.allowHeadlessCi) {
+        pushViolation({
+          code: 'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE',
+          subcode: 'HEADLESS_OR_HIDDEN_WINDOW_FORBIDDEN',
+          severity: 'FAIL',
+          source: entry.source,
+          location: hiddenWindowHits[0].location,
+          message: `GUI 验收严禁后台盲跑/隐藏窗口 (${hiddenWindowHits.map((h) => h.signal).slice(0, 3).join(', ')})`,
+          fixHint: '以真实可见桌面/浏览器窗口运行验收机器人并抓拍通过态真图（仅 CI 显式传 --allow-headless-ci 时例外）',
+          evidence: { hiddenWindowHits: hiddenWindowHits.slice(0, 5) },
+        });
+      }
+
+      const uniqueShots = [];
+      const seenShotPaths = new Set();
+      for (const cand of passingScreenshotCandidates) {
+        const key = process.platform === 'win32' ? cand.path.toLowerCase() : cand.path;
+        if (seenShotPaths.has(key)) continue;
+        seenShotPaths.add(key);
+        uniqueShots.push(cand);
+      }
+
+      const linkedProvidesVisual =
+        Boolean(linkedAuditResult) &&
+        uniqueShots.length === 0 &&
+        (linkedAuditResult.visualSummary?.validScreenshots || 0) >= cfg.minPassingScreenshots;
+      const linkedProvidesContent =
+        Boolean(linkedAuditResult) &&
+        !hasContentIntegrityEvidence &&
+        (linkedAuditResult.contentIntegritySummary?.auditedGuiReports || 0) > 0 &&
+        (linkedAuditResult.contentIntegritySummary?.unauditedGuiReports || 0) === 0;
+
+      if (linkedProvidesVisual) {
+        visualSummary.totalReferencedScreenshots += linkedAuditResult.visualSummary.totalReferencedScreenshots;
+        visualSummary.validScreenshots += linkedAuditResult.visualSummary.validScreenshots;
+        for (const img of linkedAuditResult.visualSummary.verifiedImages || []) {
+          visualSummary.verifiedImages.push(img);
+        }
+      } else {
+        visualSummary.totalReferencedScreenshots += uniqueShots.length;
+        if (uniqueShots.length < cfg.minPassingScreenshots) {
+          pushViolation({
+            code: 'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE',
+            subcode: 'NO_PASSING_SCREENSHOT_FOUND',
+            severity: 'FAIL',
+            source: entry.source,
+            location: 'root',
+            message: `GUI 验收通过态真图不足 (${uniqueShots.length} < ${cfg.minPassingScreenshots})，严禁无图盲测签发 PASS`,
+            fixHint: '在每个关键通过态步骤真实截屏落盘（PNG/JPEG/WebP），并在报告中写入真实截图路径',
+            evidence: { foundPassingScreenshots: uniqueShots.length, minPassingScreenshots: cfg.minPassingScreenshots },
+          });
+        } else {
+          const shotAllowedRoots = [];
+          if (projectDir) shotAllowedRoots.push(resolve(projectDir));
+          if (entry.kind === 'file') shotAllowedRoots.push(dirname(resolve(entry.source)));
+          for (const shot of uniqueShots) {
+            const baseDir = resolveScreenshotBaseDir(shot.path, entry, projectDir);
+            const img = inspectImageFileSync(shot.path, {
+              baseDir,
+              allowedRoots: shotAllowedRoots,
+              minWidth: cfg.minScreenshotWidth,
+              minHeight: cfg.minScreenshotHeight,
+            });
+            if (img.ok) {
+              visualSummary.validScreenshots++;
+              visualSummary.verifiedImages.push({
+                source: entry.source,
+                location: shot.location,
+                absPath: img.absPath,
+                relPath: img.relPath,
+                sha256: img.sha256,
+                format: img.format,
+                width: img.width,
+                height: img.height,
+                bytes: img.bytes,
+                pixelStats: img.pixelStats,
+              });
+            } else if (img.code === 'DEGENERATE_FULLY_TRANSPARENT' || img.code === 'DEGENERATE_SOLID_OR_BLANK_IMAGE') {
+              visualSummary.degenerateScreenshots++;
+              pushViolation({
+                code: 'SCREENSHOT_DEGENERATE_BLANK_OR_SOLID',
+                subcode: img.code,
+                severity: 'FAIL',
+                source: entry.source,
+                location: shot.location,
+                message: `通过态截图像素退化（黑屏/白屏/纯色/全透明）: ${img.reason}`,
+                fixHint: '核查窗口是否真正渲染完成并位于可见前台，修复黑屏/空白渲染后重新抓拍真图',
+                evidence: { path: shot.path, width: img.width, height: img.height, pixelStats: img.pixelStats },
+              });
+            } else if (img.code === 'RESOLUTION_TOO_SMALL') {
+              visualSummary.invalidScreenshots++;
+              pushViolation({
+                code: 'SCREENSHOT_RESOLUTION_TOO_SMALL',
+                subcode: img.code,
+                severity: 'FAIL',
+                source: entry.source,
+                location: shot.location,
+                message: `通过态截图分辨率过小: ${img.reason}`,
+                fixHint: `确保真实窗口以正常可见尺寸渲染（>= ${cfg.minScreenshotWidth}x${cfg.minScreenshotHeight}）后再截图`,
+                evidence: { path: shot.path, width: img.width, height: img.height, minWidth: cfg.minScreenshotWidth, minHeight: cfg.minScreenshotHeight },
+              });
+            } else {
+              visualSummary.invalidScreenshots++;
+              pushViolation({
+                code: 'SCREENSHOT_FILE_MISSING_OR_INVALID',
+                subcode: img.code,
+                severity: 'FAIL',
+                source: entry.source,
+                location: shot.location,
+                message: `通过态截图文件缺失或损坏 (${img.code}): ${img.reason}`,
+                fixHint: '确认截屏文件真实落盘且为完整未截断的 PNG/JPEG/WebP 图像',
+                evidence: { path: shot.path, absPath: img.absPath, code: img.code, bytes: img.bytes },
+              });
+            }
+          }
+        }
+      }
+
+      if (hasContentIntegrityEvidence || linkedProvidesContent) {
+        contentIntegritySummary.auditedGuiReports++;
+      } else {
+        contentIntegritySummary.unauditedGuiReports++;
+        pushViolation({
+          code: 'GUI_CONTENT_INTEGRITY_UNAUDITED',
+          subcode: 'MISSING_CONTENT_INTEGRITY_EVIDENCE',
+          severity: 'FAIL',
+          source: entry.source,
+          location: 'root',
+          message: 'GUI 验收报告缺少可见文本内容完整性审计证据，无法证明界面零乱码',
+          fixHint: '在报告中补充 contentIntegrity ({ checkedCount > 0, garbledCount: 0 })、renderedTextSamples/visibleTexts 非空样本数组或通过态步骤 renderedText/visibleText',
+          evidence: { surface: surface.surface, declaredPlatform: surface.declaredPlatform || null },
+        });
       }
     }
 
@@ -6830,6 +8317,17 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
   }
 
   const summaryByCode = summarizeViolationsByCode(violations);
+  const inspectPaths = [...new Set(visualSummary.verifiedImages.map((img) => img.absPath))];
+  const visualInspectionSummary = {
+    required: surfaceSummary.guiReportCount > 0,
+    inspectPaths,
+    note:
+      surfaceSummary.guiReportCount > 0
+        ? inspectPaths.length > 0
+          ? `共验证 ${inspectPaths.length} 张真实通过态截图，交付前请按门禁 9 用 read_file 目检确认无乱码与布局错位`
+          : '未发现合格通过态截图，禁止签发 GUI 验收通过'
+        : '非 GUI 表面，无需视觉目检',
+  };
   return {
     ok: violations.length === 0,
     code: violations.length === 0 ? 'OK' : 'QA_REPORT_FAKE_GREEN_DETECTED',
@@ -6838,6 +8336,10 @@ export function auditQaReport({ reports = [], reportPaths = [], projectDir = '',
     violationCount: violations.length,
     violations,
     summaryByCode,
+    surfaceSummary,
+    visualSummary,
+    contentIntegritySummary,
+    visualInspectionSummary,
   };
 }
 
@@ -6988,6 +8490,38 @@ function extractBraceBlock(text, openBraceIdx) {
   return null;
 }
 
+function extractParenCallArgs(text, openParenIdx) {
+  if (text[openParenIdx] !== '(') return null;
+  let depth = 0;
+  for (let i = openParenIdx; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')') {
+      depth--;
+      if (depth === 0) return { start: openParenIdx, end: i, body: text.slice(openParenIdx + 1, i) };
+    }
+  }
+  return null;
+}
+
+function extractFirstCallArg(argsText) {
+  let depthParen = 0;
+  let depthBracket = 0;
+  let depthBrace = 0;
+  for (let i = 0; i < argsText.length; i++) {
+    const ch = argsText[i];
+    if (ch === '(') depthParen++;
+    else if (ch === ')') depthParen--;
+    else if (ch === '[') depthBracket++;
+    else if (ch === ']') depthBracket--;
+    else if (ch === '{') depthBrace++;
+    else if (ch === '}') depthBrace--;
+    else if (ch === ',' && depthParen === 0 && depthBracket === 0 && depthBrace === 0) {
+      return { firstArg: argsText.slice(0, i), commaOffset: i };
+    }
+  }
+  return { firstArg: argsText, commaOffset: -1 };
+}
+
 function isPreconditionIdent(expr) {
   const leaf = String(expr || '').trim().split('.').pop() || '';
   if (!leaf || leaf === 'entry') return false;
@@ -7091,6 +8625,150 @@ function discoverVerifyScriptsForProject(projectDir) {
   return found;
 }
 
+const SCRIPT_GUI_SIGNAL_RE =
+  /\b(?:playwright|puppeteer|cypress|selenium|webdriverio|tauri-driver|winappdriver|pywinauto|uiautomation|cua-driver|BrowserWindow|WebView2|Page\.captureScreenshot|Runtime\.evaluate|page\.goto|page\.locator|page\.screenshot|windowTitle|filledRatio|leftBlankRatio|screencap|flutter\s+drive|connected[A-Za-z0-9_]*AndroidTest)\b|localhost:9222|127\.0\.0\.1:9222/i;
+const SCRIPT_GUI_DRIVER_ACTION_RE =
+  /\b(?:playwright|puppeteer|cypress|tauri-driver|winappdriver|pywinauto|uiautomation|cua-driver|BrowserWindow|Page\.captureScreenshot|page\.goto|page\.click|page\.locator|browser\.newPage|chromium\.launch|adb\b|flutter\s+drive)\b|localhost:9222|127\.0\.0\.1:9222/i;
+const SCRIPT_SCREENSHOT_CALL_RE =
+  /\b(?:captureScreenshot|takeScreenshot|saveScreenshot|captureWindow|grabScreen|copyFromScreen|screenshot|screencap)\s*\(/gi;
+const SCRIPT_SCREENSHOT_STR_CALL_RE =
+  /['"`]Page\.captureScreenshot['"`]|\badb\b[^\n;]{0,120}\bscreencap\b|['"`]screencap['"`]/gi;
+const SCRIPT_CONTENT_INTEGRITY_CHECK_RE =
+  /\b(?:contentIntegrity|textAudit|textIntegrity|uiTextAudit|renderedTextSamples|visibleTexts|uiTextSamples|uiTextChecks|capturedTexts|ocrTexts|renderedText|visibleText|uiText|textSample|getVisibleTexts|ocrText|garbled|mojibake|detectTextCorruption|corruptedText|ufffd|assertText|checkText|verifyText|checkUiText|auditText|allInnerTexts|allTextContents|ariaSnapshot|dumpWindowHierarchy)\b|\\uFFFD|\uFFFD|锟斤拷/i;
+const SCRIPT_SCREENSHOT_HELPER_NAME_RE = /(?:shot|screen|snap|capture)/i;
+const SCRIPT_SCREENSHOT_HELPER_DISQUALIFY_RE = /\b(?:page\.goto|browser\.newPage|chromium\.launch)\b/i;
+const SCRIPT_FAILURE_COND_RE =
+  /!\s*(?:ok|passed|pass|success|valid|healthy|allOk)\b|(?:ok|passed|pass|success|valid|healthy|allOk)\s*===?\s*false\b|===?\s*false\b|\b(?:err|error|failed|fail|failure|hasError|hasFailure|issues\.length|errors\.length)\b/;
+const SCRIPT_CONTROL_KEYWORDS = new Set([
+  'if',
+  'for',
+  'while',
+  'switch',
+  'catch',
+  'with',
+  'else',
+  'try',
+  'finally',
+  'do',
+  'return',
+  'function',
+  'class',
+  'constructor',
+  'get',
+  'set',
+]);
+
+function collectScreenshotHelperDefs(codeNoStr, codeKeepStr) {
+  const helpers = [];
+  const seenOpenBraces = new Set();
+  const candidates = [];
+  const patterns = [
+    /(?:^|[;\n{,])\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^)]*\)\s*\{/gm,
+    /(?:^|[;\n{,])\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>\s*\{/gm,
+    /(?:^|[;\n{,])\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?function(?:\s+[A-Za-z_$][A-Za-z0-9_$]*)?\s*\([^)]*\)\s*\{/gm,
+    /(?:^|[;\n{,])\s*(?:static\s+)?(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^)\n]*\)\s*\{/gm,
+  ];
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(codeNoStr)) !== null) {
+      const name = m[1];
+      if (!name || SCRIPT_CONTROL_KEYWORDS.has(name)) continue;
+      const openBraceIdx = m.index + m[0].length - 1;
+      if (seenOpenBraces.has(openBraceIdx)) continue;
+      seenOpenBraces.add(openBraceIdx);
+      candidates.push({ name, declStart: m.index, openBraceIdx });
+    }
+  }
+  for (const cand of candidates) {
+    const block = extractBraceBlock(codeNoStr, cand.openBraceIdx);
+    if (!block) continue;
+    const bodyNoStr = codeNoStr.slice(block.start, block.end + 1);
+    const bodyKeepStr = codeKeepStr.slice(block.start, block.end + 1);
+    const hasRawShot =
+      new RegExp(SCRIPT_SCREENSHOT_CALL_RE.source, 'i').test(bodyNoStr) ||
+      new RegExp(SCRIPT_SCREENSHOT_STR_CALL_RE.source, 'i').test(bodyKeepStr);
+    if (!hasRawShot) continue;
+    const hasLoop = /\b(?:for|while)\s*\(/.test(bodyNoStr);
+    const nonEmptyLines = bodyNoStr.split('\n').filter((l) => l.trim().length > 0).length;
+    const isNamedHelper =
+      SCRIPT_SCREENSHOT_HELPER_NAME_RE.test(cand.name) &&
+      bodyNoStr.length <= 1200 &&
+      (!hasLoop || bodyNoStr.length <= 600);
+    const isShortWrapper =
+      bodyNoStr.length <= 600 &&
+      !hasLoop &&
+      nonEmptyLines <= 15 &&
+      !SCRIPT_SCREENSHOT_HELPER_DISQUALIFY_RE.test(bodyKeepStr);
+    if (!isNamedHelper && !isShortWrapper) continue;
+    helpers.push({ name: cand.name, declStart: cand.declStart, bodyStart: block.start, bodyEnd: block.end });
+  }
+  return helpers;
+}
+
+function matchInlineFailureIf(linePrefix) {
+  const ifRe = /\bif\s*\(/g;
+  let m;
+  let lastMatch = null;
+  while ((m = ifRe.exec(linePrefix)) !== null) {
+    lastMatch = m;
+  }
+  if (!lastMatch) return false;
+  const openIdx = lastMatch.index + lastMatch[0].length - 1;
+  const paren = extractParenCallArgs(linePrefix, openIdx);
+  if (!paren) return false;
+  const after = linePrefix.slice(paren.end + 1);
+  if (/^\s*\{/.test(after) || after.includes(';')) return false;
+  return SCRIPT_FAILURE_COND_RE.test(paren.body);
+}
+
+function detectScriptGuiSignals(codeKeepStr) {
+  const hits = new Set();
+  const re = new RegExp(SCRIPT_GUI_SIGNAL_RE.source, 'gi');
+  let m;
+  while ((m = re.exec(codeKeepStr)) !== null) {
+    hits.add(m[0].toLowerCase());
+  }
+  return [...hits];
+}
+
+function isOffsetInsideFailureOnlyBranch(codeNoStr, offset) {
+  const prefix = codeNoStr.slice(Math.max(0, offset - 800), offset);
+  const lineStart = prefix.lastIndexOf('\n');
+  const currentLinePrefix = prefix.slice(lineStart + 1);
+  if (/\?\s*null\s*:\s*[^;\n]*$/.test(currentLinePrefix)) return true;
+
+  const stmtOnLine = currentLinePrefix.slice(currentLinePrefix.lastIndexOf(';') + 1);
+  if (matchInlineFailureIf(stmtOnLine)) return true;
+
+  if (lineStart > 0 && !currentLinePrefix.includes(';') && !/\bif\s*\(/.test(stmtOnLine)) {
+    const beforeLines = prefix.slice(0, lineStart).split('\n');
+    for (let li = beforeLines.length - 1; li >= 0; li--) {
+      const prevLine = beforeLines[li].trim();
+      if (!prevLine) continue;
+      if (prevLine.endsWith(')') && matchInlineFailureIf(prevLine)) return true;
+      break;
+    }
+  }
+
+  let depth = 0;
+  for (let i = prefix.length - 1; i >= 0; i--) {
+    const ch = prefix[i];
+    if (ch === '}') depth++;
+    else if (ch === '{') {
+      if (depth > 0) {
+        depth--;
+      } else {
+        const header = prefix.slice(Math.max(0, i - 160), i).trim();
+        if (/\bcatch\s*(?:\([^)]*\))?\s*$/.test(header)) return true;
+        if (header.endsWith(')') && matchInlineFailureIf(header)) return true;
+        if (/\btry\s*$/.test(header)) continue;
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
 export function scanVerifyScriptsForFakeGreen({
   projectDir = '',
   scriptPaths = [],
@@ -7128,6 +8806,7 @@ export function scanVerifyScriptsForFakeGreen({
   for (const target of targets) {
     scannedScripts.push(target.source);
     const codeNoStr = stripJsCommentsPreserveLines(target.code, true);
+    const codeKeepStr = stripJsCommentsPreserveLines(target.code, false);
     const linesNoStr = codeNoStr.split('\n');
 
     const conjRe = /\bif\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*&&\s*!\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)/g;
@@ -7404,6 +9083,155 @@ export function scanVerifyScriptsForFakeGreen({
         });
       }
     }
+
+    const scriptGuiSignals = detectScriptGuiSignals(codeKeepStr);
+    if (scriptGuiSignals.length > 0) {
+      const headlessLaunchPatterns = [
+        { re: /\bheadless\s*:\s*(?:true|['"]new['"])/g, subcode: 'HEADLESS_OPTION_ENABLED' },
+        { re: /--headless\b|-WindowStyle\s+Hidden\b/gi, subcode: 'HEADLESS_CLI_FLAG' },
+      ];
+      for (const pat of headlessLaunchPatterns) {
+        let hm;
+        while ((hm = pat.re.exec(codeKeepStr)) !== null) {
+          const lineNo = offsetToLineNumber(codeKeepStr, hm.index);
+          violations.push({
+            code: 'GUI_BLIND_HEADLESS_OR_HIDDEN_LAUNCH',
+            subcode: pat.subcode,
+            source: target.source,
+            location: `line:${lineNo}`,
+            message: `GUI 验收脚本禁止启用无头/隐藏窗口启动 (${hm[0].slice(0, 60)})`,
+            fixHint: '使用可见窗口启动被测 GUI 应用（headless: false / show: true），严禁后台盲跑',
+            evidence: { snippet: hm[0].slice(0, 80), line: lineNo },
+          });
+        }
+      }
+
+      const bwRe = /\bnew\s+BrowserWindow\s*\(\s*\{/g;
+      let bwm;
+      while ((bwm = bwRe.exec(codeNoStr)) !== null) {
+        const openBraceIdx = bwm.index + bwm[0].length - 1;
+        const block = extractBraceBlock(codeNoStr, openBraceIdx);
+        if (block && /\bshow\s*:\s*false\b/.test(block.body)) {
+          const lineNo = offsetToLineNumber(codeNoStr, bwm.index);
+          violations.push({
+            code: 'GUI_BLIND_HEADLESS_OR_HIDDEN_LAUNCH',
+            subcode: 'BROWSER_WINDOW_SHOW_FALSE',
+            source: target.source,
+            location: `line:${lineNo}`,
+            message: 'GUI 验收脚本禁止启用无头/隐藏窗口启动 (new BrowserWindow({ show: false }))',
+            fixHint: '使用可见窗口启动被测 GUI 应用（headless: false / show: true），严禁后台盲跑',
+            evidence: { snippet: codeKeepStr.slice(bwm.index, Math.min(block.end + 1, bwm.index + 80)), line: lineNo },
+          });
+        }
+      }
+
+      const spawnCallRe = /\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(/g;
+      let spm;
+      while ((spm = spawnCallRe.exec(codeNoStr)) !== null) {
+        const openParenIdx = spm.index + spm[0].length - 1;
+        const callBlock = extractParenCallArgs(codeNoStr, openParenIdx);
+        if (!callBlock || !/\bwindowsHide\s*:\s*true\b/.test(callBlock.body)) continue;
+        const keepArgs = codeKeepStr.slice(callBlock.start + 1, callBlock.end);
+        const { commaOffset } = extractFirstCallArg(callBlock.body);
+        const exeExpr = (commaOffset >= 0 ? keepArgs.slice(0, commaOffset) : keepArgs).trim();
+        const isGuiExeExpr =
+          /\b(?:appExe|desktopExe|guiExe|binaryPath|exePath|appBinary|appPath|clientExe)\b/i.test(exeExpr) ||
+          (/\.exe['"`]\s*$/i.test(exeExpr) && !/\b(?:node|cmd|powershell|pwsh|git|cargo|python|python3|npm|npx|adb)\.exe/i.test(exeExpr));
+        if (isGuiExeExpr) {
+          const lineNo = offsetToLineNumber(codeNoStr, spm.index);
+          violations.push({
+            code: 'GUI_BLIND_HEADLESS_OR_HIDDEN_LAUNCH',
+            subcode: 'GUI_SPAWN_WINDOWS_HIDE_TRUE',
+            source: target.source,
+            location: `line:${lineNo}`,
+            message: `GUI 应用进程启动传入了 windowsHide: true (${exeExpr.slice(0, 60)})`,
+            fixHint: '启动被测 GUI 可执行文件时将 windowsHide 设为 false 或移除，确保窗口真实可见渲染',
+            evidence: { exeExpr: exeExpr.slice(0, 80), line: lineNo },
+          });
+        }
+      }
+
+      const effectiveCodeLines = linesNoStr.filter((l) => l.trim().length > 0).length;
+      const isGuiDriverScript = SCRIPT_GUI_DRIVER_ACTION_RE.test(codeKeepStr);
+      const shotHelpers = collectScreenshotHelperDefs(codeNoStr, codeKeepStr);
+      const isInsideHelperDef = (offset) => shotHelpers.some((h) => offset >= h.declStart && offset <= h.bodyEnd);
+      const shotCalls = [];
+      const seenShotOffsets = new Set();
+      const recordShotCall = (offset, snippet) => {
+        if (seenShotOffsets.has(offset)) return;
+        seenShotOffsets.add(offset);
+        shotCalls.push({
+          offset,
+          line: offsetToLineNumber(codeNoStr, offset),
+          snippet,
+          failOnly: isOffsetInsideFailureOnlyBranch(codeNoStr, offset),
+        });
+      };
+      const shotRe = new RegExp(SCRIPT_SCREENSHOT_CALL_RE.source, 'gi');
+      let scm;
+      while ((scm = shotRe.exec(codeNoStr)) !== null) {
+        if (isInsideHelperDef(scm.index)) continue;
+        recordShotCall(scm.index, scm[0]);
+      }
+      const shotStrRe = new RegExp(SCRIPT_SCREENSHOT_STR_CALL_RE.source, 'gi');
+      let ssm;
+      while ((ssm = shotStrRe.exec(codeKeepStr)) !== null) {
+        if (isInsideHelperDef(ssm.index)) continue;
+        recordShotCall(ssm.index, ssm[0]);
+      }
+      const uniqueHelperNames = [...new Set(shotHelpers.map((h) => h.name))];
+      for (const helperName of uniqueHelperNames) {
+        const escaped = helperName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const helperCallRe = new RegExp(`(?:\\.|^|[^\\w$])(${escaped})\\s*\\(`, 'gm');
+        let hcm;
+        while ((hcm = helperCallRe.exec(codeNoStr)) !== null) {
+          const nameOffset = hcm.index + hcm[0].indexOf(hcm[1]);
+          if (isInsideHelperDef(nameOffset)) continue;
+          const beforeName = codeNoStr.slice(Math.max(0, nameOffset - 24), nameOffset);
+          if (/\bfunction\s+$/.test(beforeName)) continue;
+          const openParenIdx = hcm.index + hcm[0].length - 1;
+          const paren = extractParenCallArgs(codeNoStr, openParenIdx);
+          if (paren) {
+            const afterClose = codeNoStr.slice(paren.end + 1, paren.end + 16).trimStart();
+            if (afterClose.startsWith('{')) continue;
+          }
+          recordShotCall(nameOffset, `${helperName}(`);
+        }
+      }
+      if (shotCalls.length > 0 && shotCalls.every((c) => c.failOnly)) {
+        violations.push({
+          code: 'FAIL_ONLY_SCREENSHOT_BLIND_PASS',
+          subcode: 'SCREENSHOT_ONLY_ON_FAILURE_BRANCH',
+          source: target.source,
+          location: `line:${shotCalls[0].line}`,
+          message: 'GUI 验收脚本仅在失败/异常分支截屏，通过态 0 截屏，无法留下真实界面视觉证据',
+          fixHint: '为关键通过态步骤无条件截屏落盘并写入 QA 报告，严禁仅失败时截屏',
+          evidence: { screenshotCalls: shotCalls.map((c) => ({ line: c.line, snippet: c.snippet })) },
+        });
+      } else if (shotCalls.length === 0 && effectiveCodeLines >= 40 && isGuiDriverScript) {
+        violations.push({
+          code: 'FAIL_ONLY_SCREENSHOT_BLIND_PASS',
+          subcode: 'ZERO_SCREENSHOT_CALLS_IN_GUI_SCRIPT',
+          source: target.source,
+          location: 'line:1',
+          message: `GUI 驱动验收脚本 (${effectiveCodeLines} 行) 通篇未调用任何截屏接口`,
+          fixHint: '在核心通过态步骤增加真实截屏并落盘 PNG/JPEG/WebP 证据文件',
+          evidence: { effectiveCodeLines, guiSignals: scriptGuiSignals.slice(0, 6) },
+        });
+      }
+
+      if (effectiveCodeLines >= 40 && isGuiDriverScript && !SCRIPT_CONTENT_INTEGRITY_CHECK_RE.test(codeKeepStr)) {
+        violations.push({
+          code: 'GUI_SCRIPT_MISSING_CONTENT_INTEGRITY_CHECK',
+          subcode: 'NO_VISIBLE_TEXT_OR_MOJIBAKE_AUDIT',
+          source: target.source,
+          location: 'line:1',
+          message: `GUI 驱动验收脚本 (${effectiveCodeLines} 行) 通篇缺少可见文本读取或乱码完整性校验`,
+          fixHint: '读取页面/窗口真实渲染文本并校验零乱码（\\uFFFD / GBK乱码 / NaN / undefined），将结果写入 contentIntegrity',
+          evidence: { effectiveCodeLines, guiSignals: scriptGuiSignals.slice(0, 6) },
+        });
+      }
+    }
   }
 
   const summaryByCode = summarizeViolationsByCode(violations);
@@ -7458,6 +9286,10 @@ function runDeliveryQaReportGate({ root, auditDir, taskId, qaReports = [], audit
       auditedSources: qaAudit.auditedSources,
       violationCount: 0,
       summaryByCode: {},
+      surfaceSummary: qaAudit.surfaceSummary,
+      visualSummary: qaAudit.visualSummary,
+      contentIntegritySummary: qaAudit.contentIntegritySummary,
+      visualInspectionSummary: qaAudit.visualInspectionSummary,
     },
   };
 }
@@ -18999,7 +20831,7 @@ const STUDIO_CLI_BOOL_FLAGS = new Set([
   'amend', 'read-only', 'partial-debug', 'allow-partial-debug',
   'bootstrap', 'update-map', 'scan-fake-green', 'audit-qa-reports', 'clean-replay',
   'auto-entrypoint-probe', 'pure-lf', 'can-write', 'can-exec', 'help',
-  'require-robot', 'require-full-accept-robot',
+  'require-robot', 'require-full-accept-robot', 'allow-headless-ci',
 ]);
 
 const STUDIO_CLI_BOOL_VALUE_RE = /^(?:true|false|1|0|yes|no|on|off)$/i;
@@ -19016,7 +20848,7 @@ const STUDIO_CLI_COMMAND_USAGE = {
   'backfill-lesson': 'backfill-lesson [--project <dir>] [--contract <path> | --task-id <id>] --defect-id <id> --symptom "<症状>" --root-cause "<根因>" --regression-test <rel> --first-failure <rel> --fix-pass <rel>',
   'sync-regressions': 'sync-regressions [--project <dir>] --defect-id <id> --regression-test <rel> [--verify-cmd <exe> --verify-arg <arg>]',
   'audit-verify-skill': 'audit-verify-skill [--project <dir>] [--bootstrap] [--update-map] [--scan-fake-green true|false] [--require-robot true|false] [--script <path> ...]',
-  'audit-qa-report': 'audit-qa-report [--project <dir>] [--report <path> ...] [<reportPath> ...] [--max-unresolved-ratio 0.10] [--min-progress-ratio 0.50] [--max-consecutive-stalls 3] [--min-bars-baseline 50] [--max-left-blank-ratio 0.15] [--min-filled-ratio 0.90]',
+  'audit-qa-report': 'audit-qa-report [--project <dir>] [--report <path> ...] [<reportPath> ...] [--platform <plat>] [--allow-headless-ci] [--min-passing-screenshots 1] [--min-screenshot-width 200] [--min-screenshot-height 200] [--max-unresolved-ratio 0.10] [--min-progress-ratio 0.50] [--max-consecutive-stalls 3] [--min-bars-baseline 50] [--max-left-blank-ratio 0.15] [--min-filled-ratio 0.90]',
   'record-interaction': 'record-interaction [--project <dir>] (--contract <path> | --task-id <id>) --kind <kind> [--detail "<说明>"]',
   'verify-delivery': 'verify-delivery [--project <dir>] (--contract <path> | --task-id <id>) [--bindings <path>] [--clean-replay] [--qa-report <path> ...] [--audit-qa-reports true|false] [--require-full-accept-robot true|false]',
   'verify-bundle': 'verify-bundle <bundleDir> <manifestPath> [--pure-lf] [--min-files <n>]',
@@ -19481,6 +21313,11 @@ function runCli(argv) {
         minBarsBaseline: parseNumOpt('min-bars-baseline'),
         maxLeftBlankRatio: parseNumOpt('max-left-blank-ratio'),
         minFilledRatio: parseNumOpt('min-filled-ratio'),
+        targetPlatform: typeof flags.platform === 'string' ? flags.platform.trim() : '',
+        allowHeadlessCi: parseBoolFlag(flags['allow-headless-ci'], false),
+        minPassingScreenshots: parseNumOpt('min-passing-screenshots'),
+        minScreenshotWidth: parseNumOpt('min-screenshot-width'),
+        minScreenshotHeight: parseNumOpt('min-screenshot-height'),
       };
       const res = auditQaReport({
         projectDir,

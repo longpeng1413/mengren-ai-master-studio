@@ -1,6 +1,6 @@
-# 老板极简派活、新项目自动初始化与跨模型统一制度（v1.7.3）
+# 老板极简派活、新项目自动初始化与跨模型统一制度（v1.8.0）
 
-本规则与全局插件 `mengren-master-studio`（v1.7.3 / 核心基线 v1.7.1 · `0303bfa59f59`）协同生效，适用于任意自研项目与任意模型切换场景：
+本规则与全局插件 `mengren-master-studio`（v1.8.0）协同生效，适用于任意自研项目与任意模型切换场景：
 
 1. **老板极简派活模式（默认全自动闭环 + 六位一体实名播报）**：
    - 老板只需用自然语言说明业务目标；AI 研发总管必须统筹五岗大师（总管 + 首席架构师 `pstack-architect` + 主力研发 `pstack-builder` + 毒舌代码洁癖 `pstack-comment-sicko` + 破坏狂质检 `pstack-qa-monkey`）与第 6 项确定性治理引擎（`studio-engine.mjs`）六位一体协同，自主走完理解目标 → 盘点项目与影响面 → 架构评审 → 最小根因修复 → 注释除草 → 独立质检与真实入口运行验证 → 回归固化 → 反事实经验沉淀 → 整单交付。
@@ -56,4 +56,8 @@
        - **跨行变量投放、发版脚本、装机部署与熔断全维硬锁**：精准拦截 PowerShell 多行变量/别名拷包投桌面、无机器人发版脚本与真机安装命令，放行纯文档/离线 HTML 手册与外拷进仓零误杀；熔断红灯期物理死锁装机、`git tag`、`git push` 与 `gh release` 且严防旧回执洗白，同步支持 `studio-project-bootstrap.mjs --upgrade` 深度无损升级旧项目基线；
        - 原生多端（Rust Cargo Workspace / Windows 桌面 / Android / C++）大仓全面支持嵌套缓存自动忽略、多 crate 扫描、`allowedIgnoredTests` 显式白名单、工程级需求绑定清单（`.audit/requirement-bindings-<taskId>.json`）、括号保真拆单与 `intake --defer` 分期交付，且多端并发验收回执精确按显式 `--out` 与平台隔离防连坐；
        - **总管二次独立核验红线**：转报 QA `PASS` 给老板前，研发总管必须亲自复核 `studio-engine.mjs audit-qa-report` 绿灯并目检最差 Top 3 极值与逐过程轨迹，严禁做“传声筒式盲信”；
+       - **v1.8.0 反假绿 4.0（真窗实见 + 像素验图 + 零乱码内容审计 + `schema: 5` + 门禁 9 视觉目检）**：
+         - **真窗实见与防伪装降级**：自动识别 GUI 项目/视觉信号，严禁把 GUI 报告降级伪装为 `cli`/`server`、严禁无头或隐藏窗口（`headless: true` / `--headless` / `-WindowStyle Hidden` / GUI exe `windowsHide: true`）以及报告内自我豁免后门（如 `allowHeadlessCi`）；
+         - **真实像素验图与零乱码内容审计**：GUI 通过态必须产出真实可解析且非全黑/全白/纯色/过小分辨率的 PNG/JPEG/WebP 截图，并对可见渲染文本执行四类乱码与占位符全检（`\uFFFD` / `锟斤拷` / UTF-8-GBK 错码如 `榛勯噾` / UI `NaN`·`[object Object]`），经 `audit-qa-report` 0 违规通过后签发 `schema: 5` 防伪回执；GUI 端拒收旧版 `schema < 5` 回执与未签名裸 JSON 兜底，并按磁盘 SHA-256 逐图防篡改复核；纯 CLI / Server 端保持 0 误杀；
+         - **门禁 9 视觉目检闭环（`GUI_VISUAL_INSPECTION_MISSING`）**：`PostToolUse` 自动记录 `read_file`/`view_file`/`read` 读图 SHA-256 与时间戳；支持子智能体的宿主在 L2+ GUI 改码产出通过态截图后，须经总管或 `pstack-qa-monkey` 亲自目检至少 1 张本次通过态截图（或在回执中匹配已核验哈希）确认无乱码、无黑/白屏、无错位，否则 `Stop` 物理打回；
        - **放水事故连坐双修闭环**：凡出现「真实异常但脚本报 PASS」，必须同步立单 A（修产品真根因）+ 单 B（修脚本放水漏洞并补破坏性反事实单测经 `backfill-lesson` 落盘），双单全绿方准放行。

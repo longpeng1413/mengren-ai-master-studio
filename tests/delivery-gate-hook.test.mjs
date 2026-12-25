@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -145,15 +147,72 @@ function dispatchRoleOk(proj, stateDir, role, parentConv = 'parent-conv', childC
   return childId;
 }
 
+function inspectShotOk(proj, stateDir, relPath, parentConv = 'parent-conv') {
+  runGate(
+    'post-tool',
+    {
+      workspacePaths: [proj],
+      conversationId: parentConv,
+      toolCall: { name: 'read_file', args: { Path: join(proj, relPath) } },
+    },
+    stateDir,
+  );
+}
+
+function buildFixtureRichPng(w = 220, h = 220) {
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      c ^= buf[i];
+      for (let j = 0; j < 8; j++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const t = Buffer.from(type, 'ascii');
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const body = Buffer.concat([t, data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body), 0);
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * (w * 3 + 1);
+    raw[row] = 0;
+    for (let x = 0; x < w; x++) {
+      const p = row + 1 + x * 3;
+      const bx = (x >> 4) & 3;
+      const by = (y >> 4) & 3;
+      raw[p] = ((bx * 60 + x) ^ (y * 3)) & 255;
+      raw[p + 1] = ((by * 60 + y) ^ (x * 5)) & 255;
+      raw[p + 2] = (((bx + by) * 40 + x + y) ^ 0x5a) & 255;
+    }
+  }
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
+}
+const VALID_FIXTURE_PNG_BUF = buildFixtureRichPng(220, 220);
+const VALID_FIXTURE_PNG_B64 = VALID_FIXTURE_PNG_BUF.toString('base64');
+const VALID_FIXTURE_PNG_SHA = createHash('sha256').update(VALID_FIXTURE_PNG_BUF).digest('hex');
+
 function makeCompliantRobotScript({
   platform = 'desktop',
   reportRel = '',
   deviceId = 'emulator-5554',
   includeAndroidEvidence = false,
   failOnFlag = false,
+  includeVisualInspection = true,
 } = {}) {
   const defaultRel = reportRel || `.audit/evidence/qa-robot-${platform}.json`;
   const withAndroid = platform === 'android' || includeAndroidEvidence;
+  const isGuiPlat = platform !== 'server' && platform !== 'cli';
   return `import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 const args = process.argv.slice(2);
@@ -163,6 +222,13 @@ const targetRel = outArg || ${JSON.stringify(defaultRel)};
 const failMode = ${failOnFlag ? "args.includes('--fail-out')" : 'false'};
 const outAbs = resolve(process.cwd(), targetRel);
 mkdirSync(dirname(outAbs), { recursive: true });
+${
+  isGuiPlat
+    ? `const shotRel = targetRel.replace(/\\.json$/i, '.png');
+writeFileSync(resolve(process.cwd(), shotRel), Buffer.from(${JSON.stringify(VALID_FIXTURE_PNG_B64)}, 'base64'));
+const shotSha = ${JSON.stringify(VALID_FIXTURE_PNG_SHA)};`
+    : ''
+}
 const report = {
   schema: 1,
   ok: !failMode,
@@ -178,13 +244,15 @@ const report = {
   telemetry: { totalBackendReqs: 12, resolvedCount: 12, unresolvedCount: 0 },
   runtimeEvidence: {
     processLaunched: true,
-    windowVisible: true,
+    ${isGuiPlat ? 'windowVisible: true,' : 'serviceHealthy: true,'}
     ${withAndroid ? `adbDevice: ${JSON.stringify(deviceId)},` : ''}
   },
+  ${isGuiPlat ? `screenshots: [shotRel], contentIntegrity: { checkedCount: 2, garbledCount: 0, samples: ['黄金行情正常', '系统状态正常'] },` : ''}
+  ${isGuiPlat && includeVisualInspection ? 'visualInspection: { ok: true, inspectedSha256s: [shotSha] },' : ''}
   ${withAndroid ? `deviceId: ${JSON.stringify(deviceId)}, adbSerial: ${JSON.stringify(deviceId)},` : ''}
   cases: [
-    { name: 'cold-launch', status: failMode ? 'FAIL' : 'PASS', ok: !failMode, durationMs: 110 },
-    { name: 'core-workflow', status: failMode ? 'FAIL' : 'PASS', ok: !failMode, durationMs: 130 },
+    { name: 'cold-launch', status: failMode ? 'FAIL' : 'PASS', ok: !failMode, durationMs: 110${isGuiPlat ? ", screenshot: shotRel, renderedText: '黄金行情正常'" : ''} },
+    { name: 'core-workflow', status: failMode ? 'FAIL' : 'PASS', ok: !failMode, durationMs: 130${isGuiPlat ? ", renderedText: '系统状态正常'" : ''} },
   ],
   metrics: { launchMs: 110, worstTop3Ms: [130, 110, 75] },
   anomalies: [],
@@ -196,8 +264,11 @@ console.log('ROBOT_OK_' + ${JSON.stringify(platform.toUpperCase())});
 }
 
 function makeCompliantPs1RobotScript(reportRel = '.audit/evidence/qa-robot-desktop.json') {
+  const shotRel = reportRel.replace(/\.json$/i, '.png');
   return `$outPath = Join-Path (Get-Location) "${reportRel.replace(/\//g, '\\\\')}"
+$shotPath = Join-Path (Get-Location) "${shotRel.replace(/\//g, '\\\\')}"
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $outPath) | Out-Null
+[System.IO.File]::WriteAllBytes($shotPath, [System.Convert]::FromBase64String('${VALID_FIXTURE_PNG_B64}'))
 $json = @'
 {
   "schema": 1,
@@ -211,9 +282,12 @@ $json = @'
   "durationMs": 220,
   "telemetry": { "totalBackendReqs": 8, "resolvedCount": 8, "unresolvedCount": 0 },
   "runtimeEvidence": { "processLaunched": true, "windowVisible": true },
+  "screenshots": ["${shotRel}"],
+  "contentIntegrity": { "checkedCount": 2, "garbledCount": 0, "samples": ["OK desktop header", "OK chart panel"] },
+  "visualInspection": { "ok": true, "inspectedSha256s": ["${VALID_FIXTURE_PNG_SHA}"] },
   "cases": [
-    { "name": "launch-window", "status": "PASS", "ok": true, "durationMs": 100 },
-    { "name": "input-roundtrip", "status": "PASS", "ok": true, "durationMs": 120 }
+    { "name": "launch-window", "status": "PASS", "ok": true, "durationMs": 100, "screenshot": "${shotRel}", "renderedText": "OK desktop header" },
+    { "name": "input-roundtrip", "status": "PASS", "ok": true, "durationMs": 120, "renderedText": "OK chart panel" }
   ],
   "metrics": { "launchMs": 100, "worstTop3Ms": [120, 100, 60] },
   "anomalies": []
@@ -484,6 +558,7 @@ test('红队攻防 5~9：重现完整黑屏交付事故——后台假绿、局�
     assert.match(stopMissingQa.reason, /pstack-qa-monkey/);
 
     dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-full-accept.png');
     const stopAllGreen = runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir);
     assert.deepEqual(stopAllGreen, {});
 
@@ -711,6 +786,7 @@ test('v1.4.0 红队 3：构建两阶段防死锁、硬正式发版拒 STUDIO_TES
     );
     assert.equal(fullOk.status, 0);
     dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-full-accept.png');
 
     const relPre = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } }, stateDir);
     assert.equal(relPre.decision, 'allow');
@@ -1101,6 +1177,7 @@ test('v1.4.0 红队 8：熔断不漂白脏态、PreToolUse 持续封锁、Sessio
     assert.match(denyReleaseWhileTripped.reason, /熔断红灯未解除/);
 
     dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-full-accept.png');
     assert.deepEqual(runGate('stop', { workspacePaths: [proj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir), {});
     assert.equal(existsSync(cbFile), false);
     const clearedState = withStateDirEnv(stateDir, () => loadGateState(resolveWorkspaceStatePath(proj), proj));
@@ -1303,6 +1380,8 @@ test('B1 红队：仅分端机器人发版不死锁、混合套件双检查与�
       runVerifiedCli(['--scope', 'full-accept', '--project', mixedProj, '--', 'node', 'scripts/e2e-robot.mjs'], stateDir).status,
       0,
     );
+    inspectShotOk(mixedProj, stateDir, '.audit/evidence/qa-mixed-desktop.png');
+    inspectShotOk(mixedProj, stateDir, '.audit/evidence/qa-mixed-general.png');
     assert.deepEqual(
       runGate('stop', { workspacePaths: [mixedProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, stateDir),
       {},
@@ -2782,12 +2861,13 @@ test('v1.7.0 漏洞 1 红队：Fail-Closed MISSING_FULL_ACCEPT_ROBOT（空机器
       }),
     );
     assert.equal(runOk.ok, true, JSON.stringify(runOk));
-    assert.equal(runOk.receipt.schema, 4);
+    assert.equal(runOk.receipt.schema, 5);
     assert.equal(runOk.receipt.qaAudit?.ok, true);
     writeEngineGreenDocs(proj, 'task-v1-missing');
     dispatchRoleOk(proj, stateDir, 'pstack-architect');
     dispatchRoleOk(proj, stateDir, 'pstack-comment-sicko');
     dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-v1-desktop.png');
 
     const allowRel = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: 'bash scripts/release.sh' } } }, stateDir);
     assert.equal(allowRel.decision, 'allow');
@@ -2828,12 +2908,16 @@ test('v1.7.0 漏洞 2 红队：封杀纯单测/内联脚本/套壳/--skip、Andr
       `import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 const out = resolve(process.cwd(), '.audit/evidence/qa-android-nodev.json');
+const shotRel = '.audit/evidence/qa-android-nodev.png';
 mkdirSync(dirname(out), { recursive: true });
+writeFileSync(resolve(process.cwd(), shotRel), Buffer.from(${JSON.stringify(VALID_FIXTURE_PNG_B64)}, 'base64'));
 writeFileSync(out, JSON.stringify({
   schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'android', exitCode: 0, passed: 2, failed: 0,
   telemetry: { totalBackendReqs: 5, resolvedCount: 5, unresolvedCount: 0 },
   runtimeEvidence: { processLaunched: true, adbDevice: 'mock' },
-  cases: [{ name: 'boot', status: 'PASS', ok: true, durationMs: 50 }],
+  screenshots: [shotRel],
+  contentIntegrity: { checkedCount: 1, garbledCount: 0, samples: ['行情首页正常'] },
+  cases: [{ name: 'boot', status: 'PASS', ok: true, durationMs: 50, screenshot: shotRel, renderedText: '行情首页正常' }],
   metrics: { launchMs: 50 }
 }), 'utf8');
 console.log('STUDIO_QA_REPORT=.audit/evidence/qa-android-nodev.json');
@@ -2976,7 +3060,7 @@ console.log('STUDIO_QA_REPORT=.audit/evidence/qa-fake-unit.json');
       }),
     );
     assert.equal(realAndroid.ok, true, JSON.stringify(realAndroid));
-    assert.equal(realAndroid.receipt.schema, 4);
+    assert.equal(realAndroid.receipt.schema, 5);
     assert.equal(realAndroid.receipt.qaAudit?.ok, true);
     assert.equal(realAndroid.receipt.qaAudit?.violationCount, 0);
     assert.equal(realAndroid.receipt.androidRuntimeEvidenceOk, true);
@@ -3138,7 +3222,7 @@ test('v1.7.0 漏洞 8 红队：熔断期死锁装机/git tag/git push/gh release
       }),
     );
     assert.equal(postTripRobot.ok, true, JSON.stringify(postTripRobot));
-    assert.equal(postTripRobot.receipt.schema, 4);
+    assert.equal(postTripRobot.receipt.schema, 5);
     assert.ok(postTripRobot.receipt.verifiedAtMs > stNow.circuitBreaker.trippedAt);
     dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey');
 
@@ -3165,7 +3249,7 @@ test('P0-1 & P0-2 渗透回归：深递归 HMAC 防篡改 qaAudit、旧报告重
       }),
     );
     assert.equal(okRun.ok, true, JSON.stringify(okRun));
-    assert.equal(okRun.receipt.schema, 4);
+    assert.equal(okRun.receipt.schema, 5);
     assert.ok(okRun.receipt.qaReportSha256s && Object.keys(okRun.receipt.qaReportSha256s).length > 0);
     assert.equal(verifyReceiptSignature(okRun.receipt), true);
 
@@ -3465,7 +3549,7 @@ test('P0-WinSpawn 回归：Windows Node v24 下 --run-verified 安全执行 npm 
     assert.equal(npmCli.status, 0, `npm run verify:accept must succeed on Windows Node v24:\nSTDOUT:\n${npmCli.stdout}\nSTDERR:\n${npmCli.stderr}`);
     const parsedNpm = JSON.parse(npmCli.stdout);
     assert.equal(parsedNpm.ok, true);
-    assert.equal(parsedNpm.receipt.schema, 4);
+    assert.equal(parsedNpm.receipt.schema, 5);
     assert.equal(parsedNpm.receipt.qaAudit?.ok, true);
     assert.equal(parsedNpm.receipt.qaAudit?.violationCount, 0);
     assert.equal(verifyReceiptSignature(parsedNpm.receipt), true);
@@ -3483,7 +3567,7 @@ test('P0-WinSpawn 回归：Windows Node v24 下 --run-verified 安全执行 npm 
       assert.equal(cmdRes.status, 0, `direct .cmd robot must not hit EINVAL:\n${cmdRes.stdout}\n${cmdRes.stderr}`);
       const parsedCmd = JSON.parse(cmdRes.stdout);
       assert.equal(parsedCmd.ok, true);
-      assert.equal(parsedCmd.receipt.schema, 4);
+      assert.equal(parsedCmd.receipt.schema, 5);
 
       const receiptFile = join(proj, '.audit', 'runtime-verify-full-accept-desktop.json');
       for (const badPayload of [
@@ -3539,6 +3623,7 @@ test('P0-FatalOutput 回归：合法 QA 报告内红队预期非零 exitCode 不
 import { dirname, resolve } from 'node:path';
 const mode = process.argv[2] || 'clean';
 const reportRel = '.audit/evidence/qa-redteam-report.json';
+const shotRel = '.audit/evidence/qa-redteam-report.png';
 const reportAbs = resolve(process.cwd(), reportRel);
 const report = {
   schema: 1,
@@ -3554,8 +3639,10 @@ const report = {
   durationMs: 260,
   telemetry: { totalBackendReqs: 10, resolvedCount: 10, unresolvedCount: 0 },
   runtimeEvidence: { processLaunched: true, windowVisible: true },
+  screenshots: [shotRel],
+  contentIntegrity: { checkedCount: 2, garbledCount: 0, samples: ['主界面正常', '菜单正常'] },
   cases: [
-    { name: 'normal-flow', status: 'PASS', ok: true, durationMs: 80 },
+    { name: 'normal-flow', status: 'PASS', ok: true, durationMs: 80, screenshot: shotRel, renderedText: '主界面正常' },
     { name: 'redteam-c4-expected-block', status: 'PASS', ok: true, expectedBlock: { exitCode: 2 }, durationMs: 90 },
     { name: 'redteam-c5-expected-block', status: 'PASS', ok: true, expectedBlock: { exitCode: 1 }, durationMs: 90 },
   ],
@@ -3565,6 +3652,7 @@ const report = {
 const serialized = JSON.stringify(report, null, 2);
 if (mode !== 'no-report-fatal') {
   mkdirSync(dirname(reportAbs), { recursive: true });
+  writeFileSync(resolve(process.cwd(), shotRel), Buffer.from(${JSON.stringify(VALID_FIXTURE_PNG_B64)}, 'base64'));
   writeFileSync(reportAbs, serialized + '\\n', 'utf8');
   console.log('STUDIO_QA_REPORT=' + reportRel);
   console.log(serialized);
@@ -3623,7 +3711,7 @@ if (mode === 'stderr-fatal') {
     assert.equal(cleanRes.status, 0, `expected green with red-team JSON in stdout:\n${cleanRes.stdout}\n${cleanRes.stderr}`);
     const parsedClean = JSON.parse(cleanRes.stdout);
     assert.equal(parsedClean.ok, true);
-    assert.equal(parsedClean.receipt.schema, 4);
+    assert.equal(parsedClean.receipt.schema, 5);
     assert.equal(parsedClean.receipt.fatalOutputHit, false);
     assert.equal(parsedClean.receipt.qaAudit?.ok, true);
     assert.equal(parsedClean.receipt.qaAudit?.violationCount, 0);
@@ -4106,6 +4194,8 @@ test('按端分层放行 P1：多端死锁完整解套闭环（schema:2 落盘 �
     dispatchRoleOk(proj, stateDir, 'pstack-builder', parentConv);
     dispatchRoleOk(proj, stateDir, 'pstack-comment-sicko', parentConv);
     dispatchRoleOk(proj, stateDir, 'pstack-qa-monkey', parentConv);
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-robot-desktop.png', parentConv);
+    inspectShotOk(proj, stateDir, '.audit/evidence/qa-robot-android.png', parentConv);
 
     const stopClear = runGate('stop', { workspacePaths: [proj], conversationId: parentConv, terminationReason: 'NO_TOOL_CALL' }, stateDir);
     assert.deepEqual(stopClear, {}, `stop should pass after all platforms verified: ${JSON.stringify(stopClear)}`);

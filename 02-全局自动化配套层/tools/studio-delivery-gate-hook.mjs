@@ -78,7 +78,15 @@ if (IS_MAIN) {
     const { evaluatePostToolGate } = await import(pathToFileURL(join(modeRoot, 'hooks', 'post-tool.mjs')).href);
     let payload = {};
     if (trimmed) { try { payload = JSON.parse(trimmed); } catch {} }
-    try { evaluatePostToolGate(payload); } catch {}
+    try {
+      evaluatePostToolGate(payload);
+    } catch (err) {
+      try {
+        const { recordHookErrorAlertLight } = await import(pathToFileURL(join(modeRoot, 'hooks', 'cli-dispatch.mjs')).href);
+        const ws = payload?.cwd || (Array.isArray(payload?.workspacePaths) ? payload.workspacePaths[0] : '') || '';
+        recordHookErrorAlertLight(ws, { event: 'post-tool-exception', error: err instanceof Error ? err.message : String(err) });
+      } catch {}
+    }
     process.stdout.write('{}\n');
     process.exit(0);
   }

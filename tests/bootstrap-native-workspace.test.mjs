@@ -391,7 +391,7 @@ test('漏洞 6 & 7：SessionStart 对滞后基线与缺机器人项目同时发�
     const banner = summarizeWorkspace(proj);
     assert.match(banner, /\[Studio Baseline Outdated\]/);
     assert.match(banner, /--upgrade/);
-    assert.match(banner, /🚫 缺少全功能检测机器人：打包\/发版\/装机\/投桌面已物理锁死/);
+    assert.match(banner, /🚫 缺少全功能检测机器人：打包\/发版\/装机\/投桌面已由门禁护栏拦截/);
     assert.equal(readFileSync(profilePath, 'utf8'), beforeRaw, 'SessionStart must remain read-only by default');
 
     const vBefore = verifyProjectSetup(proj);

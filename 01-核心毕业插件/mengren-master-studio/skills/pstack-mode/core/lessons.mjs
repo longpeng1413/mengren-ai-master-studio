@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   atomicWriteText,
@@ -71,9 +71,11 @@ function inferAvoidRule(symptom, platform, rootFiles) {
   if (/(?:skip|unit_test_cannot_fake|fake_green|telemetry_blind|precondition)/i.test(s)) {
     return `严禁在验收中跳过前置或用单测顶替运行态探针，须补齐真实端到端证据${fileHint}`;
   }
-  const platTag = platform && platform !== 'all' ? `[${platform}] ` : '';
-  return `${platTag}修改相关逻辑前先复核历史失败场景并运行对应回归验证${fileHint}`;
+  return `修改相关逻辑前先复核历史失败场景并运行对应回归验证${fileHint}`;
 }
+
+const TRANSIENT_NOISE_SYMPTOM_RE =
+  /^(?:context\s+canceled|signal\s+killed|sigterm|sigint|aborted|canceled|cancelled|econnreset)$/i;
 
 export function extractAutoLessonFromRecovery({
   workspaceDir = '',
@@ -213,13 +215,48 @@ export function recordAutoLessonOnRecovery({
   mutatedFiles = [],
 } = {}) {
   if (!workspaceDir) return { ok: false, reason: 'MISSING_WORKSPACE_DIR' };
+  const root = resolve(workspaceDir);
+  const rawSym = String(
+    failureRecord?.symptom ||
+      failureRecord?.reason ||
+      failureRecord?.errorTail ||
+      failureRecord?.lastErrorTail ||
+      failureRecord?.error ||
+      failureRecord?.code ||
+      '',
+  ).trim();
+  if (TRANSIENT_NOISE_SYMPTOM_RE.test(rawSym)) {
+    return { ok: false, reason: 'TRANSIENT_NOISE_FILTERED' };
+  }
   const cleanMutated = (Array.isArray(mutatedFiles) ? mutatedFiles : [])
     .map((f) => String(f || '').replace(/\\/g, '/').replace(/^\.\//, '').trim())
-    .filter((f) => f && !f.startsWith('.audit/') && !f.startsWith('node_modules/') && !f.startsWith('..'));
+    .filter(
+      (f) =>
+        f &&
+        !f.startsWith('.audit/') &&
+        !f.startsWith('node_modules/') &&
+        !f.startsWith('..') &&
+        !/^[A-Za-z]:\//.test(f) &&
+        !f.startsWith('/'),
+    );
   if (cleanMutated.length === 0) return { ok: false, reason: 'NO_BUSINESS_FILES_MUTATED' };
-  const card = extractAutoLessonFromRecovery({ workspaceDir, platform, failureRecord, mutatedFiles: cleanMutated });
+  let hasRepoEntries = false;
+  try {
+    hasRepoEntries = readdirSync(root).some((n) => n !== '.audit' && n !== '.agents' && n !== '.git');
+  } catch {}
+  const effectiveFiles = hasRepoEntries
+    ? cleanMutated.filter((f) => {
+        try {
+          return existsSync(join(root, f));
+        } catch {
+          return false;
+        }
+      })
+    : cleanMutated;
+  if (effectiveFiles.length === 0) return { ok: false, reason: 'NO_EXISTING_REPO_FILES' };
+  const card = extractAutoLessonFromRecovery({ workspaceDir: root, platform, failureRecord, mutatedFiles: effectiveFiles });
   if (!card) return { ok: false, reason: 'EMPTY_FAILURE_RECORD' };
-  return upsertLessonCard(workspaceDir, card);
+  return upsertLessonCard(root, card);
 }
 
 export function appendManualLessonCard(workspaceDir, cardInput = {}) {
@@ -313,7 +350,8 @@ export function formatLessonsForSessionStart(workspaceDir, maxCards = 10) {
     const hits = Number(c.hitCount || 1) > 1 ? ` x${c.hitCount}` : '';
     const plat = c.platform && c.platform !== 'all' ? `[${c.platform}]` : '';
     const files = Array.isArray(c.rootFiles) && c.rootFiles.length > 0 ? ` (${c.rootFiles.slice(0, 2).join(',')})` : '';
-    const rule = cleanLine(c.avoidRule || c.symptom || '', 95);
+    const rawRule = cleanLine(c.avoidRule || c.symptom || '', 95);
+    const rule = plat && rawRule.toLowerCase().startsWith(plat.toLowerCase()) ? rawRule.slice(plat.length).trimStart() : rawRule;
     const line = `${i + 1}. ${plat}${rule}${files}${hits}`;
     if (totalLen + line.length + 1 > MAX_SESSION_START_CHARS) {
       const remaining = MAX_SESSION_START_CHARS - totalLen - 4;

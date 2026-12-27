@@ -76,7 +76,7 @@ const SHARED_FRONTEND_RE = /^(?:app\/src|src|frontend|client|ui|components|pages
 const GLOBAL_HOOK_CONFIG_RE =
   /(?:^|[\\/])(?:\.gemini[\\/]config[\\/](?:hooks\.json|tools[\\/]studio-[^\\/]+\.mjs)|\.claude[\\/](?:settings\.json|tools[\\/]studio-[^\\/]+\.mjs)|\.cursor[\\/](?:hooks\.json|tools[\\/]studio-[^\\/]+\.mjs))$/i;
 const FAST_READONLY_DISQUALIFY_RE =
-  /\b(?:node|python3?|py|pwsh|powershell|cmd|bash|sh|deno|bun|perl|ruby|start-process|saps|gh|npm|pnpm|yarn|cargo|gradle|gradlew|adb|tauri|docker|helm|twine|gem|dotnet|rm|remove-item|copy-item|cp|mv|move-item|set-content|out-file|tee)\b/i;
+  /\b(?:node|python3?|py|pwsh|powershell|cmd|bash|sh|deno|bun|perl|ruby|start-process|saps|iex|invoke-expression|curl|wget|scp|rsync|tar|gh|npm|pnpm|yarn|cargo|gradle|gradlew|adb|tauri|docker|helm|twine|gem|dotnet|rm|remove-item|copy-item|cp|mv|move-item|set-content|out-file|tee)\b/i;
 
 function isGitPushDryRun(cmd) {
   const segs = unwrapSubshellCommands(cmd);
@@ -481,7 +481,7 @@ export function evaluatePreToolGate(payload) {
     }
 
     if (cbTripped) {
-      const cbGit = isCircuitBreakerBlockedGitOrGh(cmd);
+      const cbGit = isCircuitBreakerBlockedGitOrGh(cmd, ws, profile);
       if (cbGit.blocked) {
         ensureCrossSessionReconciled();
         if (readCircuitBreakerStatus(ws, state).tripped)
@@ -493,6 +493,15 @@ export function evaluatePreToolGate(payload) {
     }
 
     const buildCls = classifyBuildOrReleaseCommand(cmd, profile, ws);
+    if (cbTripped && buildCls.gitPushOrRelease?.blocked) {
+      ensureCrossSessionReconciled();
+      if (readCircuitBreakerStatus(ws, state).tripped) {
+        return deny(
+          `【大师工坊物理拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁执行 ${buildCls.gitPushOrRelease.label || 'git push / release'}！请先重跑全功能检测机器人并通过全绿 Stop 终审解除熔断。`,
+          { rule: buildCls.gitPushOrRelease.rule || 'CIRCUIT_BREAKER_BLOCKS_GIT_PUSH' },
+        );
+      }
+    }
     if (buildCls.kind === 'preprod_deploy') {
       if (cbStatus.corrupt) {
         return deny(
@@ -617,7 +626,7 @@ export function evaluatePreToolGate(payload) {
       }
     }
 
-    if (isDesktopDeliveryCommand(cmd)) {
+    if (isDesktopDeliveryCommand(cmd) || buildCls.isDesktopDelivery) {
       ensureCrossSessionReconciled();
       if (ensureDesktopBaseline(state)) dirty = true;
       if (cbTripped)
@@ -666,7 +675,8 @@ export function evaluatePreToolGate(payload) {
       }
     }
 
-    const live = isLiveInstallOrDeployCommand(cmd, ws);
+    const directLive = isLiveInstallOrDeployCommand(cmd, ws);
+    const live = directLive.hit ? directLive : buildCls.liveInstall?.hit ? buildCls.liveInstall : directLive;
     if (live.hit) {
       ensureCrossSessionReconciled();
       if (cbTripped)

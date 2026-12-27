@@ -13,7 +13,8 @@ import {
   sha256Text,
 } from './fs-safety.mjs';
 
-const DESKTOP_EXEC_EXT_RE = /\.(?:exe|msi|msix|apk|aab|dmg|pkg|appimage|deb|rpm|zip|7z|ime)$/i;
+const DESKTOP_EXEC_EXT_RE =
+  /\.(?:exe|msi|msix|apk|aab|dmg|pkg|appimage|deb|rpm|zip|7z|rar|tar|gz|ime|bat|cmd|ps1|vbs|scr|com|lnk|jar)$/i;
 
 export function resolveSnapshotBaseDir() {
   if (process.env.STUDIO_GATE_STATE_DIR) return resolve(process.env.STUDIO_GATE_STATE_DIR);
@@ -122,6 +123,31 @@ export function verifyProtectedSnapshot(workspaceDir) {
   return { ok: driftedFiles.length === 0, initialized: false, driftedFiles };
 }
 
+export function verifyGovernanceCoreSnapshot(workspaceDir) {
+  if (!workspaceDir) return { ok: true, initialized: false, updatedAt: 0, driftedFiles: [], currentCore: {} };
+  const root = resolve(workspaceDir);
+  const snapPath = resolveSnapshotPath(root);
+  const saved = safeReadJson(snapPath, null);
+  const currentCore = captureGovernanceCoreMap(root);
+  if (!isPlainObject(saved) || !isPlainObject(saved.files)) {
+    recordTrustedProtectedSnapshot(root);
+    return { ok: true, initialized: true, updatedAt: Date.now(), driftedFiles: [], currentCore };
+  }
+  const savedCore = {};
+  for (const [rel, meta] of Object.entries(saved.files)) {
+    if (rel.startsWith('.audit/evidence/')) continue;
+    savedCore[rel] = meta;
+  }
+  const driftedFiles = diffProtectedMaps(savedCore, currentCore);
+  return {
+    ok: driftedFiles.length === 0,
+    initialized: false,
+    updatedAt: Number(saved.updatedAt || 0),
+    driftedFiles,
+    currentCore,
+  };
+}
+
 export function resolveDesktopDir() {
   if (process.env.STUDIO_DESKTOP_DIR) return resolve(process.env.STUDIO_DESKTOP_DIR);
   return join(homedir(), 'Desktop');
@@ -130,21 +156,39 @@ export function resolveDesktopDir() {
 export function captureDesktopExecutablesMap(desktopDir = resolveDesktopDir()) {
   const out = {};
   if (!desktopDir || !existsSync(desktopDir)) return out;
+  const recordFile = (full, relKey) => {
+    try {
+      const lst = lstatSync(full);
+      if (lst.isSymbolicLink() || !lst.isFile()) return;
+      const sha = lst.size <= 256 * 1024 * 1024 ? sha256File(full) : `${lst.size}:${Math.floor(lst.mtimeMs)}`;
+      out[relKey] = { name: relKey, size: lst.size, mtimeMs: Math.floor(lst.mtimeMs), sha256: sha };
+    } catch {}
+  };
   let ents = [];
   try {
     ents = readdirSync(desktopDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
   } catch {
     return out;
   }
+  let subDirCount = 0;
   for (const ent of ents) {
-    if (!ent.isFile() || !DESKTOP_EXEC_EXT_RE.test(ent.name)) continue;
     const full = join(desktopDir, ent.name);
-    try {
-      const lst = lstatSync(full);
-      if (lst.isSymbolicLink() || !lst.isFile()) continue;
-      const sha = lst.size <= 256 * 1024 * 1024 ? sha256File(full) : `${lst.size}:${Math.floor(lst.mtimeMs)}`;
-      out[ent.name] = { name: ent.name, size: lst.size, mtimeMs: Math.floor(lst.mtimeMs), sha256: sha };
-    } catch {}
+    if (ent.isSymbolicLink()) continue;
+    if (ent.isFile()) {
+      if (DESKTOP_EXEC_EXT_RE.test(ent.name)) recordFile(full, ent.name);
+    } else if (ent.isDirectory() && subDirCount < 32) {
+      subDirCount++;
+      let subEnts = [];
+      try {
+        subEnts = readdirSync(full, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      } catch {
+        continue;
+      }
+      for (const se of subEnts.slice(0, 64)) {
+        if (!se.isFile() || se.isSymbolicLink() || !DESKTOP_EXEC_EXT_RE.test(se.name)) continue;
+        recordFile(join(full, se.name), `${ent.name}/${se.name}`);
+      }
+    }
   }
   return out;
 }

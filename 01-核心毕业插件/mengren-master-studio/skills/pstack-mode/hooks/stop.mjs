@@ -5,6 +5,7 @@ import {
   captureDesktopExecutablesMap,
   recordTrustedProtectedSnapshot,
   verifyDesktopDeliveryWhitelist,
+  verifyGovernanceCoreSnapshot,
 } from '../core/audit-snapshot.mjs';
 import { captureLayeredGitFingerprint } from '../core/fingerprint.mjs';
 import { detectProjectRealPlatforms } from '../core/surface.mjs';
@@ -50,6 +51,7 @@ import {
   upsertSubagentRoleMap,
 } from './hook-utils.mjs';
 import { findLatestTaskContract, computeRequiredPlatforms, requiresRuntimeVerify } from './pre-tool.mjs';
+import { filterLegitimateSignedGovernanceDrift } from './post-tool.mjs';
 
 export { SUBAGENT_CAPABLE_HOSTS };
 const MAX_STOP_BLOCKS = 3;
@@ -429,6 +431,28 @@ export function evaluateStopGate(payload, opts = {}) {
     fp.productCodeDigest !== state.baselineTreeDigest &&
     (fp.codeChangedFiles || []).length > 0,
   );
+  const snapCheck = verifyGovernanceCoreSnapshot(ws);
+  if (!snapCheck.ok && snapCheck.driftedFiles.length > 0) {
+    const unapprovedDrift = filterLegitimateSignedGovernanceDrift(
+      ws,
+      snapCheck.driftedFiles,
+      snapCheck.currentCore,
+      snapCheck.updatedAt,
+    );
+    if (unapprovedDrift.length > 0) {
+      state.snapshotTamperDetected = {
+        at: Date.now(),
+        toolName: 'stop-snapshot-audit',
+        driftedFiles: unapprovedDrift.slice(0, 10),
+      };
+      saveGateState(sp, state);
+    }
+  }
+  const hasSnapshotTamper =
+    isPlainObject(state.snapshotTamperDetected) &&
+    Array.isArray(state.snapshotTamperDetected.driftedFiles) &&
+    state.snapshotTamperDetected.driftedFiles.length > 0;
+
   const hasWork =
     (state.codeMutatedAt || 0) > 0 ||
     (state.lastCandidateBuildAt || state.lastBuildAt || 0) > 0 ||
@@ -436,6 +460,7 @@ export function evaluateStopGate(payload, opts = {}) {
     (state.deliveredToDesktopAt || 0) > 0 ||
     (state.lastLiveInstallAt || 0) > 0 ||
     hasProductDrift ||
+    hasSnapshotTamper ||
     cbStatus.tripped;
   if (!hasWork) return {};
   if (payload?.fullyIdle === false) return evaluateNonIdleStop(payload, state, ws, fp, sp);
@@ -463,12 +488,15 @@ export function evaluateStopGate(payload, opts = {}) {
       const tp = detectPlatformFromText((state.deliveredTargets || []).join(' '));
       return !checkProof(tp.includes('android') && !tp.includes('desktop') ? 'android' : 'desktop').ok;
     })();
-  const blockerPass = evaluateStructuredBlockerPassThrough({
-    workspaceDir: ws,
-    state,
-    lastAssistantMessage: lastMsg,
-    hasUnverifiedDesktopOrInstall: hasUnverifiedDeliv,
-  });
+  const blockerPass =
+    hasSnapshotTamper || cbStatus.corrupt
+      ? { allowed: false }
+      : evaluateStructuredBlockerPassThrough({
+          workspaceDir: ws,
+          state,
+          lastAssistantMessage: lastMsg,
+          hasUnverifiedDesktopOrInstall: hasUnverifiedDeliv,
+        });
   if (blockerPass.allowed) {
     state.lastBlockerReportAt = Date.now();
     saveGateState(sp, state);
@@ -721,7 +749,14 @@ export function evaluateStopGate(payload, opts = {}) {
   }
 
   const cpPath = join(ws, '.audit', 'checkpoints', 'latest.json');
-  if (existsSync(cpPath) && (state.deliveredToDesktopAt || 0) === 0 && !state.lastRuntimeVerifyFailed) {
+  if (
+    existsSync(cpPath) &&
+    (state.deliveredToDesktopAt || 0) === 0 &&
+    !state.lastRuntimeVerifyFailed &&
+    !hasSnapshotTamper &&
+    !cbStatus.corrupt &&
+    deskWl.ok
+  ) {
     const cp = safeReadJson(cpPath, null);
     if (cp?.blockedByHuman === true && statSync(cpPath).mtimeMs >= reqFresh - 1500) return {};
   }

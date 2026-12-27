@@ -228,9 +228,36 @@ function parsePngAndAnalyzePixels(buf, minWidth, minHeight) {
   }
 
   const idatBuf = Buffer.concat(idatChunks);
+  const channelsEst = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
+  const strideEst = Math.ceil((width * channelsEst * bitDepth) / 8);
+  const expectedRawBytes = height * (1 + strideEst);
+  const MAX_INFLATE_BYTES = 64 * 1024 * 1024;
+  if (expectedRawBytes > MAX_INFLATE_BYTES) {
+    const pixels = width * height;
+    const bytesPerPixel = pixels > 0 ? idatBuf.length / pixels : 0;
+    const idatEntropy = computeByteShannonEntropy(idatBuf);
+    const pixelStats = {
+      bytesPerPixel: Number(bytesPerPixel.toFixed(5)),
+      byteEntropy: Number(idatEntropy.toFixed(2)),
+      bitDepth,
+      oversizedPngFallback: true,
+      expectedRawBytes,
+    };
+    if (idatEntropy < 3.5 || (pixels >= 40000 && bytesPerPixel < 0.005)) {
+      return {
+        ok: false,
+        code: 'DEGENERATE_SOLID_OR_BLANK_IMAGE',
+        width,
+        height,
+        pixelStats,
+        reason: `超大 PNG 截图(${width}x${height})疑似纯色或空白退化图 (bytesPerPixel=${pixelStats.bytesPerPixel}, byteEntropy=${pixelStats.byteEntropy})`,
+      };
+    }
+    return { ok: true, code: 'OK', width, height, pixelStats };
+  }
   let raw;
   try {
-    raw = inflateSync(idatBuf, { maxOutputLength: 64 * 1024 * 1024 });
+    raw = inflateSync(idatBuf, { maxOutputLength: MAX_INFLATE_BYTES });
   } catch (err) {
     return {
       ok: false,

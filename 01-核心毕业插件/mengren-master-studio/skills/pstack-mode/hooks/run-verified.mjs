@@ -232,7 +232,7 @@ function collectRunQaReports(
   return out;
 }
 
-function auditQaReportsInProcess(root, reportPaths, profile, targetPlatform = '') {
+function auditQaReportsInProcess(root, reportPaths, profile, targetPlatform = '', runStartedAtMs = 0) {
   const failAudit = (sub, rp, message) => ({
     ok: false,
     code: 'QA_REPORT_AUDIT_FAILED',
@@ -274,7 +274,14 @@ function auditQaReportsInProcess(root, reportPaths, profile, targetPlatform = ''
       (typeof doc.passed === 'number' && doc.passed > 0);
     if (!hasSteps) return failAudit('QA_REPORT_EMPTY_EVIDENCE', rp, `QA 报告 ${basename(rp)} 缺少结构化过程证据`);
   }
-  const res = auditQaReport({ projectDir: root, reportPaths, options: { targetPlatform } });
+  const res = auditQaReport({
+    projectDir: root,
+    reportPaths,
+    options: {
+      targetPlatform,
+      ...(Number.isFinite(runStartedAtMs) && runStartedAtMs > 0 ? { runStartedAtMs } : {}),
+    },
+  });
   const declared = new Set();
   for (const rp of reportPaths) {
     const vi = safeReadJson(rp, null)?.visualInspection;
@@ -562,6 +569,7 @@ export function runVerifiedRuntimeCommand({
     shell: useShell,
     windowsVerbatimArguments: winVerbatim,
     windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
     timeout: 900000,
   });
   const finishedAt = Date.now();
@@ -609,7 +617,7 @@ export function runVerifiedRuntimeCommand({
         ? coveredPlatforms[0]
         : '';
   if (passed) {
-    qaAudit = auditQaReportsInProcess(root, qaReportPaths, profile, auditPlat);
+    qaAudit = auditQaReportsInProcess(root, qaReportPaths, profile, auditPlat, startedAt);
     if (!qaAudit.ok) {
       passed = false;
       rejectError =
@@ -740,6 +748,21 @@ export function runVerifiedRuntimeCommand({
     };
     for (const cp of coveredPlatforms)
       state.runtimeVerifyPlatforms[cp] = { at: verifiedAtMs, source: 'signed_receipt', path: written.receiptPath };
+    if (
+      isPlainObject(state.snapshotTamperDetected) &&
+      Array.isArray(state.snapshotTamperDetected.driftedFiles) &&
+      state.snapshotTamperDetected.driftedFiles.length > 0
+    ) {
+      const rebuiltRel = `.audit/${basename(written.receiptPath)}`.toLowerCase();
+      const remaining = state.snapshotTamperDetected.driftedFiles.filter((d) => {
+        const r = String(d?.rel || '').replace(/\\/g, '/').toLowerCase();
+        if (r === rebuiltRel) return false;
+        if (r.startsWith('.audit/receipt-reports/')) return false;
+        return true;
+      });
+      state.snapshotTamperDetected =
+        remaining.length === 0 ? null : { ...state.snapshotTamperDetected, driftedFiles: remaining };
+    }
     if (prevFail && (state.mutatedFiles.length > 0 || (fp.codeChangedFiles || []).length > 0)) {
       try {
         recordAutoLessonOnRecovery({

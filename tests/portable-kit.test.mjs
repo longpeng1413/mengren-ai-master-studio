@@ -611,7 +611,7 @@ test('12. v1.6.0 原生多端支持 + 反假绿 2.0 + 三层机器人保真校�
   }
 });
 
-test('13. v1.7.0 零绕过 8 大硬锁 + 反假绿 3.0 + 全盘体检无损升级器 + 本仓机器人永久保真门禁', () => {
+test('13. 核心 8 大护栏 + 反假绿 3.0 + 全盘体检无损升级器 + 本仓机器人保真门禁', () => {
   const paths = resolveKitPaths({ kitRoot: KIT_ROOT });
   const readPlugin = (rel) => readFileSync(join(paths.srcPluginDir, rel), 'utf8');
 

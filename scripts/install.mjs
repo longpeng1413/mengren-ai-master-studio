@@ -12,6 +12,7 @@ import {
   mergeHooksJson,
   parseCliArgs,
   PLUGIN_SHORT_ID,
+  PLUGIN_VERSION,
   resolveKitPaths,
   syncDirectoryExact,
   timestampTag,
@@ -290,9 +291,12 @@ export async function runInstall(options = {}) {
 
     const stateDoc = {
       schema: 2,
+      version: PLUGIN_VERSION,
       installedAt: prevState?.installedAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       studioVersion: PLUGIN_SHORT_ID,
+      pluginShortId: PLUGIN_SHORT_ID,
+      pluginTreeSha256: sourceCheck.pluginTreeSha256,
       homeDir: paths.homeDir,
       targetPluginDir: paths.targetPluginDir,
       pathAdapted: adaptRes.adapted,

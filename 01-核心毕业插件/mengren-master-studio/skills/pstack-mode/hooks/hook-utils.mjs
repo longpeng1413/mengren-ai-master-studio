@@ -130,7 +130,16 @@ export function extractEditedPaths(args, effectiveCwdOrWs, baseWs = null) {
   const raw = ['Path', 'path', 'TargetFile', 'file_path']
     .map((k) => args?.[k])
     .filter((v) => typeof v === 'string' && v.trim());
-  for (const e of Array.isArray(args?.edits) ? args.edits : []) {
+  let editItems = [];
+  if (Array.isArray(args?.edits)) {
+    editItems = args.edits;
+  } else if (typeof args?.edits === 'string' && args.edits.trim()) {
+    try {
+      const parsedEdits = JSON.parse(args.edits);
+      if (Array.isArray(parsedEdits)) editItems = parsedEdits;
+    } catch {}
+  }
+  for (const e of editItems) {
     if (typeof e?.path === 'string' && e.path.trim()) raw.push(e.path.trim());
   }
   return raw.map((p) => {

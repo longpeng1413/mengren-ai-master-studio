@@ -4,8 +4,10 @@ import { isPlainObject, loadProjectProfile, normRelPosix, safeReadJson, sha256Fi
 import {
   extractEarlyStopIdentity,
   extractSegmentHead,
+  hasShellCommandSubstitution,
   isPassiveContextOrAssignSegment,
   stripInlineShellComment,
+  tokenizeShellWords,
   unwrapSubshellCommands,
 } from '../core/shell-parse.mjs';
 import { captureLayeredGitFingerprint, classifyFileLayer } from '../core/fingerprint.mjs';
@@ -284,20 +286,66 @@ const isWeakCmd = (cmd) =>
     );
   })();
 
-function filterLegitimateSignedGovernanceDrift(workspaceDir, drifted, afterCore) {
+export function isStrictlyTrustedGovernanceCommand(cmdStr) {
+  const raw = String(cmdStr || '').trim();
+  if (!raw || hasShellCommandSubstitution(raw)) return false;
+  const leafSegs = unwrapSubshellCommands(raw, 0, { leafOnly: true })
+    .map(stripInlineShellComment)
+    .filter((s) => s && !isPassiveContextOrAssignSegment(s));
+  if (leafSegs.length === 0) return false;
+  let sawTrusted = false;
+  for (const seg of leafSegs) {
+    if (hasShellCommandSubstitution(seg)) return false;
+    const head = extractSegmentHead(seg);
+    if (head.firstWord !== 'node' && head.firstWord !== 'nodejs') return false;
+    const toks = tokenizeShellWords(head.argsRest);
+    if (toks.some((t) => t === '-e' || t === '--eval' || t === '-p' || t === '--print')) return false;
+    const scriptTok = toks.find((t) => t && !t.startsWith('-'));
+    if (!scriptTok) return false;
+    const scriptBase = basename(scriptTok.replace(/\\/g, '/')).toLowerCase();
+    if (scriptBase === 'studio-engine.mjs') {
+      sawTrusted = true;
+      continue;
+    }
+    if (scriptBase === 'studio-delivery-gate-hook.mjs' && toks.includes('--run-verified')) {
+      sawTrusted = true;
+      continue;
+    }
+    return false;
+  }
+  return sawTrusted;
+}
+
+export function filterLegitimateSignedGovernanceDrift(workspaceDir, drifted, afterCore, snapshotAt = 0) {
   if (!Array.isArray(drifted) || drifted.length === 0) return [];
+  const root = resolve(workspaceDir);
+  const now = Date.now();
+  const minSnapAt = Number.isFinite(snapshotAt) && snapshotAt > 0 ? snapshotAt : 0;
   const validSignedReportShas = new Map();
   const validReceiptRels = new Set();
   for (const rel of Object.keys(afterCore || {})) {
     if (!/^\.audit\/runtime-verify-[^/]+\.json$/i.test(rel)) continue;
-    const doc = safeReadJson(resolve(workspaceDir, rel), null);
-    if (!doc || !verifyReceiptSignature(doc, workspaceDir)) continue;
+    const absRec = resolve(root, rel);
+    const doc = safeReadJson(absRec, null);
+    if (!doc || !verifyReceiptSignature(doc, root)) continue;
+    const verifiedAtMs = Number(doc.verifiedAtMs || 0);
+    const durationMs = Math.max(0, Number(doc.durationMs || 0));
+    const fileMtimeMs = Number(afterCore?.[rel]?.mtimeMs || 0);
+    if (verifiedAtMs <= 0 || now - verifiedAtMs > 30 * 60 * 1000) continue;
+    if (minSnapAt > 0) {
+      const finishedApprox = verifiedAtMs + durationMs;
+      if (finishedApprox < minSnapAt - 5000 && verifiedAtMs < minSnapAt - 15000) continue;
+      if (fileMtimeMs > 0 && fileMtimeMs < minSnapAt - 5000) continue;
+    }
     validReceiptRels.add(normRelPosix(rel));
     if (isPlainObject(doc.qaReportSha256s)) {
       for (const [rp, sha] of Object.entries(doc.qaReportSha256s)) {
-        if (typeof sha === 'string' && sha.trim()) {
-          validSignedReportShas.set(normRelPosix(rp).toLowerCase(), sha.trim().toLowerCase());
-        }
+        if (typeof sha !== 'string' || !sha.trim()) continue;
+        const absRp = isAbsolute(rp) ? resolve(rp) : resolve(root, rp);
+        const normRel = normRelPosix(relative(root, absRp));
+        if (!normRel || normRel.startsWith('..') || isAbsolute(normRel)) continue;
+        if (!/^\.audit\/receipt-reports\/[^/]+\.json$/i.test(normRel)) continue;
+        validSignedReportShas.set(normRel.toLowerCase(), sha.trim().toLowerCase());
       }
     }
   }
@@ -719,13 +767,16 @@ export function evaluatePostToolGate(payload) {
   const fp = getFp();
 
   const cmds = inv.commands;
-  const isTrustedGovernanceCmd = cmds.some((c) =>
-    /(?:studio-engine\.mjs|studio-delivery-gate-hook\.mjs[^\r\n]*--run-verified)/i.test(c),
-  );
+  const isTrustedGovernanceCmd = cmds.length > 0 && cmds.every((c) => isStrictlyTrustedGovernanceCommand(c));
   if (isPlainObject(state.preToolGovernanceSnapshot?.files) && !isTrustedGovernanceCmd) {
     const afterCore = captureGovernanceCoreMap(ws);
     const rawDrifted = diffProtectedMaps(state.preToolGovernanceSnapshot.files, afterCore);
-    const drifted = filterLegitimateSignedGovernanceDrift(ws, rawDrifted, afterCore);
+    const drifted = filterLegitimateSignedGovernanceDrift(
+      ws,
+      rawDrifted,
+      afterCore,
+      Number(state.preToolGovernanceSnapshot.at || 0),
+    );
     if (drifted.length > 0) {
       state.snapshotTamperDetected = { at: now, toolName, driftedFiles: drifted.slice(0, 10) };
       try {

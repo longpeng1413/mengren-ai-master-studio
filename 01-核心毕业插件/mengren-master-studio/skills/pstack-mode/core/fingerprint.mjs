@@ -15,7 +15,11 @@ import {
 export const PLATFORMS = Object.freeze(['desktop', 'android', 'web', 'server']);
 
 const BUILD_GENERATED_PATH_RE =
-  /(?:^|\/)(?:src-tauri\/gen\/(?:schemas(?:\/|$)|android\/(?:\.gradle(?:\/|$)|build(?:\/|$)|app\/build(?:\/|$)|app\/src\/main\/assets(?:\/|$)|app\/src\/main\/jniLibs(?:\/|$)|(?:app\/)?(?:tauri\.properties|gradle\.properties|local\.properties|build\.gradle\.kts|tauri\.build\.gradle\.kts|settings\.gradle\.kts)$)|apple\/(?:build(?:\/|$)|DerivedData(?:\/|$)))|(?:node_modules|\.gradle|src-tauri\/target|target\/(?:debug|release|aarch64-[^/]+|armv7-[^/]+|x86_64-[^/]+)|__pycache__|\.next|\.nuxt|\.svelte-kit|\.vite|\.turbo|\.parcel-cache)(?:\/|$))|^(?:dist|build)(?:\/|$)|(?:^|\/)(?:app\/build|android\/(?:app\/)?build)(?:\/|$)/i;
+  /(?:^|\/)(?:src-tauri\/gen\/(?:schemas(?:\/|$)|android\/(?:\.gradle(?:\/|$)|build(?:\/|$)|app\/build(?:\/|$)|app\/src\/main\/assets(?:\/|$)|app\/src\/main\/jniLibs(?:\/|$)|(?:app\/)?(?:tauri\.properties|gradle\.properties|local\.properties|build\.gradle\.kts|tauri\.build\.gradle\.kts|settings\.gradle\.kts)$)|apple\/(?:build(?:\/|$)|DerivedData(?:\/|$)))|(?:node_modules|\.gradle|src-tauri\/target|target\/(?:debug|release|aarch64-[^/]+|armv7-[^/]+|x86_64-[^/]+)|__pycache__|\.next|\.nuxt|\.svelte-kit|\.vite|\.turbo|\.parcel-cache)(?:\/|$))|^(?:dist|build|target)(?:\/|$)|(?:^|\/)(?:app\/build|android\/(?:app\/)?build)(?:\/|$)/i;
+
+const ALWAYS_IGNORED_SEGMENTS = new Set(
+  [...DEFAULT_IGNORED_DIRS].filter((d) => d !== 'build' && d !== 'dist' && d !== 'target'),
+);
 
 const DOC_EXT_RE = /\.(?:md|txt|rst|adoc|log)$/i;
 const DOC_ROOT_FILE_RE = /^(?:CHANGELOG|LICENSE|NOTICE|AUTHORS|CONTRIBUTORS)(?:\.[^/]+)?$/i;
@@ -82,7 +86,7 @@ export function classifyFileLayer(relPosix, profile = null) {
 
   const segs = rel.toLowerCase().split('/').filter(Boolean);
   for (const seg of segs) {
-    if (DEFAULT_IGNORED_DIRS.has(seg)) {
+    if (ALWAYS_IGNORED_SEGMENTS.has(seg)) {
       return { layer: 'ignored', platform: null };
     }
   }

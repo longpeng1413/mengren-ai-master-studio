@@ -16,7 +16,7 @@ export const INTERNAL_AUDIT_LEDGER_FILE_RE =
   /^(?:runtime-verify-|verify-pass-|verify-latest-|delivery-qualified-|contract-|gate-circuit-breaker\.json|lessons-regression-index\.json|latest\.json$)/i;
 
 export const PROTECTED_GATE_FILE_RE =
-  /(?:^|[\\/])(?:\.audit[\\/](?:verify-pass-|verify-latest-|delivery-qualified-|runtime-verify-|contract-|first-failure-|blocker-report)[^\\/]+\.(?:json|md)|\.audit[\\/](?:evidence|checkpoints|receipt-reports)[\\/][^\\/]+\.json|\.audit[\\/](?:gate-circuit-breaker|circuit-breaker|frozen-candidate|blocker-report)\.json|studio-gate-states[\\/][^\\/]+\.json|studio-gate-state-[^\\/]+\.json)$/i;
+  /(?:^|[\\/])(?:\.audit[\\/](?:verify-pass-|verify-latest-|delivery-qualified-|runtime-verify-|contract-|first-failure-|frozen-candidate-|blocker-report)[^\\/]+\.(?:json|md)|\.audit[\\/](?:evidence|receipt-reports)[\\/][^\\/]+\.json|\.audit[\\/]checkpoints[\\/][^\\/]+\.(?:json|jsonl)|\.audit[\\/](?:gate-circuit-breaker|circuit-breaker|frozen-candidate|blocker-report)\.json|studio-gate-states[\\/][^\\/]+\.json|studio-gate-state-[^\\/]+\.json)$/i;
 
 export const DEFAULT_IGNORED_DIRS = new Set([
   '.audit',

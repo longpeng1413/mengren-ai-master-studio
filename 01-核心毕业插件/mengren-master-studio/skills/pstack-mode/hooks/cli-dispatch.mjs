@@ -6,7 +6,7 @@ const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|ico|avif|heic|heif)$/i;
 const FAST_READ_TOOLS = new Set(['read_file', 'view_file', 'read']);
 
 export const HIGH_RISK_RAW_RE =
-  /(?:git\s+(?:-[A-Za-z]\s+\S+\s+)*(?:push|tag|reset\s+--hard|clean\s+-[a-z]*f)|gh\s+release|(?:npm|pnpm|yarn|bun|cargo|poetry|vsce|ovsx|jsr)\s+publish|twine\s+upload|gem\s+push|nuget\s+push|docker\s+push|helm\s+push|Desktop|桌面|\.audit[\\/]|verify-pass-|runtime-verify-|gate-circuit-breaker|circuit-breaker\.json|studio-project\.json|hooks\.json|rm\s+-rf|Remove-Item|deploy|release|install|apply_edits|write_file|edit_file|manage_task|call_mcp_tool)/i;
+  /(?:git\s+(?:-[A-Za-z]\s+\S+\s+)*(?:push|tag|reset\s+--hard|clean\s+-[a-z]*f)|gh\s+release|(?:npm|pnpm|yarn|bun|cargo|poetry|vsce|ovsx|jsr)\s+publish|twine\s+upload|gem\s+push|nuget\s+push|docker\s+push|helm\s+push|Desktop|桌面|\.audit[\\/]|verify-pass-|runtime-verify-|gate-circuit-breaker|circuit-breaker\.json|frozen-candidate|studio-project\.json|hooks\.json|rm\s+-rf|Remove-Item|Copy-Item|Start-Process|adb\s+install|tauri\s+build|gradlew?|node\s+|python3?\s+|pwsh|powershell|cmd\s+\/c|deploy|release|install|apply_edits|write_file|edit_file|manage_task|call_mcp_tool)/i;
 
 export function formatHostOutput(event, result, host = 'antigravity') {
   const h = String(host || 'antigravity').toLowerCase();
@@ -62,7 +62,7 @@ export function parseGateArgs(argv) {
   return out;
 }
 
-function recordHookErrorAlertLight(workspaceDir, entry) {
+export function recordHookErrorAlertLight(workspaceDir, entry) {
   if (process.env.STUDIO_HOOK_DISABLE_LOG !== '1') {
     try {
       const geminiDir = process.env.STUDIO_GEMINI_DIR || join(homedir(), '.gemini');

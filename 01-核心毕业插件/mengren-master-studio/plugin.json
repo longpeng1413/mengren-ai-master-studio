@@ -2,12 +2,12 @@
   "name": "mengren-master-studio",
   "displayName": "猛人大师研发工坊 (pstack 定制版)",
   "version": "3.0.0",
-  "description": "基于土豆姐 (Lauren Tan / pstack) 深度汉化与本土化的 v2.1.0 微内核确定性状态机研发操作系统：在 v2.0.0 微内核架构（core/hooks/probes）、3 道硬底线、Quick/Release 双轨制、三层指纹隔离、内置 studio-probes 与反假绿 4.0（schema:5 + 门禁 9 视觉目检）基础上，彻底完成五大底层状态机系统级根治——① 三层部署环境状态机（candidate_build → preprod_deploy → prod_release，支持 stagingDeploy/preprodDeploy 放行热备预发并死守 prod_release 防绕过硬锁）；② 语义身份早停追踪（剥离动态外壳/参数/目标切换并防 --run-verified 双记）；③ 单一真源熔断状态机 reconcileCircuitBreaker（持久化 reasonKinds/missingRoles，纯缺门禁 9 目检免重跑自解锁、硬失败全齐即时清零、防洗白与自动加载合同）；④ 目标绑定防篡改（静态路径绑定 4 不变量，零误杀日志/构建并 Fail-Closed 封堵拆段与动态绕过）；⑤ 后台 TaskId 4-Case 精准绑定、跨会话零改动归位（禁止同会话 commit 洗白红灯）与合同 3 级只读裁决，全面固化「严禁打补丁・系统级根治防复发」铁律。",
+  "description": "基于土豆姐 (Lauren Tan / pstack) 深度汉化与本土化的 v3.0.0 通用微内核与分层信任根研发治理套件：采用「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」分层信任模型，具备 P0 安全加固（间接脚本扫描/随机密钥/Fail-Closed/Token 化危险护栏）、通用内核零垂类词与可选领域 Profile（chart-kline）、跨 7 技术栈零误杀适配、事件级按需动态加载与 50MB 流式增量性能优化、Prettier + gzip 字节预算（废除行数红线）以及 .audit 自动 GC。",
   "author": {
     "name": "Mengren Studio (adapted from Lauren Tan pstack)"
   },
-  "homepage": "https://github.com/cursor/plugins/tree/main/pstack",
-  "repository": "https://github.com/cursor/plugins",
+  "homepage": "https://github.com/longpeng1413/mengren-ai-master-studio",
+  "repository": "https://github.com/longpeng1413/mengren-ai-master-studio",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "帮我把这个需求做成稳定好用的功能，按 Quick 日常单端稳健档跑完真窗截图与零乱码质检再交给我验收",

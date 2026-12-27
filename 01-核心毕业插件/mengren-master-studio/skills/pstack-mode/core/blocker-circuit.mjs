@@ -24,8 +24,8 @@ import {
   scrubText,
   sha256Text,
 } from './fs-safety.mjs';
-import { CANONICAL_SUBAGENT_ROLES } from './collab-ledger.mjs';
-import { extractEarlyStopIdentity } from './shell-parse.mjs';
+import { CANONICAL_SUBAGENT_ROLES, recordGateDecisionEvent } from './collab-ledger.mjs';
+import { extractEarlyStopIdentity, spawnCommandCrossPlatform } from './shell-parse.mjs';
 import { isBuildGeneratedPath } from './fingerprint.mjs';
 import { detectProjectRealPlatforms, detectRealPlatformFromPath } from './surface.mjs';
 import {
@@ -2184,6 +2184,8 @@ export function updateSessionHealthAndMaybeWriteHandoff({
   };
 }
 
+const WEAK_RECOVER_BIN_RE = /^(?:true|:|echo|printf|write-output|rem|exit)$/i;
+
 export function recoverCorruptStudioState({ workspaceDir, confirmOwner = '', verifyCmd = '', verifyArgs = [] } = {}) {
   const root = resolve(workspaceDir || process.cwd());
   const reason = String(confirmOwner || '').trim();
@@ -2195,22 +2197,37 @@ export function recoverCorruptStudioState({ workspaceDir, confirmOwner = '', ver
     };
   }
 
-  if (verifyCmd) {
-    const run = spawnSync(verifyCmd, Array.isArray(verifyArgs) ? verifyArgs : [], {
-      cwd: root,
-      encoding: 'utf8',
-      windowsHide: true,
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 300_000,
-    });
-    if (run.status !== 0 || run.error) {
-      return {
-        ok: false,
-        code: 'RECOVER_VERIFY_FAILED',
-        exitCode: run.status ?? 1,
-        reason: `恢复前验收命令执行失败: ${run.error?.message || `exit=${run.status}`}`,
-      };
-    }
+  const trimmedCmd = String(verifyCmd || '').trim();
+  const cmdBase = basename(trimmedCmd.replace(/^["']|["']$/g, '')).replace(/\.(?:exe|cmd|bat)$/i, '');
+  if (!trimmedCmd) {
+    return {
+      ok: false,
+      code: 'RECOVER_VERIFY_CMD_REQUIRED',
+      reason: 'recover-state 必须通过 --cmd 指定并真实跑通项目验收/测试命令后才允许重置受损或篡改状态',
+    };
+  }
+  if (WEAK_RECOVER_BIN_RE.test(cmdBase)) {
+    return {
+      ok: false,
+      code: 'RECOVER_WEAK_VERIFY_CMD',
+      reason: `recover-state 拒绝空壳命令 (${trimmedCmd})，必须执行真实测试或全功能验收机器人`,
+    };
+  }
+
+  const run = spawnCommandCrossPlatform(trimmedCmd, Array.isArray(verifyArgs) ? verifyArgs : [], {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 300_000,
+  });
+  if (run.status !== 0 || run.error) {
+    return {
+      ok: false,
+      code: 'RECOVER_VERIFY_FAILED',
+      exitCode: run.status ?? 1,
+      reason: `恢复前验收命令执行失败: ${run.error?.message || `exit=${run.status}`}`,
+    };
   }
 
   const auditDir = join(root, '.audit');
@@ -2271,6 +2288,22 @@ export function recoverCorruptStudioState({ workspaceDir, confirmOwner = '', ver
   state.snapshotTamperDetected = null;
   state.lastGreenClearedAt = Date.now();
   saveGateState(statePath, state);
+  try {
+    recordGateDecisionEvent(root, {
+      from: 'pstack-mode',
+      to: 'studio-engine.mjs',
+      agent: 'studio-engine.mjs',
+      task: 'recover-state',
+      badge: '🛠️ 状态恢复',
+      title: '经老板确认与验收重跑恢复受损门禁状态',
+      message: `老板确认说明: ${scrubText(reason)}\n归档文件: ${archived.join(', ') || '(无)'}`,
+      decision: `recover-state 恢复完成 (${scrubText(reason)})`,
+      diff: archived.join(', ') || '-',
+      verificationCmd: [trimmedCmd, ...(Array.isArray(verifyArgs) ? verifyArgs : [])].join(' '),
+      result: 'RECOVERED',
+      conclusion: 'RECOVERED',
+    });
+  } catch {}
   try {
     recordTrustedProtectedSnapshot(root);
   } catch {}

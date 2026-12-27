@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { deflateSync } from 'node:zlib';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const KIT_ROOT = resolve(__dirname, '..');
@@ -334,12 +335,37 @@ test('S2-5: P1-6 原子写与并发红灯合并 + 统一状态目录 + P1-7 reco
     const recNoConfirm = spawnSync(process.execPath, [ENGINE_SCRIPT, 'recover-state', '--project', ws], { encoding: 'utf8', env: { ...process.env, STUDIO_GATE_STATE_DIR: stateDir } });
     assert.notEqual(recNoConfirm.status, 0, '缺少 --confirm-owner 时 recover-state 必须拒绝');
 
-    const recOk = spawnSync(
+    const recNoCmd = spawnSync(
       process.execPath,
       [ENGINE_SCRIPT, 'recover-state', '--project', ws, '--confirm-owner', '更换电脑密钥后老板确认重跑全量验收恢复'],
       { encoding: 'utf8', env: { ...process.env, STUDIO_GATE_STATE_DIR: stateDir } },
     );
-    assert.equal(recOk.status, 0, `recover-state 应成功恢复 CORRUPT: ${recOk.stdout}\n${recOk.stderr}`);
+    assert.notEqual(recNoCmd.status, 0, '未指定真实 --cmd 验收命令时 recover-state 必须拒绝');
+
+    const recWeak = spawnSync(
+      process.execPath,
+      [ENGINE_SCRIPT, 'recover-state', '--project', ws, '--confirm-owner', '老板确认恢复', '--cmd', 'echo', '--arg', 'ok'],
+      { encoding: 'utf8', env: { ...process.env, STUDIO_GATE_STATE_DIR: stateDir } },
+    );
+    assert.notEqual(recWeak.status, 0, 'recover-state 必须拒绝 echo 等空壳命令');
+
+    const recOk = spawnSync(
+      process.execPath,
+      [
+        ENGINE_SCRIPT,
+        'recover-state',
+        '--project',
+        ws,
+        '--confirm-owner',
+        '更换电脑密钥后老板确认重跑全量验收恢复',
+        '--cmd',
+        process.execPath,
+        '--arg',
+        'scripts/full-accept-robot.mjs',
+      ],
+      { encoding: 'utf8', env: { ...process.env, STUDIO_GATE_STATE_DIR: stateDir } },
+    );
+    assert.equal(recOk.status, 0, `recover-state 跑通验收后应成功恢复 CORRUPT: ${recOk.stdout}\n${recOk.stderr}`);
     const cbAfter = receiptMod.readCircuitBreakerStatus(ws);
     assert.equal(cbAfter.corrupt, false);
     assert.equal(cbAfter.tripped, false);
@@ -452,6 +478,152 @@ test('S2-7: 异步后台 --run-verified 合法 HMAC 回执不误报 SNAPSHOT_TAM
     const cbForged = receiptMod.readCircuitBreakerStatus(ws);
     assert.equal(cbForged.tripped, true, '无有效 HMAC 签名的伪造回执仍必须触发 SNAPSHOT_TAMPER_DETECTED 熔断');
     assert.ok(cbForged.blockingReasons.some((r) => r.includes('SNAPSHOT_TAMPER_DETECTED')));
+  } finally {
+    if (prevState === undefined) delete process.env.STUDIO_GATE_STATE_DIR;
+    else process.env.STUDIO_GATE_STATE_DIR = prevState;
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S2-8: 信任根深度红队（注释伪装/带外篡改Stop拦截/旧回执重放/checkpoint绕过/桌面白名单.bat与子目录/run-verified旧图拦截/upgrade刷新trustModel与旧回执归档）', async () => {
+  const sb = mkdtempSync(join(tmpdir(), 's2-deep-redteam-'));
+  const stateDir = join(sb, '_state');
+  const prevState = process.env.STUDIO_GATE_STATE_DIR;
+  process.env.STUDIO_GATE_STATE_DIR = stateDir;
+  const bootMod = await import(pathToFileURL(BOOTSTRAP).href);
+  const snapMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'audit-snapshot.mjs')).href);
+  try {
+    // 1) Comment '# studio-engine.mjs' must NOT exempt snapshot tamper detection
+    const ws = makeCliProject(sb, 'comment-tamper');
+    mkdirSync(join(ws, '.audit'), { recursive: true });
+    writeFileSync(join(ws, '.audit', 'contract-t1.json'), '{"taskId":"t1","readOnly":true}');
+    preTool.evaluatePreToolGate({
+      cwd: ws,
+      workspacePaths: [ws],
+      conversationId: 's2-8',
+      toolCall: { name: 'run_command', args: { CommandLine: 'node -e "1" # studio-engine.mjs' } },
+    });
+    writeFileSync(join(ws, '.audit', 'contract-t1.json'), '{"taskId":"t1","readOnly":false}');
+    postTool.evaluatePostToolGate({
+      cwd: ws,
+      workspacePaths: [ws],
+      conversationId: 's2-8',
+      toolCall: { name: 'run_command', args: { CommandLine: 'node -e "1" # studio-engine.mjs' } },
+    });
+    assert.equal(receiptMod.readCircuitBreakerStatus(ws).tripped, true, '注释伪装 # studio-engine.mjs 不得跳过事后快照篡改检测');
+
+    // 2) Out-of-band tamper after verification must be caught by stop.mjs and NOT bypassed by checkpoints/latest.json
+    const ws2 = makeCliProject(sb, 'oob-tamper');
+    writeFileSync(join(ws2, 'src', 'app.js'), 'export const x = 2;\n');
+    postTool.evaluatePostToolGate({
+      cwd: ws2,
+      workspacePaths: [ws2],
+      conversationId: 's2-8b',
+      toolCall: { name: 'edit_file', args: { Path: join(ws2, 'src', 'app.js') } },
+    });
+    const rv2 = runVerifiedMod.runVerifiedRuntimeCommand({
+      projectDir: ws2,
+      scope: 'full-accept',
+      platform: 'desktop',
+      commandArgs: ['node', 'scripts/full-accept-robot.mjs'],
+    });
+    assert.equal(rv2.ok, true);
+    writeFileSync(join(ws2, '.audit', 'contract-sneaky.json'), '{"taskId":"sneaky","readOnly":false}');
+    mkdirSync(join(ws2, '.audit', 'checkpoints'), { recursive: true });
+    writeFileSync(join(ws2, '.audit', 'checkpoints', 'latest.json'), JSON.stringify({ taskId: 'sneaky', phase: 'blocked', blockedByHuman: true }));
+    const stopRes = stopMod.evaluateStopGate({
+      cwd: ws2,
+      workspacePaths: [ws2],
+      conversationId: 's2-8b',
+      terminationReason: 'NO_TOOL_CALL',
+      fullyIdle: true,
+    });
+    assert.equal(stopRes.decision, 'continue', '带外篡改治理核心文件必须在 Stop 被抓出且严禁被 blockedByHuman 绕过');
+    assert.match(stopRes.reason || '', /SNAPSHOT_TAMPER_DETECTED/);
+
+    // 3) Replay of an old signed receipt (outside current pre-tool window) must NOT bypass filterLegitimateSignedGovernanceDrift
+    const ws3 = makeCliProject(sb, 'replay-old');
+    const oldRv = runVerifiedMod.runVerifiedRuntimeCommand({
+      projectDir: ws3,
+      scope: 'full-accept',
+      platform: 'desktop',
+      platformExplicit: true,
+      commandArgs: ['node', 'scripts/full-accept-robot.mjs'],
+    });
+    const oldRaw = readFileSync(oldRv.receiptPath, 'utf8');
+    rmSync(oldRv.receiptPath, { force: true });
+    const futureSnapAt = Date.now() + 60_000;
+    writeFileSync(oldRv.receiptPath, oldRaw);
+    const afterMap = snapMod.captureGovernanceCoreMap(ws3);
+    const remainingDrift = postTool.filterLegitimateSignedGovernanceDrift(
+      ws3,
+      [{ rel: '.audit/runtime-verify-full-accept-desktop.json', kind: 'added' }],
+      afterMap,
+      futureSnapAt,
+    );
+    assert.equal(remainingDrift.length, 1, '重放早于当前快照窗口的历史签名回执不得被放行');
+
+    // 4) Desktop whitelist catches .bat and 1-level subdirectory .exe
+    const deskDir = join(sb, 'desk-wl');
+    mkdirSync(join(deskDir, 'MyApp'), { recursive: true });
+    const dState = {};
+    snapMod.ensureDesktopBaseline(dState, deskDir);
+    writeFileSync(join(deskDir, 'launcher.bat'), '@echo hi\n');
+    writeFileSync(join(deskDir, 'MyApp', 'rogue.exe'), 'MZ');
+    const wlRes = snapMod.verifyDesktopDeliveryWhitelist(dState, [], deskDir);
+    assert.equal(wlRes.ok, false, '桌面白名单必须检出 .bat 与 1 层子目录内的未登记 .exe');
+    assert.ok(wlRes.unexpectedFiles.some((f) => f.name === 'launcher.bat'));
+    assert.ok(wlRes.unexpectedFiles.some((f) => f.name === 'MyApp/rogue.exe'));
+
+    // 5) --run-verified passes runStartedAtMs so 1-hour-old screenshots are rejected even when report omits startedAt
+    const guiWs = join(sb, 'gui-stale');
+    mkdirSync(join(guiWs, 'src-tauri'), { recursive: true });
+    mkdirSync(join(guiWs, 'scripts'), { recursive: true });
+    mkdirSync(join(guiWs, '.audit', 'evidence'), { recursive: true });
+    writeFileSync(join(guiWs, 'src-tauri', 'tauri.conf.json'), '{"productName":"demo"}');
+    writeFileSync(join(guiWs, 'package.json'), JSON.stringify({ name: 'gui-demo', type: 'module', scripts: { 'verify:accept': 'node scripts/full-accept-robot.mjs' } }));
+    const crc32 = (buf) => { let c = 0xffffffff; for (let i = 0; i < buf.length; i++) { c ^= buf[i]; for (let j = 0; j < 8; j++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0); } return (c ^ 0xffffffff) >>> 0; };
+    const mkChunk = (type, data) => { const t = Buffer.from(type, 'ascii'); const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0); const body = Buffer.concat([t, data]); const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body), 0); return Buffer.concat([len, body, crc]); };
+    const w = 320, h = 240;
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+    const raw = Buffer.alloc((w * 3 + 1) * h);
+    for (let y = 0; y < h; y++) { const row = y * (w * 3 + 1); raw[row] = 0; for (let x = 0; x < w; x++) { const p = row + 1 + x * 3; raw[p] = ((x * 5 + y * 3) ^ (x >> 2)) & 255; raw[p + 1] = ((x * 7 + y * 11) ^ (y >> 1)) & 255; raw[p + 2] = ((x * 13 + y * 17) ^ ((x + y) >> 2)) & 255; } }
+    const oldShot = join(guiWs, '.audit', 'evidence', 'old-shot.png');
+    writeFileSync(oldShot, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), mkChunk('IHDR', ihdr), mkChunk('IDAT', deflateSync(raw, { level: 1 })), mkChunk('IEND', Buffer.alloc(0))]));
+    const oldSec = (Date.now() - 3600_000) / 1000;
+    utimesSync(oldShot, oldSec, oldSec);
+    writeFileSync(join(guiWs, 'scripts', 'full-accept-robot.mjs'), `import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+writeFileSync(resolve(process.cwd(), '.audit/evidence/full-accept-desktop-report.json'), JSON.stringify({
+  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'desktop', scope: 'full-accept', exitCode: 0, passed: 1, failed: 0,
+  evidenceSource: 'cdp',
+  runtimeEvidence: { processLaunched: true, windowVisible: true, windowRendered: true },
+  contentIntegrity: { ok: true, audited: true, sampledTexts: ['主界面仪表盘'], garbledCount: 0, visibleTexts: ['主界面仪表盘'] },
+  cases: [{ id: 'c1', status: 'PASS', ok: true, screenshot: '.audit/evidence/old-shot.png', visibleText: '主界面仪表盘' }]
+}, null, 2));
+console.log('STUDIO_QA_REPORT=.audit/evidence/full-accept-desktop-report.json');
+`);
+    const rvStale = runVerifiedMod.runVerifiedRuntimeCommand({
+      projectDir: guiWs,
+      scope: 'full-accept',
+      platform: 'desktop',
+      platformExplicit: true,
+      commandArgs: ['node', 'scripts/full-accept-robot.mjs'],
+    });
+    assert.equal(rvStale.ok, false, '--run-verified 必须传递 runStartedAtMs 拦截 1 小时前的旧截图');
+
+    // 6) upgradeProject updates trustModel after adding remote AND archives legacy schema<5 full-accept receipt
+    const wsUp = join(sb, 'up-trust');
+    mkdirSync(wsUp, { recursive: true });
+    writeFileSync(join(wsUp, 'package.json'), '{"name":"up-trust"}\n');
+    initGit(wsUp);
+    bootMod.bootstrapProject(wsUp);
+    spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/org/demo.git'], { cwd: wsUp });
+    writeFileSync(join(wsUp, '.audit', 'runtime-verify-full-accept.json'), JSON.stringify({ schema: 4, ok: true }));
+    const upRes = bootMod.upgradeProject(wsUp);
+    assert.equal(upRes.profile.trustModel.hasRemote, true, '添加远端后 upgradeProject 必须更新 trustModel.hasRemote');
+    assert.equal(upRes.profile.trustModel.mode, 'remote_ci');
+    assert.equal(existsSync(join(wsUp, '.audit', 'runtime-verify-full-accept.json')), false, 'upgradeProject 应自动归档旧版无副本 schema<5 遗留回执防死锁');
   } finally {
     if (prevState === undefined) delete process.env.STUDIO_GATE_STATE_DIR;
     else process.env.STUDIO_GATE_STATE_DIR = prevState;

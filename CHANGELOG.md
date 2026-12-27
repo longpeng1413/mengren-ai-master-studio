@@ -2,13 +2,13 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
-## [v3.0.0] - 2026-12-27（五阶段系统级整改收口：P0 安全热修 + 分层信任根与服务端 CI 终审 + 通用内核零垂类词与 Profile 剥离 + 按事件动态加载与 50MB 流式增量性能优化 + Prettier/gzip 字节预算与 `.audit` GC 及无损首备回滚，核心基线 `9059aa42f144`）
+## [v3.0.0] - 2026-12-27（五阶段系统级整改收口：P0 安全热修 + 分层信任根与服务端 CI 终审 + 通用内核零垂类词与 Profile 剥离 + 按事件动态加载与 50MB 流式增量性能优化 + Prettier/gzip 字节预算与 `.audit` GC 及无损首备回滚，核心基线 `9c6347349126`）
 
 ### 核心插件基线重签（61 文件纯 LF · 官方回归 87/87 全绿 · 微内核 gzip 预算 `<= 320 KB`）
 - **核心目录标准化**：将 `01-核心毕业插件-<shortId>/` 固定为 `01-核心毕业插件/`，配合 `scripts/rebaseline.mjs` 与 `package.json` 单源版本号自动重签，彻底消除每次发版目录改名。
 - **核心插件基线**：
-  - 整树 SHA-256：`9059aa42f14413c6d477d2c7711a65a78095db61103e07be83ac1d37391faed9`（短指纹 `9059aa42f144`）
-  - 核心引擎 `studio-engine.mjs` SHA-256：`f9b24e9bf27fa3ca1efca28bafc99968fd926fc2b1e086cd237680eed7a3c4c2`
+  - 整树 SHA-256：`9c63473491265f9df4deb18c06aac430780db4e666411fcf7690c61cf4157d53`（短指纹 `9c6347349126`）
+  - 核心引擎 `studio-engine.mjs` SHA-256：`1e23803c959f4f095a31f4a3738e8960f8467339f407563cc65e48af29d2e850`
   - 新增 5 套端到端阶段测试套件（`stage1-p0-security` / `stage2-trust-root` / `stage3-low-false-positive-and-profiles` / `stage4-performance` / `stage5-simplification-and-gc`），全仓所有测试 0 skip 全绿。
 
 ### 阶段 1 · P0 安全加固与隐私零豁免

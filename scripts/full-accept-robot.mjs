@@ -1845,7 +1845,7 @@ console.log('STUDIO_QA_REPORT=' + outRel);
           '--option', 'A:先切换本地离线夹具继续验证',
           '--option', 'B:等待外部联调端口恢复后再复测',
         ],
-        { collector: subprocesses },
+        { env: gateEnv, collector: subprocesses },
       );
       const reportBlockerRun = execSubprocess(
         process.execPath,
@@ -1859,7 +1859,7 @@ console.log('STUDIO_QA_REPORT=' + outRel);
           '--option', 'A:先切换本地离线夹具继续验证',
           '--option', 'B:等待外部联调端口恢复后再复测',
         ],
-        { collector: subprocesses },
+        { env: gateEnv, collector: subprocesses },
       );
       const pauseResults = [];
       for (let i = 0; i < 3; i++) {

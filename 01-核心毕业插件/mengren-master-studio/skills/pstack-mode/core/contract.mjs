@@ -1608,6 +1608,9 @@ export function saveStudioCheckpoint({
   };
   atomicWriteJson(lc.abs, record);
   appendFileSync(hc.abs, `${JSON.stringify(record)}\n`, 'utf8');
+  try {
+    recordTrustedProtectedSnapshot(root);
+  } catch {}
   return { latestPath: lc.abs, record };
 }
 

@@ -359,7 +359,7 @@ export function summarizeWorkspace(ws, opts = {}) {
         if (readiness.status === 'READY' && readiness.validEntries.length > 0) {
           suiteText = `；全功能测试机器人(必跑): ${readiness.validEntries.join(' / ')}`;
         } else if (readiness.status === 'MISSING_ROBOT') {
-          suiteText = `；🚫 缺少全功能检测机器人：打包/发版/装机/投桌面已物理锁死（缺失端: ${readiness.missingPlatforms.join(', ')}）`;
+          suiteText = `；🚫 缺少全功能检测机器人：打包/发版/装机/投桌面已由门禁护栏拦截（缺失端: ${readiness.missingPlatforms.join(', ')}）`;
         } else {
           const fullSuites = discoverFullAcceptSuites(root, p);
           if (fullSuites.length > 0) suiteText = `；全功能测试机器人(必跑): ${fullSuites.join(' / ')}`;

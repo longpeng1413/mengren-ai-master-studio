@@ -1058,7 +1058,8 @@ export function isLiveInstallOrDeployCommand(cmd, workspaceDir = '', _depth = 0)
   return { hit: false, kind: null, platforms: [] };
 }
 
-export function isCircuitBreakerBlockedGitOrGh(cmd) {
+export function isCircuitBreakerBlockedGitOrGh(cmd, workspaceDir = '', profile = null, _depth = 0) {
+  if (_depth > 2) return { blocked: false };
   for (const seg of getUnwrappedSegments(cmd)) {
     const head = extractSegmentHead(seg);
     if (!head.firstWord) continue;
@@ -1098,6 +1099,12 @@ export function isCircuitBreakerBlockedGitOrGh(cmd) {
       if (nonFlag[0] === 'release' && ['create', 'upload', 'edit', 'delete'].includes(nonFlag[1])) {
         return { blocked: true, rule: 'CIRCUIT_BREAKER_BLOCKS_GH_RELEASE', label: `gh release ${nonFlag[1]}` };
       }
+    }
+
+    const indirect = extractIndirectExecCommandsFromSegment(seg, workspaceDir, profile);
+    for (const subCmd of indirect.commands) {
+      const nested = isCircuitBreakerBlockedGitOrGh(subCmd, workspaceDir, profile, _depth + 1);
+      if (nested.blocked) return nested;
     }
   }
   return { blocked: false };
@@ -1180,20 +1187,20 @@ export function extractIndirectExecCommandsFromSegment(seg, workspaceDir = '', p
   }
 
   const scriptRel = extractScriptPathFromSingleSegment(seg);
-  if (!scriptRel || !workspaceDir) return { commands: [], scriptPath: null };
+  if (!scriptRel) return { commands: [], scriptPath: null };
 
   const normBase = basename(scriptRel).toLowerCase();
   if (
-    /^(?:studio-engine|studio-delivery-gate-hook|studio-session-start-hook|studio-pre-tool-guard|studio-universal-guard|verify-install|install|install-universal|update|uninstall|audit-projects|bootstrap-batch|sync-docs-manual|rebaseline)\.mjs$/i.test(normBase) ||
-    /\.(?:test|spec)\.[a-z0-9]+$/i.test(normBase)
+    /^(?:studio-engine|studio-delivery-gate-hook|studio-session-start-hook|studio-pre-tool-guard|studio-universal-guard|verify-install|install|install-universal|update|uninstall|audit-projects|bootstrap-batch|sync-docs-manual|rebaseline)\.mjs$/i.test(normBase)
   ) {
     return { commands: [], scriptPath: null };
   }
 
-  const absPath = isAbsolute(scriptRel) ? resolve(scriptRel) : resolve(workspaceDir, scriptRel);
-  const relFromWs = relative(resolve(workspaceDir), absPath).replace(/\\/g, '/');
-  if (relFromWs.startsWith('..') || isAbsolute(relFromWs)) return { commands: [], scriptPath: null };
-  if (/^(?:tests?|__tests__|e2e|qa)\//i.test(relFromWs)) return { commands: [], scriptPath: null };
+  const baseDir = workspaceDir ? resolve(workspaceDir) : process.cwd();
+  const absPath = isAbsolute(scriptRel) ? resolve(scriptRel) : resolve(baseDir, scriptRel);
+  if (isExcludedOrPrivatePath(baseDir, absPath, profile?.excludedSensitivePaths || [])) {
+    return { commands: [], scriptPath: null };
+  }
   const registeredRobots = collectRobotConfigEntries(profile).map((e) => e.cmd.toLowerCase());
   if (registeredRobots.some((r) => r.includes(normBase))) return { commands: [], scriptPath: null };
   if (SCRIPTS_ROBOT_FILE_RE.test(normBase)) return { commands: [], scriptPath: null };

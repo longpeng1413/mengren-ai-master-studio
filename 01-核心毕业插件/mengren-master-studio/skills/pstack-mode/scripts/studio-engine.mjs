@@ -223,7 +223,7 @@ const CMD_USAGE = {
     'report-blocker --project <dir> --category <cat> --summary <txt> --evidence <txt> --option "A:..." --option "B:..."',
   'sweep-zombies': 'sweep-zombies --project <dir> [--dry-run] [--threshold-ms <n>]',
   lessons: 'lessons --project <dir> [--limit <n>] [--format session]',
-  'recover-state': 'recover-state --project <dir> --confirm-owner "<原因>" [--cmd <verifyCmd> --arg <arg>]',
+  'recover-state': 'recover-state --project <dir> --confirm-owner "<原因>" --cmd <verifyCmd> [--arg <arg>]',
   gc: 'gc --project <dir> [--retention-days 7] [--keep-recent-tasks 8] [--max-log-bytes 262144] [--include-rework] [--dry-run]',
 };
 

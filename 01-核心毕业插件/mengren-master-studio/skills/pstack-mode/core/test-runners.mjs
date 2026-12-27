@@ -1364,6 +1364,9 @@ export function freezeAndVerifyCandidate({
   mkdirSync(auditDir, { recursive: true });
   const failVerify = (p) => {
     invalidateTaskVerifyPass(auditDir, taskId, p.code, failureKey, { stage: p.stage });
+    try {
+      recordTrustedProtectedSnapshot(root);
+    } catch {}
     return p;
   };
 
@@ -1775,6 +1778,9 @@ export function freezeAndVerifyCandidate({
       manifestSha256,
       frozenFiles,
     });
+    try {
+      recordTrustedProtectedSnapshot(root);
+    } catch {}
     return {
       ok: true,
       code: allowPartialDebug ? 'PARTIAL_DEBUG_VERIFIED' : 'SINGLE_COMMAND_FROZEN_NO_CONTRACT',

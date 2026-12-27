@@ -10,7 +10,7 @@ import {
   stripHooksJsonKey,
   syncDirectoryExact,
 } from './lib/kit-utils.mjs';
-import { runUniversalInstaller } from './install-universal.mjs';
+import { runUniversalInstaller, SUPPORTED_TARGETS } from './install-universal.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
@@ -104,7 +104,18 @@ export function restoreFromBackup({ backupDir, targetHome, kitRoot = KIT_ROOT } 
       }
     }
   } catch {}
-  return { ok: true, mode: 'restore-backup', backupDir: chosenBackup, restored };
+  let multiAiUninstall = null;
+  try {
+    const nonAntigravityTargets = SUPPORTED_TARGETS.filter((t) => t !== 'antigravity').join(',');
+    multiAiUninstall = runUniversalInstaller({
+      action: 'uninstall',
+      target: nonAntigravityTargets,
+      homeDir: paths.homeDir,
+    });
+  } catch (err) {
+    multiAiUninstall = { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  return { ok: true, mode: 'restore-backup', backupDir: chosenBackup, restored, multiAiUninstall };
 }
 
 export function runUninstall({ kitRoot = KIT_ROOT, targetHome, restoreBackup = false, backupDir } = {}) {

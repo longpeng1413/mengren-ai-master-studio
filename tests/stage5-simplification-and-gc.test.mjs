@@ -59,9 +59,12 @@ test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻�
   assert.equal(forbiddenAbsRe.test(lifecycleMd), false, 'studio-lifecycle-and-bootstrap.md 不得包含绝对化宣传用语');
 });
 
-test('S5-2: P1-5 指纹分类（src/automation/pay.ts 归产品码、规则/技能 .md 不跳过验证）+ P1-8 Stop 分类计数', () => {
+test('S5-2: P1-5 指纹分类（src/automation、src/build、src/dist 归产品码、规则/技能 .md 不跳过验证）+ P1-8 Stop 分类计数', () => {
   assert.equal(fpMod.classifyFileLayer('src/automation/pay.ts').layer, 'product_code', 'src/automation/pay.ts 不得误归测试脚本');
   assert.equal(fpMod.classifyFileLayer('src/qa/billing.ts').layer, 'product_code', 'src/qa/billing.ts 不得误归测试脚本');
+  assert.equal(fpMod.classifyFileLayer('src/build/pay.ts').layer, 'product_code', 'src/build/pay.ts 不得被误判为构建缓存');
+  assert.equal(fpMod.classifyFileLayer('src/dist/util.ts').layer, 'product_code', 'src/dist/util.ts 不得被误判为构建缓存');
+  assert.equal(fpMod.classifyFileLayer('dist/bundle.js').layer, 'ignored', '根级 dist/ 仍归忽略层');
   assert.equal(fpMod.classifyFileLayer('tests/unit.test.mjs').layer, 'test_script', '根级 tests/ 仍归测试脚本');
   assert.equal(fpMod.classifyFileLayer('AGENTS.md').layer, 'product_code', 'AGENTS.md 规则文件必须归行为层');
   assert.equal(fpMod.classifyFileLayer('skills/pstack-mode/SKILL.md').layer, 'product_code', 'SKILL.md 必须归行为层');
@@ -79,14 +82,24 @@ test('S5-2: P1-5 指纹分类（src/automation/pay.ts 归产品码、规则/技�
     const prevStateDir = process.env.STUDIO_GATE_STATE_DIR;
     process.env.STUDIO_GATE_STATE_DIR = stateDir;
     try {
+      const stopSt = { stopBlockCount: 0, lastStopBlockFingerprint: null };
       const r1 = stopMod.evaluateNonIdleStop(
         { lastAssistantMessage: '已完成全部交付验收，耗时 101ms' },
-        { stopBlockCount: 0, lastStopBlockFingerprint: null },
+        stopSt,
+        ws,
+        { productCodeDigest: 'abc' },
+        null,
+      );
+      const r2 = stopMod.evaluateNonIdleStop(
+        { lastAssistantMessage: '已完成全部交付验收，耗时 202ms' },
+        stopSt,
         ws,
         { productCodeDigest: 'abc' },
         null,
       );
       assert.equal(r1.decision, 'continue');
+      assert.equal(r2.decision, 'continue');
+      assert.equal(stopSt.stopBlockCount, 2, '同类不同数字描述的 blocker 必须累加 stopBlockCount');
     } finally {
       if (prevStateDir === undefined) delete process.env.STUDIO_GATE_STATE_DIR;
       else process.env.STUDIO_GATE_STATE_DIR = prevStateDir;
@@ -215,6 +228,33 @@ test('S5-4: P2 边界 Bug 回归（taskId 防路径穿越 + lease ttlMs/崩溃�
     });
     assert.equal(noiseLesson.ok, false, '仅含 .audit 文件改动不得沉淀噪声经验卡');
     assert.equal(noiseLesson.reason, 'NO_BUSINESS_FILES_MUTATED');
+
+    const missingFileLesson = lessonsMod.recordAutoLessonOnRecovery({
+      workspaceDir: ws,
+      platform: 'desktop',
+      failureRecord: { symptom: 'real test fail' },
+      mutatedFiles: ['deleted-dir/nonexistent.mjs'],
+    });
+    assert.equal(missingFileLesson.ok, false, '引用当前仓库不存在的文件时不得沉淀经验卡');
+    assert.equal(missingFileLesson.reason, 'NO_EXISTING_REPO_FILES');
+
+    const canceledLesson = lessonsMod.recordAutoLessonOnRecovery({
+      workspaceDir: ws,
+      platform: 'desktop',
+      failureRecord: { symptom: 'context canceled' },
+      mutatedFiles: ['src/a.mjs'],
+    });
+    assert.equal(canceledLesson.ok, false, 'context canceled 瞬时噪声不得沉淀经验卡');
+
+    const goodLesson = lessonsMod.recordAutoLessonOnRecovery({
+      workspaceDir: ws,
+      platform: 'desktop',
+      failureRecord: { symptom: 'AssertionError expected 1 got 2' },
+      mutatedFiles: ['src/a.mjs'],
+    });
+    assert.equal(goodLesson.ok, true);
+    const fmt = lessonsMod.formatLessonsForSessionStart(ws, 5);
+    assert.doesNotMatch(fmt, /\[desktop\]\[desktop\]/, 'SessionStart 经验卡不得出现重复平台前缀');
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }
@@ -278,6 +318,31 @@ test('S5-5: P1-14 安装器「装 → 更新 → 更新 → 回滚」回到原�
     assert.equal(r5.status, 0, `带 multi-ai 安装失败: ${r5.stderr}`);
     assert.equal(existsSync(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs')), true);
     assert.equal(existsSync(join(claudeDir, '.studio-pre-multi-backup', 'settings.json')), true, 'install-universal 必须自动备份宿主配置');
+
+    const installedState = JSON.parse(readFileSync(join(fakeHome, '.gemini', 'antigravity', 'studio-portable-install.json'), 'utf8'));
+    assert.equal(installedState.pluginShortId, installedState.studioVersion, '安装状态必须同步写入 pluginShortId 与 studioVersion');
+    const bootGlobalRes = spawnSync(
+      process.execPath,
+      ['-e', `import('${pathToFileURL(join(geminiCfg, 'tools', 'studio-project-bootstrap.mjs')).href}').then(m => console.log(m.resolveCurrentStudioBaselineId()))`],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(bootGlobalRes.status, 0, bootGlobalRes.stderr);
+    assert.equal(bootGlobalRes.stdout.trim(), installedState.studioVersion, '全局 bootstrap 必须读到最新安装基线而非旧硬编码');
+
+    const rRollbackMulti = spawnSync(process.execPath, [uninstallScript, '--restore-backup', '--target-home', fakeHome], {
+      cwd: KIT_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(rRollbackMulti.status, 0, `回滚失败: ${rRollbackMulti.stderr}`);
+    assert.equal(existsSync(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs')), false, 'restore-backup 回滚也必须级联清理 Claude 多平台钩子');
+
+    const r5b = spawnSync(process.execPath, [installScript, '--core-only', '--yes', '--sync-multi-ai', '--skip-tests', '--target-home', fakeHome], {
+      cwd: KIT_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(r5b.status, 0, `二次带 multi-ai 安装失败: ${r5b.stderr}`);
 
     const r6 = spawnSync(process.execPath, [uninstallScript, '--target-home', fakeHome], {
       cwd: KIT_ROOT,

@@ -28,6 +28,7 @@ import {
   sha256Text,
 } from './fs-safety.mjs';
 import { appendManualLessonCard } from './lessons.mjs';
+import { recordTrustedProtectedSnapshot } from './audit-snapshot.mjs';
 import {
   auditQaReport,
   classifyAcceptanceCommand,
@@ -2178,6 +2179,9 @@ export function evaluateTaskDelivery({
       }
     } catch {}
   }
+  try {
+    recordTrustedProtectedSnapshot(root);
+  } catch {}
   return { ok: true, code: 'DELIVERY_QUALIFIED', deliveryReportPath, ...deliveryDoc };
 }
 
@@ -2516,6 +2520,9 @@ export function runAutonomousTaskCycle({
         lastFailedAt: new Date().toISOString(),
       };
       atomicWriteJson(bp, br);
+      try {
+        recordTrustedProtectedSnapshot(root);
+      } catch {}
       if (strikes >= 2) {
         markPass({
           deliveryBlockedCode: 'TWO_STRIKE_PREMISE_CHECK_REQUIRED',

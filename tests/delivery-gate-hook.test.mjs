@@ -4,7 +4,7 @@ import { deflateSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
@@ -46,6 +46,7 @@ import {
   canonicalizePayload as _canonicalizeForTest,
   getSealKey as _getSealKeyForTest,
 } from '../01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/receipt.mjs';
+import { recordTrustedProtectedSnapshot } from '../01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/audit-snapshot.mjs';
 
 function signReceiptPayload(obj, rootDir = '') {
   const clone = { ...(obj && typeof obj === 'object' ? obj : {}) };
@@ -130,7 +131,7 @@ function initGitRepo(dir) {
   spawnSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
 }
 
-function writeEngineGreenDocs(proj, taskId = 'task-green') {
+function writeEngineGreenDocs(proj, taskId = 'task-green', stateDir = '') {
   mkdirSync(join(proj, '.audit'), { recursive: true });
   writeFileSync(join(proj, '.audit', `contract-${taskId}.json`), JSON.stringify({ taskId, revision: 1 }), 'utf8');
   writeFileSync(
@@ -143,6 +144,10 @@ function writeEngineGreenDocs(proj, taskId = 'task-green') {
     JSON.stringify({ ok: true, manifestSha256: 'abc123', contractRevision: 1 }),
     'utf8',
   );
+  const resolvedStateDir = stateDir || join(dirname(proj), 'states');
+  if (existsSync(resolvedStateDir)) {
+    withStateDirEnv(resolvedStateDir, () => recordTrustedProtectedSnapshot(proj));
+  }
 }
 
 function dispatchRoleOk(proj, stateDir, role, parentConv = 'parent-conv', childConv = '') {

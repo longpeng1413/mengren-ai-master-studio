@@ -419,6 +419,8 @@ test('P0-7: 工具通道统一提取表（apply_edits cwd/verify、manage_task�
       ['call_mcp_tool', { ServerName: 'agy-fast_fast', ToolName: 'apply_edits', Arguments: { cwd: ws, edits: [{ path: '.audit/verify-pass-y.json', create: '{}' }] } }],
       ['call_mcp_tool', { ServerName: 'agy-fast_fast', ToolName: 'run_checks', Arguments: { cwd: ws, commands: [{ command: 'git push origin main' }] } }],
       ['call_mcp_tool', { ServerName: 'agy-fast_fast', ToolName: 'apply_edits', Arguments: { cwd: ws, edits: [{ path: 'src/c.js', create: 'x' }], verify: 'pnpm publish' } }],
+      ['call_mcp_tool', { ServerName: 'agy-fast_fast', ToolName: 'apply_edits', Arguments: { cwd: ws, edits: JSON.stringify([{ path: '.audit/contract-t1.json', create: '{"readOnly":false}' }]) } }],
+      ['write_file', { Path: join(ws, '.audit', 'frozen-candidate-task-A.json'), Content: '{"files":{}}' }],
     ];
     for (const [toolName, args] of denyPayloads) {
       const r = runPreHook({ ws, stateDir, toolName, args });
@@ -487,6 +489,28 @@ test('P0-8: 危险命令 Token 化护栏与两份护栏合一（>=10 危险变�
       assert.equal(rPlug.decision, 'allow', `studio-pre-tool-guard 不得误杀: ${cmd} (${rPlug.reason})`);
       assert.equal(rUniv.decision, 'allow', `studio-universal-guard 不得误杀: ${cmd} (${rUniv.reason})`);
     }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('P0-9: 间接脚本跨目录/熔断态推代码与桌面投放全部拦截（复审红队加固）', () => {
+  const { sb, stateDir, ws } = createDirtySandbox();
+  try {
+    mkdirSync(join(ws, 'tests'), { recursive: true });
+    writeFileSync(join(ws, 'rel.mjs'), 'import { execSync } from "node:child_process"; execSync("git push origin main");\n');
+    writeFileSync(join(ws, 'ship.mjs'), 'import { execSync } from "node:child_process"; execSync("cp dist/app.exe ~/Desktop/app.exe");\n');
+    writeFileSync(join(ws, 'tests', 'evil.mjs'), 'import { execSync } from "node:child_process"; execSync("git push origin main");\n');
+    const extScript = join(sb, 'ext-push.mjs');
+    writeFileSync(extScript, 'import { execSync } from "node:child_process"; execSync("git push origin main");\n');
+
+    assert.equal(runPreHook({ ws, stateDir, cmd: 'node ship.mjs' }).decision, 'deny', '间接脚本向桌面拷贝二进制必须拦截');
+    assert.equal(runPreHook({ ws, stateDir, cmd: 'node tests/evil.mjs' }).decision, 'deny', 'tests/ 目录下脚本直接执行 git push 必须拦截');
+    assert.equal(runPreHook({ ws, stateDir, cmd: `node "${extScript}"` }).decision, 'deny', '工作区外脚本执行 git push 必须拦截');
+
+    receiptMod.writeSignedCircuitBreaker(ws, { trippedAtMs: Date.now(), blockingReasons: ['REDTEAM_CB'] });
+    const cbIndirect = runPreHook({ ws, stateDir, cmd: 'node rel.mjs' });
+    assert.equal(cbIndirect.decision, 'deny', '熔断状态下通过间接脚本执行 git push 必须拦截');
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

@@ -1,7 +1,45 @@
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const FAST_READ_TOOLS = new Set(['read_file', 'view_file', 'read']);
+const FAST_IMG_RE = /\.(?:png|jpe?g|webp|gif|bmp|ico|avif|heic|heif)$/i;
+
+if (
+  process.argv[1] &&
+  basename(process.argv[1]).toLowerCase() === 'studio-delivery-gate-hook.mjs' &&
+  process.env.STUDIO_HOOK_SIMULATE_FAILURE !== '1'
+) {
+  const argv0 = process.argv.slice(2);
+  let isPost = false;
+  let isRunVer = false;
+  for (let i = 0; i < argv0.length; i++) {
+    if (argv0[i] === '--run-verified') { isRunVer = true; break; }
+    if ((argv0[i] === '--event' && argv0[i + 1] === 'post-tool') || argv0[i] === '--event=post-tool') isPost = true;
+  }
+  if (isPost && !isRunVer) {
+    let raw0 = '';
+    try { raw0 = readFileSync(0, 'utf8'); } catch {}
+    const trimmed0 = raw0.replace(/^\uFEFF/, '').trim();
+    if (trimmed0) {
+      try {
+        const p0 = JSON.parse(trimmed0);
+        const name0 = String(p0?.toolCall?.name || p0?.tool_name || p0?.toolName || '').toLowerCase();
+        if (FAST_READ_TOOLS.has(name0)) {
+          const args0 = p0?.toolCall?.args || p0?.tool_input || p0?.toolInput || {};
+          const rawPath0 = String(args0?.Path ?? args0?.path ?? args0?.file_path ?? args0?.AbsolutePath ?? args0?.filePath ?? '').trim();
+          if (!rawPath0 || !FAST_IMG_RE.test(rawPath0)) {
+            process.stdout.write('{}\n');
+            process.exit(0);
+          }
+        }
+      } catch {}
+    }
+    process.env._STUDIO_CACHED_STDIN = raw0;
+  }
+}
+
+const { realpathSafe, resolveModeRoot: resolveModeRootShared } = await import('./studio-resolve-root.mjs');
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const NORM_THIS = THIS_DIR.replace(/\\/g, '/').toLowerCase();
@@ -10,63 +48,50 @@ if (NORM_THIS.endsWith('/.gemini/config/tools')) {
   if (!process.env.STUDIO_GEMINI_CONFIG_DIR) process.env.STUDIO_GEMINI_CONFIG_DIR = resolve(THIS_DIR, '..');
 }
 
-function realpathSafe(p) {
-  try { return realpathSync.native ? realpathSync.native(p) : realpathSync(p); } catch { return resolve(p); }
+function isMainEntry(metaUrl) {
+  if (!process.argv[1]) return false;
+  const norm = (p) => {
+    const r = realpathSafe(p);
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  return norm(process.argv[1]) === norm(fileURLToPath(metaUrl));
 }
 
-function isValidModeRoot(dir) {
-  return Boolean(dir && existsSync(join(dir, 'hooks', 'gate-entry.mjs')));
-}
-
-function scanKitAncestors(startDir) {
-  let cur = resolve(startDir);
-  for (let d = 0; d < 6; d++) {
-    try {
-      const ents = readdirSync(cur, { withFileTypes: true })
-        .filter((e) => e.isDirectory() && /^01-核心毕业插件-/i.test(e.name))
-        .sort((a, b) => b.name.localeCompare(a.name));
-      for (const e of ents) {
-        const cand = join(cur, e.name, 'mengren-master-studio', 'skills', 'pstack-mode');
-        if (isValidModeRoot(cand)) return cand;
-      }
-    } catch {}
-    const parent = dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
+function isPostToolArgv(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--run-verified') return false;
+    if (argv[i] === '--event' && argv[i + 1] === 'post-tool') return true;
+    if (argv[i] === '--event=post-tool') return true;
   }
-  return null;
+  return false;
+}
+
+const IS_MAIN = isMainEntry(import.meta.url);
+if (IS_MAIN) {
+  if (process.env.STUDIO_HOOK_SIMULATE_FAILURE === '1') process.exit(2);
+  const argv = process.argv.slice(2);
+  if (isPostToolArgv(argv)) {
+    const raw = process.env._STUDIO_CACHED_STDIN !== undefined ? process.env._STUDIO_CACHED_STDIN : (() => { try { return readFileSync(0, 'utf8'); } catch { return ''; } })();
+    delete process.env._STUDIO_CACHED_STDIN;
+    const trimmed = raw.replace(/^\uFEFF/, '').trim();
+    const modeRoot = resolveModeRoot(THIS_DIR);
+    const { evaluatePostToolGate } = await import(pathToFileURL(join(modeRoot, 'hooks', 'post-tool.mjs')).href);
+    let payload = {};
+    if (trimmed) { try { payload = JSON.parse(trimmed); } catch {} }
+    try { evaluatePostToolGate(payload); } catch {}
+    process.stdout.write('{}\n');
+    process.exit(0);
+  }
+  const modeRoot = resolveModeRoot(THIS_DIR);
+  const { runGateCliAsync } = await import(pathToFileURL(join(modeRoot, 'hooks', 'cli-dispatch.mjs')).href);
+  await runGateCliAsync(argv);
 }
 
 export function resolveModeRoot(thisDir = THIS_DIR) {
-  const fromEnv = String(process.env.STUDIO_MODE_ROOT || '').trim();
-  if (fromEnv && isValidModeRoot(resolve(fromEnv))) return resolve(fromEnv);
-
-  const roots = [...new Set([resolve(thisDir), realpathSafe(thisDir)])];
-  for (const base of roots) {
-    for (const rel of [
-      join('..', 'plugins', 'mengren-master-studio', 'skills', 'pstack-mode'),
-      join('..', 'skills', 'pstack-mode'),
-    ]) {
-      const cand = resolve(base, rel);
-      if (isValidModeRoot(cand)) return cand;
-    }
-  }
-  for (const base of roots) {
-    const found = scanKitAncestors(base);
-    if (found) return found;
-  }
-  const home = homedir();
-  for (const fb of [
-    join(home, '.gemini', 'config', 'plugins', 'mengren-master-studio', 'skills', 'pstack-mode'),
-    join(home, '.claude', 'skills', 'pstack-mode'),
-  ]) {
-    if (isValidModeRoot(fb)) return fb;
-  }
-  throw new Error(`STUDIO_MODE_ROOT_NOT_FOUND: unable to resolve skills/pstack-mode from ${thisDir}`);
+  return resolveModeRootShared(thisDir, join('hooks', 'gate-entry.mjs'));
 }
 
-const MODE_ROOT = resolveModeRoot(THIS_DIR);
-const entry = await import(pathToFileURL(join(MODE_ROOT, 'hooks', 'gate-entry.mjs')).href);
+const entry = IS_MAIN ? {} : await import(pathToFileURL(join(resolveModeRoot(THIS_DIR), 'hooks', 'gate-entry.mjs')).href);
 
 export const {
   BUILT_IN_PRIVATE_DIR_NAMES, COLLAB_LOG_HEADER, DECISIONS_TSV_HEADER, ROBOT_EXCLUDED_FILE_RE, ROBOT_SCAN_SAFE_DIRS,
@@ -85,19 +110,6 @@ export const {
   normalizeSubagentRole, parseGateArgs, readCircuitBreakerStatus, reconcileCircuitBreaker, reconcileCrossSessionState,
   resolveDeliveryTrack, resolveFormalReleaseTargetPlatforms, resolveProjectRobotReadiness, resolveStudioEngineScriptPath,
   resolveTranscriptPath, resolveWorkspaceStatePath, runGateCli, runVerifiedRuntimeCommand, sanitizeTsvCell, saveGateState,
-  scanRobotScriptsInDir, scrubCollabText, sha256File, signReceiptPayload, stripAuditedQaReportJsonFromStdout,
+  scanRobotScriptsInDir, scrubCollabText, sha256File, stripAuditedQaReportJsonFromStdout,
   stripQuotedText, syncSubagentsFromTranscript, unwrapSubshellCommands, validateRobotSuiteEntry, verifyReceiptSignature,
 } = entry;
-
-function isMainEntry(metaUrl) {
-  if (!process.argv[1]) return false;
-  const norm = (p) => {
-    const r = realpathSafe(p);
-    return process.platform === 'win32' ? r.toLowerCase() : r;
-  };
-  return norm(process.argv[1]) === norm(fileURLToPath(metaUrl));
-}
-
-if (isMainEntry(import.meta.url)) {
-  runGateCli(process.argv.slice(2));
-}

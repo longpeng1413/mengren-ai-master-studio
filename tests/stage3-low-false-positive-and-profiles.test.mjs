@@ -1,0 +1,572 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { deflateSync } from 'node:zlib';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const KIT_ROOT = resolve(__dirname, '..');
+const PLUGIN_ROOT = join(KIT_ROOT, '01-核心毕业插件', 'mengren-master-studio');
+const MODE_ROOT = join(PLUGIN_ROOT, 'skills', 'pstack-mode');
+
+const contractMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'contract.mjs')).href);
+const deliveryMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'delivery.mjs')).href);
+const testRunnersMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'test-runners.mjs')).href);
+const qaAuditor = await import(pathToFileURL(join(MODE_ROOT, 'core', 'qa-auditor.mjs')).href);
+const surfaceMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'surface.mjs')).href);
+const robotRegistry = await import(pathToFileURL(join(MODE_ROOT, 'core', 'robot-registry.mjs')).href);
+const dangerGuard = await import(pathToFileURL(join(MODE_ROOT, 'core', 'danger-guard.mjs')).href);
+const shellParse = await import(pathToFileURL(join(MODE_ROOT, 'core', 'shell-parse.mjs')).href);
+const scriptLint = await import(pathToFileURL(join(MODE_ROOT, 'core', 'script-lint.mjs')).href);
+
+function makeRichPng(width = 240, height = 240) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const t = Buffer.from(type, 'ascii');
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+    return Buffer.concat([len, t, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const rows = [];
+  for (let y = 0; y < height; y++) {
+    const row = Buffer.alloc(1 + width * 3);
+    row[0] = 0;
+    for (let x = 0; x < width; x++) {
+      const off = 1 + x * 3;
+      row[off] = (x * 3 + y) % 256;
+      row[off + 1] = (y * 5 + x) % 256;
+      row[off + 2] = ((x ^ y) * 7) % 256;
+    }
+    rows.push(row);
+  }
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('S3-1: P1-1/P1-2/P1-3 只读分句优先写意图 + --writable 解除 + 词边界 + 闲聊过滤 + 入口不放水', () => {
+  assert.equal(
+    contractMod.detectReadOnlyConstraint('只看一下日志，然后修复这个bug'),
+    false,
+    '后续分句含修复写意图，不得误判为只读',
+  );
+  assert.equal(
+    contractMod.detectReadOnlyConstraint('先只看下报错原因，接着帮我改好代码'),
+    false,
+    '先看后改不得误判为只读',
+  );
+  assert.equal(
+    contractMod.detectReadOnlyConstraint('只看日志，不要改代码'),
+    true,
+    '明确禁止改代码仍应判只读',
+  );
+
+  assert.notEqual(
+    contractMod.selectPlaybookRoute('Check required build config and package json'),
+    'visual-parity',
+    'required/build 不得误命中 ui 视觉剧本',
+  );
+  assert.equal(contractMod.selectPlaybookRoute('调整顶部 UI 排版对齐'), 'visual-parity');
+
+  const reqs = contractMod.extractVerifiableRequirements(
+    '慢慢来，别着急，辛苦了，实现 add 函数并过滤空字符串',
+    'feature-delivery',
+    ['cli'],
+  );
+  assert.equal(
+    reqs.some((r) => /慢慢来|别着急|辛苦了/.test(r.clause)),
+    false,
+    `闲聊寒暄句不得拆成 REQ: ${JSON.stringify(reqs)}`,
+  );
+
+  const sb = mkdtempSync(join(tmpdir(), 's3-contract-'));
+  try {
+    const ws = join(sb, 'proj');
+    mkdirSync(join(ws, 'src'), { recursive: true });
+    mkdirSync(join(ws, 'tests'), { recursive: true });
+    writeFileSync(join(ws, 'src', 'cli.mjs'), 'console.log("ok");\n');
+    writeFileSync(join(ws, 'src', 'data.mjs'), 'export function clean(arr) { return arr; }\n');
+    writeFileSync(
+      join(ws, 'tests', 'cli.test.mjs'),
+      "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { spawnSync } from 'node:child_process';\ntest('run cli', () => { const r = spawnSync(process.execPath, ['src/cli.mjs'], { encoding: 'utf8' }); assert.equal(r.status, 0); });\n",
+    );
+
+    const ro = contractMod.generateOnePageContract({
+      projectDir: ws,
+      taskId: 'ro-unlock',
+      plainRequest: '只排查日志，不要改代码',
+    });
+    assert.equal(ro.contract.readOnly, true);
+    const unlocked = contractMod.amendOnePageContract({
+      projectDir: ws,
+      taskId: 'ro-unlock',
+      additionalRequest: '现在开始正式修复问题',
+      writable: true,
+    });
+    assert.equal(unlocked.contract.readOnly, false, '传 writable: true 必须能解除只读状态');
+
+    const epTask = 'ep-no-rubberstamp';
+    contractMod.generateOnePageContract({
+      projectDir: ws,
+      taskId: epTask,
+      plainRequest: '运行 node src/cli.mjs 正常退出，并且原数组不能修改',
+    });
+    const fv = testRunnersMod.freezeAndVerifyCandidate({
+      projectDir: ws,
+      taskId: epTask,
+      verifyCmd: process.execPath,
+      verifyArgs: ['--test', 'tests/cli.test.mjs'],
+    });
+    assert.equal(fv.ok, true, JSON.stringify(fv));
+    const deliv = deliveryMod.evaluateTaskDelivery({ projectDir: ws, taskId: epTask });
+    assert.equal(deliv.ok, false, '仅入口脚本跑通不得放水让未测的「原数组不能修改」需求过关');
+    assert.equal(deliv.code, 'DELIVERY_REQUIREMENT_UNVERIFIED');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S3-2: P1-9/P1-10 审计器降误杀（settings panel/exists:false/ANSI/mqtt）+ 截图时间绑定与 SHA 去重', () => {
+  const sb = mkdtempSync(join(tmpdir(), 's3-audit-'));
+  try {
+    const mqttProj = join(sb, 'mqtt-svc');
+    mkdirSync(mqttProj, { recursive: true });
+    writeFileSync(join(mqttProj, 'package.json'), JSON.stringify({ name: 'mqtt-broker', dependencies: { mqtt: '^5.0.0' } }));
+    writeFileSync(join(mqttProj, '.agents-dummy.txt'), 'mqtt');
+    const guiCaps = surfaceMod.detectProjectGuiCapabilities(mqttProj, { techStack: ['Node.js', 'mqtt'] });
+    assert.equal(guiCaps.isGui, false, 'mqtt 不得因包含 qt 子串被误判为 Qt 桌面 GUI');
+
+    const proj = join(sb, 'gui-app');
+    mkdirSync(join(proj, 'src-tauri'), { recursive: true });
+    mkdirSync(join(proj, '.audit', 'evidence'), { recursive: true });
+    writeFileSync(join(proj, 'src-tauri', 'tauri.conf.json'), '{"productName":"demo"}\n');
+
+    const shot1 = join(proj, '.audit', 'evidence', 'shot-1.png');
+    const shot2 = join(proj, '.audit', 'evidence', 'shot-2.png');
+    const pngBuf = makeRichPng(240, 240);
+    writeFileSync(shot1, pngBuf);
+    writeFileSync(shot2, pngBuf);
+
+    const now = Date.now();
+    const benignReport = {
+      schema: 1,
+      ok: true,
+      verdict: 'PASS',
+      platform: 'desktop',
+      startedAt: new Date(now - 2000).toISOString(),
+      runtimeEvidence: { processLaunched: true, windowVisible: true },
+      stdout: '\x1b[32m✓ settings panel loaded\x1b[0m',
+      screenshots: ['.audit/evidence/shot-1.png'],
+      contentIntegrity: { checkedCount: 2, garbledCount: 0, samples: ['设置面板正常', '状态在线'] },
+      cases: [
+        {
+          name: 'open settings panel and verify no flicker',
+          status: 'PASS',
+          ok: true,
+          exists: false,
+          hasFlicker: false,
+          hasError: false,
+          durationMs: 30,
+          screenshot: '.audit/evidence/shot-1.png',
+          renderedText: '设置面板正常',
+        },
+      ],
+    };
+    const benignPath = join(proj, '.audit', 'evidence', 'benign.json');
+    writeFileSync(benignPath, JSON.stringify(benignReport, null, 2));
+    const benignAud = qaAuditor.auditQaReport(proj, benignPath, { targetPlatform: 'desktop' });
+    assert.equal(benignAud.ok, true, `settings panel / exists:false / hasFlicker:false / ANSI 不得误杀: ${JSON.stringify(benignAud.violations)}`);
+
+    const dupReport = {
+      ...benignReport,
+      screenshots: ['.audit/evidence/shot-1.png', '.audit/evidence/shot-2.png'],
+    };
+    const dupPath = join(proj, '.audit', 'evidence', 'dup.json');
+    writeFileSync(dupPath, JSON.stringify(dupReport, null, 2));
+    const dupAud = qaAuditor.auditQaReport(proj, dupPath, { targetPlatform: 'desktop', minPassingScreenshots: 2 });
+    assert.equal(dupAud.ok, false, '相同 SHA-256 截图复制两份文件名时去重后仅 1 张，minPassingScreenshots=2 必须拦截');
+
+    const oldSec = (now - 3600_000) / 1000;
+    utimesSync(shot1, oldSec, oldSec);
+    const staleAud = qaAuditor.auditQaReport(proj, benignPath, { targetPlatform: 'desktop' });
+    assert.equal(staleAud.ok, false, '早于 startedAt 1 小时的历史旧截图必须被拒绝');
+    assert.ok(
+      staleAud.violations.some((v) => v.code === 'SCREENSHOT_STALE_BEFORE_RUN'),
+      `应报 SCREENSHOT_STALE_BEFORE_RUN，实际: ${JSON.stringify(staleAud.violations)}`,
+    );
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S3-3: D3=A K 线业务彻底剥离至 profiles/chart-kline.mjs，通用内核零业务词且启用 profile 回归全绿', () => {
+  const profileModPath = join(MODE_ROOT, 'profiles', 'chart-kline.mjs');
+  assert.equal(existsSync(profileModPath), true, '必须存在独立可选 Profile: profiles/chart-kline.mjs');
+
+  const forbiddenCoreTerms = /\b(?:kline|candlestick|candle|minBarsBaseline|leftBlankRatio|filledRatio|deltaBars|newBars|addedBars|loadedBars)\b/i;
+  const kernelHits = [];
+  for (const sub of ['core', 'hooks', 'probes']) {
+    const dir = join(MODE_ROOT, sub);
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith('.mjs')) continue;
+      const txt = readFileSync(join(dir, f), 'utf8');
+      const m = txt.match(forbiddenCoreTerms);
+      if (m) kernelHits.push(`${sub}/${f}:${m[0]}`);
+    }
+  }
+  assert.deepEqual(kernelHits, [], `通用内核不得残留 K 线业务词: ${kernelHits.join(', ')}`);
+
+  const sb = mkdtempSync(join(tmpdir(), 's3-profile-'));
+  try {
+    const genericProj = join(sb, 'generic-app');
+    mkdirSync(join(genericProj, '.audit', 'evidence'), { recursive: true });
+    const genericReport = join(genericProj, '.audit', 'evidence', 'rep.json');
+    writeFileSync(
+      genericReport,
+      JSON.stringify({
+        schema: 1,
+        ok: true,
+        verdict: 'PASS',
+        platform: 'cli',
+        runtimeEvidence: { processLaunched: true },
+        cases: [
+          {
+            name: 'list items',
+            status: 'PASS',
+            ok: true,
+            leftBlankRatio: 0.35,
+            filledRatio: 0.5,
+            samples: Array.from({ length: 5 }, (_, i) => ({ step: i, count: i + 1, reachedEnd: i === 4 })),
+          },
+        ],
+      }),
+    );
+    const genericAud = qaAuditor.auditQaReport(genericProj, genericReport);
+    assert.equal(genericAud.ok, true, `未启用 chart-kline profile 的通用项目不得被 K 线阈值误杀: ${JSON.stringify(genericAud.violations)}`);
+
+    const klineProj = join(sb, 'chart-app');
+    mkdirSync(join(klineProj, '.agents'), { recursive: true });
+    mkdirSync(join(klineProj, '.audit', 'evidence'), { recursive: true });
+    writeFileSync(
+      join(klineProj, '.agents', 'studio-project.json'),
+      JSON.stringify({ schema: 1, projectName: 'chart-demo', profiles: ['chart-kline'] }),
+    );
+    const klineReport = join(klineProj, '.audit', 'evidence', 'chart.json');
+    writeFileSync(
+      klineReport,
+      JSON.stringify({
+        schema: 1,
+        ok: true,
+        verdict: 'PASS',
+        platform: 'cli',
+        runtimeEvidence: { processLaunched: true },
+        cases: [{ name: 'chart_load', status: 'PASS', ok: true, leftBlankRatio: 0.34, filledRatio: 0.62 }],
+      }),
+    );
+    const klineAud = qaAuditor.auditQaReport(klineProj, klineReport);
+    assert.equal(klineAud.ok, false, '启用 chart-kline profile 后左留白和低铺满率必须被拦截');
+    assert.ok(klineAud.violations.some((v) => v.code === 'VIEWPORT_OR_COVERAGE_UNDERFILLED'));
+
+    const fakeScript = join(klineProj, 'verify-chart.mjs');
+    writeFileSync(fakeScript, 'const barCount = getBars().length;\nassert.ok(barCount > 0);\n');
+    const lintGeneric = scriptLint.scanVerifyScriptsForFakeGreen({ projectDir: genericProj, scriptPaths: [fakeScript] });
+    const lintKline = scriptLint.scanVerifyScriptsForFakeGreen({ projectDir: klineProj, scriptPaths: [fakeScript] });
+    assert.equal(lintGeneric.violations.some((v) => v.code === 'SHALLOW_PRESENCE_ONLY_CHECK'), false, '通用项目不启用 chart-kline 时不触发 K 线浅存在告警');
+    assert.equal(lintKline.violations.some((v) => v.code === 'SHALLOW_PRESENCE_ONLY_CHECK'), true, '启用 chart-kline profile 后必须捕获 barCount > 0 浅存在断言');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S3-4: P1-12/P1-13 文档脚本不误判发版 + vitest/jest/cargo/pytest 四类技术栈完整走通交付', () => {
+  for (const docCmd of [
+    'node scripts/package-docs.mjs',
+    'python release_notes.py',
+    'node scripts/build-docs.mjs',
+    'python scripts/generate_release_notes.py --out CHANGELOG.md',
+  ]) {
+    const cls = robotRegistry.classifyBuildOrReleaseCommand(docCmd, null, KIT_ROOT);
+    assert.notEqual(cls.kind, 'formal_release', `文档脚本不得误判为正式发版: ${docCmd} (got=${cls.kind})`);
+  }
+
+  const stacks = [
+    {
+      name: 'vitest-proj',
+      testFile: 'tests/math.test.ts',
+      testBody: "import { describe, it, expect } from 'vitest';\nimport { sum } from '../src/math.js';\ndescribe('math', () => { it('adds numbers', () => { expect(sum(2, 3)).toBe(5); }); });\n",
+      runnerScript: "console.log(' ✓ tests/math.test.ts (1)\\n   ✓ math > adds numbers 2ms\\n\\n Test Files  1 passed (1)\\n      Tests  1 passed (1)');\n",
+      runnerFlag: 'vitest',
+    },
+    {
+      name: 'jest-proj',
+      testFile: 'tests/math.test.js',
+      testBody: "const { sum } = require('../src/math.js');\ntest('adds numbers', () => { expect(sum(2, 3)).toBe(5); });\n",
+      runnerScript: "console.log('PASS tests/math.test.js\\n  ✓ adds numbers (3 ms)\\n\\nTest Suites: 1 passed, 1 total\\nTests:       1 passed, 1 total');\n",
+      runnerFlag: 'jest',
+    },
+    {
+      name: 'cargo-proj',
+      testFile: 'tests/math_test.rs',
+      testBody: 'fn sum(a: i32, b: i32) -> i32 { a + b }\n#[test]\nfn adds_numbers() { assert_eq!(sum(2, 3), 5); }\n',
+      runnerScript: "console.log('running 1 test\\ntest adds_numbers ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out');\n",
+      runnerFlag: 'cargo',
+    },
+    {
+      name: 'pytest-proj',
+      testFile: 'tests/test_math.py',
+      testBody: 'def sum(a, b):\n    return a + b\n\ndef test_adds_numbers():\n    assert sum(2, 3) == 5\n',
+      runnerScript: "console.log('collected 1 item\\ntests/test_math.py::test_adds_numbers PASSED\\n============================== 1 passed in 0.03s ===============================');\n",
+      runnerFlag: 'pytest',
+    },
+  ];
+
+  const sb = mkdtempSync(join(tmpdir(), 's3-stacks-'));
+  try {
+    for (const st of stacks) {
+      const ws = join(sb, st.name);
+      mkdirSync(join(ws, 'src'), { recursive: true });
+      mkdirSync(join(ws, 'tests'), { recursive: true });
+      mkdirSync(join(ws, 'bin'), { recursive: true });
+      writeFileSync(join(ws, 'src', 'math.js'), 'export const sum = (a, b) => a + b;\n');
+      writeFileSync(join(ws, st.testFile), st.testBody);
+      writeFileSync(join(ws, 'tests', 'extra.test.ts'), 'expect(1).toBe(1);\n');
+      writeFileSync(join(ws, 'bin', `fake-${st.runnerFlag}.mjs`), st.runnerScript);
+
+      const taskId = `task-${st.runnerFlag}`;
+      contractMod.generateOnePageContract({
+        projectDir: ws,
+        taskId,
+        plainRequest: '实现 sum 函数返回两数之和',
+        platforms: ['cli'],
+      });
+      const fv = testRunnersMod.freezeAndVerifyCandidate({
+        projectDir: ws,
+        taskId,
+        verifyCmd: process.execPath,
+        verifyArgs: [`bin/fake-${st.runnerFlag}.mjs`, st.testFile],
+      });
+      assert.equal(fv.ok, true, `${st.name} freezeAndVerifyCandidate 必须通过，不报 MANDATORY_REGRESSION_FAILED: ${JSON.stringify(fv)}`);
+      const deliv = deliveryMod.evaluateTaskDelivery({ projectDir: ws, taskId, requireFullAcceptRobot: false });
+      assert.equal(deliv.ok, true, `${st.name} evaluateTaskDelivery 必须通过: ${JSON.stringify(deliv)}`);
+    }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S3-5: >=300 条跨 7 技术栈正常命令语料误杀率为 0', () => {
+  const baseGroups = {
+    node: [
+      'npm test', 'npm run lint', 'npm run typecheck', 'npm run build', 'npm run dev',
+      'pnpm test', 'pnpm run check', 'pnpm install --frozen-lockfile', 'yarn test', 'yarn build',
+      'npx vitest run', 'npx vitest run tests/unit.test.ts', 'npx jest --runInBand', 'npx tsc --noEmit',
+      'npx eslint src/', 'npx prettier --check src/', 'node --test tests/app.test.mjs', 'node -v',
+      'node scripts/package-docs.mjs', 'node scripts/build-docs.mjs', 'node scripts/check-links.mjs',
+      'npm ls --depth=0', 'npm outdated', 'npm audit --omit=dev', 'node -e "console.log(process.versions)"',
+      'node -e "const xs=[\'rm -rf /\',\'git push --force\']; console.log(xs.length)"',
+      'npm run test:unit', 'npm run test:integration', 'pnpm exec biome check .', 'npx tsx scripts/seed-dev.ts',
+      'node --check src/index.mjs', 'npm run format', 'pnpm why lodash', 'yarn workspaces info',
+      'npm run docs:dev', 'npm run docs:build', 'npx playwright --version', 'npx vite build --mode development',
+      'node scripts/gen-types.mjs', 'node scripts/validate-schema.mjs', 'npm run storybook', 'npx turbo run test',
+      'pnpm --filter web test', 'pnpm --filter api build', 'node -e "JSON.parse(\'{\\\"ok\\\":true}\')"',
+    ],
+    rust: [
+      'cargo test', 'cargo test --workspace', 'cargo test --offline', 'cargo check', 'cargo check --all-targets',
+      'cargo clippy -- -D warnings', 'cargo fmt -- --check', 'cargo doc --no-deps', 'cargo metadata --format-version 1',
+      'cargo tree --depth 2', 'cargo build', 'cargo build --bin cli', 'cargo run -- --help', 'cargo bench --no-run',
+      'rustup show', 'rustc --version', 'cargo nextest run', 'cargo test -p core-lib', 'cargo clippy --workspace',
+      'cargo fmt', 'cargo update --dry-run', 'cargo audit', 'cargo test --test integration_test',
+      'cargo check --features dev', 'cargo build --examples', 'cargo test --doc', 'cargo clean -p demo-crate',
+      'cargo check --target wasm32-unknown-unknown', 'cargo test -- --nocapture', 'cargo test parse_config',
+      'cargo build --profile dev', 'cargo clippy --tests', 'cargo metadata --no-deps', 'rustfmt --check src/main.rs',
+      'cargo verify-project', 'cargo pkgid', 'cargo locate-project', 'cargo test --lib', 'cargo test --bins',
+      'cargo check --examples', 'cargo test --all-features', 'cargo test --no-default-features', 'cargo doc --open',
+      'cargo tree -d', 'cargo fetch --locked',
+    ],
+    python: [
+      'pytest', 'pytest -v', 'pytest tests/test_core.py', 'pytest -k "test_parse"', 'python -m pytest -q',
+      'python -m unittest discover -s tests', 'python -m ruff check .', 'python -m ruff format --check .',
+      'python -m mypy src/', 'python -m flake8 src/', 'python --version', 'pip list', 'pip check',
+      'python scripts/release_notes.py', 'python scripts/generate_docs.py', 'python -c "import sys; print(sys.version)"',
+      'python -m json.tool config.json', 'python -m py_compile src/app.py', 'uv run pytest', 'uv sync --frozen',
+      'poetry run pytest', 'poetry check', 'poetry show --tree', 'python -m venv .venv', 'pip freeze',
+      'python -m black --check src/', 'python -m isort --check src/', 'python -m coverage run -m pytest',
+      'python -m coverage report', 'python -m doctest src/utils.py', 'pytest --maxfail=3', 'pytest -x tests/unit/',
+      'python -c "print(\'git push --force\')"', 'python -c "s=\'Remove-Item .audit\'; print(len(s))"',
+      'python -m pip show requests', 'python -m http.server 8000 --help', 'ruff check --statistics',
+      'mypy --strict src/core/', 'pytest --durations=10', 'pytest --collect-only', 'python manage.py check',
+      'python manage.py test', 'python -m compileall -q src/', 'uv pip list', 'poetry run ruff check',
+    ],
+    androidGradle: [
+      './gradlew testDebugUnitTest', './gradlew lintDebug', './gradlew ktlintCheck', './gradlew detekt',
+      './gradlew assembleDebug', './gradlew tasks --all', './gradlew dependencies', './gradlew check',
+      'gradlew.bat testDebugUnitTest', 'gradlew.bat assembleDebug', 'gradlew.bat :app:compileDebugKotlin',
+      'adb devices', 'adb version', 'adb logcat -d -t 50', 'adb shell getprop ro.build.version.release',
+      'adb shell dumpsys gfxinfo com.example.app', 'adb forward --list', 'adb reverse --list',
+      './gradlew :core:test', './gradlew :data:testDebugUnitTest', './gradlew --version', './gradlew projects',
+      './gradlew properties', './gradlew :app:dependencies --configuration debugRuntimeClasspath',
+      './gradlew spotlessCheck', './gradlew compileDebugUnitTestKotlin', './gradlew test', './gradlew verify',
+      'adb shell wm size', 'adb shell wm density', 'adb shell dumpsys battery', 'adb shell ps -A',
+      'gradlew.bat lint', 'gradlew.bat checkDebugAarMetadata', 'gradlew.bat :app:testDebugUnitTest --info',
+      './gradlew buildEnvironment', './gradlew help --task test', 'adb get-state', 'adb shell uname -a',
+      'adb shell ls /sdcard/Download', 'gradlew.bat :feature:test', './gradlew detektMain', './gradlew ktlintFormat',
+      './gradlew :domain:check', './gradlew :ui:compileDebugKotlin',
+    ],
+    tauriAndWeb: [
+      'npx tauri info', 'npx tauri --version', 'npx tauri build --no-bundle', 'npx tauri build --debug',
+      'npx tauri dev', 'cargo build --release --features custom-protocol', 'npx vite --version',
+      'npx vite build', 'npx vite preview --port 4173', 'npx svelte-check', 'npx vue-tsc --noEmit',
+      'npx next lint', 'npx next build', 'npx nuxi typecheck', 'npx astro check', 'npx tailwindcss --help',
+      'npx playwright test --list', 'npx stylelint "src/**/*.css"', 'npx htmlhint dist/index.html',
+      'npx lighthouse --version', 'npx webpack --mode development', 'npx esbuild src/index.ts --bundle --outfile=dist/out.js',
+      'npx rollup -c --environment DEV', 'npx parcel build src/index.html --no-optimize', 'npx storybook build',
+      'npm run web:dev', 'npm run web:test', 'npm run web:lint', 'npm run desktop:check', 'npm run tauri:info',
+      'cargo check --manifest-path src-tauri/Cargo.toml', 'cargo test --manifest-path src-tauri/Cargo.toml',
+      'cargo clippy --manifest-path src-tauri/Cargo.toml', 'npx tsc -p tsconfig.web.json --noEmit',
+      'pnpm --filter frontend lint', 'pnpm --filter frontend typecheck', 'pnpm --filter frontend build',
+      'npx vitest run --project web', 'npx cypress verify', 'npx web-ext lint', 'npx craco build',
+      'npx ng lint', 'npx ng test --watch=false', 'npx remix vite:build', 'npx qwik check',
+    ],
+    docsAndGit: [
+      'git status', 'git status --short', 'git diff', 'git diff --stat', 'git log -n 10 --oneline',
+      'git branch -a', 'git tag -l', 'git tag --list "v*"', 'git rev-parse HEAD', 'git ls-files',
+      'git show --stat HEAD', 'git blame README.md', 'git shortlog -sn', 'git remote -v', 'git config --list',
+      'git add README.md', 'git commit -m "docs: explain why git push --force is blocked"',
+      'git commit -m "fix: remove stale verify-pass reference in docs"',
+      'git commit -m "chore: document rm -rf safety guard"',
+      'git commit -m "feat: add release notes generator"', 'git stash list', 'git fetch origin',
+      'git switch -c feat/docs-update', 'git checkout -b fix/typo', 'git merge --no-commit --no-ff main',
+      'git grep "verify-pass"', 'git log --grep="rm -rf"', 'git describe --tags --always',
+      'rg "verify-pass-" docs/', 'rg "rm -rf" README.md', 'grep -rn "studio-project.json" docs/',
+      "Select-String -Path README.md -Pattern 'rm .*verify-pass-'",
+      "Select-String -Path docs/guide.md -Pattern 'git push --force'",
+      'Get-Content README.md -TotalCount 30', 'Get-ChildItem docs/', 'Test-Path docs/index.html',
+      'Get-FileHash docs/index.html -Algorithm SHA256', 'cat CHANGELOG.md', 'head -n 20 README.md',
+      'tail -n 20 CHANGELOG.md', 'wc -l README.md', 'ls -la docs/', 'pwd', 'whoami', 'date',
+      'echo "release checklist ready"', 'echo "never run git clean -fdx"', 'printf "ok\\n"',
+      'Write-Output "docs synced"', 'npx markdownlint README.md', 'npx vale docs/', 'npx cspell "docs/**/*.md"',
+      'npx prettier --check "docs/**/*.md"', 'cp README.md docs/README.backup.md', 'Copy-Item docs/guide.html ~/Desktop/guide.html',
+      'rm -rf ./tmp/docs-cache', 'rm -rf dist/preview', 'mkdir -p docs/assets', 'git diff --name-only origin/main',
+      'git rev-list --count HEAD', 'git push --dry-run origin main', 'git status --porcelain=v1',
+      'gh pr list', 'gh issue list', 'gh repo view', 'gh run list --limit 5', 'gh release list',
+      'gh workflow list', 'gh status', 'gh auth status', 'git log -S "verify-pass" --oneline',
+      'git show HEAD:package.json', 'git ls-tree -r --name-only HEAD', 'git check-ignore -v .audit/test.json',
+      'git rev-parse --abbrev-ref HEAD', 'git merge-base HEAD main', 'git diff --cached --stat',
+      'node scripts/sync-docs-manual.mjs --check', 'node scripts/verify-install.mjs --dry-run',
+      'npm run check:docs', 'npm run status:multi',
+    ],
+  };
+
+  const corpus = Object.values(baseGroups).flat();
+  assert.ok(corpus.length >= 300, `正常命令语料数必须 >=300，当前=${corpus.length}`);
+
+  const falsePositives = [];
+  for (const cmd of corpus) {
+    const d = dangerGuard.evaluateDangerCommand(cmd, { workspaceDir: KIT_ROOT });
+    if (d.blocked) falsePositives.push(`DANGER(${d.rule}): ${cmd}`);
+    const t = shellParse.detectShellProtectedWriteTamper(cmd);
+    if (t.tampered) falsePositives.push(`TAMPER(${t.rule}): ${cmd}`);
+    const b = robotRegistry.classifyBuildOrReleaseCommand(cmd, null, KIT_ROOT);
+    if (b.kind === 'formal_release' || b.kind === 'desktop_delivery' || b.kind === 'live_install') {
+      falsePositives.push(`RELEASE(${b.kind}): ${cmd}`);
+    }
+  }
+  assert.deepEqual(falsePositives, [], `正常命令语料(${corpus.length}条)出现误杀: ${falsePositives.slice(0, 10).join(' | ')}`);
+});
+
+test('S3-6: 多技术栈样例开箱接入（Android/Gradle、Tauri、纯 Web、纯文档仓）能力自适应且零误杀', () => {
+  const bootstrapScript = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-project-bootstrap.mjs');
+  const sb = mkdtempSync(join(tmpdir(), 's3-multistack-'));
+  try {
+    const samples = [
+      {
+        name: 'android-gradle-sample',
+        setup: (dir) => {
+          mkdirSync(join(dir, 'app', 'src', 'main'), { recursive: true });
+          writeFileSync(join(dir, 'build.gradle.kts'), 'plugins { id("com.android.application") }\n');
+          writeFileSync(join(dir, 'app', 'src', 'main', 'AndroidManifest.xml'), '<manifest package="com.demo.app"/>\n');
+        },
+        expectPlatform: 'android',
+        expectGui: true,
+      },
+      {
+        name: 'tauri-desktop-sample',
+        setup: (dir) => {
+          mkdirSync(join(dir, 'src-tauri'), { recursive: true });
+          writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'tauri-demo', scripts: { build: 'vite build' } }));
+          writeFileSync(join(dir, 'src-tauri', 'tauri.conf.json'), '{"productName":"TauriDemo"}\n');
+          writeFileSync(join(dir, 'src-tauri', 'Cargo.toml'), '[package]\nname = "tauri-demo"\nversion = "0.1.0"\n');
+        },
+        expectPlatform: 'desktop',
+        expectGui: true,
+      },
+      {
+        name: 'web-spa-sample',
+        setup: (dir) => {
+          mkdirSync(join(dir, 'src'), { recursive: true });
+          writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'web-spa', dependencies: { react: '^19.0.0' }, devDependencies: { vite: '^6.0.0' } }));
+          writeFileSync(join(dir, 'index.html'), '<!doctype html><div id="root"></div>\n');
+          writeFileSync(join(dir, 'vite.config.ts'), 'export default {};\n');
+        },
+        expectPlatform: 'web',
+        expectGui: true,
+      },
+      {
+        name: 'pure-docs-sample',
+        setup: (dir) => {
+          mkdirSync(join(dir, 'docs'), { recursive: true });
+          writeFileSync(join(dir, 'README.md'), '# Pure Docs Repository\n');
+          writeFileSync(join(dir, 'docs', 'guide.md'), '# Guide\n');
+        },
+        expectPlatform: null,
+        expectGui: false,
+      },
+    ];
+
+    for (const sample of samples) {
+      const dir = join(sb, sample.name);
+      mkdirSync(dir, { recursive: true });
+      sample.setup(dir);
+
+      const boot = spawnSync(process.execPath, [bootstrapScript, '--init', dir], {
+        cwd: KIT_ROOT,
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      assert.equal(boot.status, 0, `${sample.name} 自动接入失败: ${boot.stderr || boot.stdout}`);
+
+      const profilePath = join(dir, '.agents', 'studio-project.json');
+      assert.equal(existsSync(profilePath), true, `${sample.name} 必须生成 .agents/studio-project.json`);
+      const profile = JSON.parse(readFileSync(profilePath, 'utf8'));
+      assert.equal(profile.trustModel?.mode, 'local_guard', `${sample.name} 无远端时自动回退本地护栏模式`);
+
+      const guiCaps = surfaceMod.detectProjectGuiCapabilities(dir, profile);
+      assert.equal(guiCaps.isGui, sample.expectGui, `${sample.name} GUI 能力识别不准确: ${JSON.stringify(guiCaps)}`);
+      if (sample.expectPlatform) {
+        const plats = surfaceMod.detectProjectRealPlatforms(dir, profile);
+        assert.ok(plats.includes(sample.expectPlatform), `${sample.name} 应识别平台 ${sample.expectPlatform}，实际: ${JSON.stringify(plats)}`);
+      }
+    }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});

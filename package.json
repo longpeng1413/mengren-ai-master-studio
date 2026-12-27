@@ -1,9 +1,9 @@
 {
   "name": "mengren-ai-master-studio",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "private": false,
   "type": "module",
-  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v2.1.0 微内核确定性状态机研发操作系统（核心基线 1d6630f9e23a，54 文件纯 LF，87/87 官方回归，微内核 17,649 行 <= 17,900）：在 v2.0.0 精炼微内核（29,862 行 → 16,710 行瘦身 44.0%）、三道硬底线、Quick/Release 双轨、三层指纹隔离、studio-probes 与反假绿 4.0（schema:5 + 门禁 9 视觉目检）基础上，完成五大底层确定性状态机系统级根治（三层部署环境状态机 candidate_build/preprod_deploy/prod_release 反绕过 + 目标绑定防篡改与脚本变量路径追踪 + 语义早停提取与防双记 + 熔断单一真源协调器 reconcileCircuitBreaker 即时自解锁 + 跨会话状态边界归位与防 commit 洗白红灯），并固化「严禁打补丁・系统级根治防复发」永久铁律 + 全盘体检无损升级（audit:projects / upgrade:projects）+ 8 项真进程全功能检测机器人（C1~C8）+ 10 平台一键同步",
+  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v3.0.0 通用微内核与分层信任根研发治理套件：以「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」为安全架构，涵盖 P0 安全加固（间接执行/随机密钥/Fail-Closed/Token 化危险护栏）、通用内核零垂类词 + 可选领域 Profile（chart-kline）、跨技术栈零误杀（Node/Vitest/Jest/Rust/Python/Android/Tauri/Web/纯文档）、钩子按事件动态加载与 50MB 流式增量读取性能优化、Prettier + gzip 字节预算（废除行数红线）、.audit 自动 gc、无损首备回滚与 10 平台一键同步",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
@@ -26,7 +26,7 @@
     "upgrade:projects": "node scripts/audit-projects.mjs --upgrade",
     "sync:docs": "node scripts/sync-docs-manual.mjs",
     "check:docs": "node scripts/sync-docs-manual.mjs --check",
-    "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs tests/delivery-gate-hook.test.mjs tests/bootstrap-native-workspace.test.mjs tests/audit-projects.test.mjs tests/collab-audit-ledger.test.mjs tests/anti-fake-green-v4.test.mjs"
+    "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs tests/delivery-gate-hook.test.mjs tests/bootstrap-native-workspace.test.mjs tests/audit-projects.test.mjs tests/collab-audit-ledger.test.mjs tests/anti-fake-green-v4.test.mjs tests/stage1-p0-security.test.mjs tests/stage2-trust-root.test.mjs tests/stage3-low-false-positive-and-profiles.test.mjs tests/stage5-simplification-and-gc.test.mjs && node --test --test-reporter=tap tests/stage4-performance.test.mjs"
   },
   "repository": {
     "type": "git",

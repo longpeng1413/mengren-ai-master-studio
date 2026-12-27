@@ -1,7 +1,8 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { isCliArgError, isMainEntry, parseCliArgs } from './lib/kit-utils.mjs';
+import { isCliArgError, isMainEntry, parseCliArgs, resolveKitPaths } from './lib/kit-utils.mjs';
 import { runInstall } from './install.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -53,10 +54,24 @@ async function main() {
   }
 
   process.stderr.write('[update 2/2] 正在自动备份当前环境并重新部署与自检...\n');
-  const withRecommendedRules = !flags['core-only'];
+  const resolvedHome = targetHome || flags['target-home'];
+  let withRecommendedRules = false;
+  if (flags['with-recommended-rules']) {
+    withRecommendedRules = true;
+  } else if (flags['core-only']) {
+    withRecommendedRules = false;
+  } else {
+    const paths = resolveKitPaths({ kitRoot: KIT_ROOT, targetHome: resolvedHome });
+    if (existsSync(paths.installStatePath)) {
+      try {
+        const prev = JSON.parse(readFileSync(paths.installStatePath, 'utf8'));
+        withRecommendedRules = Boolean(prev?.withRecommendedRules);
+      } catch {}
+    }
+  }
   const installRes = await runInstall({
     kitRoot: KIT_ROOT,
-    targetHome: targetHome || flags['target-home'],
+    targetHome: resolvedHome,
     withRecommendedRules,
     syncMultiAi: Boolean(flags['sync-multi-ai']),
     dryRun: Boolean(flags['dry-run']),

@@ -383,7 +383,7 @@ test('5. schema: 4 回执签发与 PreToolUse 放行/kill作废闭环 + full-acc
   try {
     const gateScript = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs');
     const pluginDirEntry = readdirSync(KIT_ROOT, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && /^01-核心毕业插件-[0-9a-f]{12}$/i.test(e.name))
+      .filter((e) => e.isDirectory() && /^01-核心毕业插件(?:-[0-9a-f]{12})?$/i.test(e.name))
       .map((e) => e.name)
       .sort()
       .reverse()[0];

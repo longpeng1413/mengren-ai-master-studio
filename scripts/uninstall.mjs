@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -10,12 +10,14 @@ import {
   stripHooksJsonKey,
   syncDirectoryExact,
 } from './lib/kit-utils.mjs';
+import { runUniversalInstaller } from './install-universal.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
 
 const MANAGED_FILES = [
   ['rules', 'studio-lifecycle-and-bootstrap.md'],
+  ['tools', 'studio-resolve-root.mjs'],
   ['tools', 'studio-project-bootstrap.mjs'],
   ['tools', 'studio-session-start-hook.mjs'],
   ['tools', 'studio-delivery-gate-hook.mjs'],
@@ -27,6 +29,9 @@ function findLatestBackupDir(paths) {
   if (existsSync(paths.installStatePath)) {
     try {
       const state = JSON.parse(readFileSync(paths.installStatePath, 'utf8'));
+      if (state.pristineBackupDir && existsSync(join(state.pristineBackupDir, 'backup-manifest.json'))) {
+        return state.pristineBackupDir;
+      }
       if (state.backupDir && existsSync(join(state.backupDir, 'backup-manifest.json'))) {
         return state.backupDir;
       }
@@ -36,9 +41,17 @@ function findLatestBackupDir(paths) {
   const dirs = readdirSync(paths.backupsBaseDir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && e.name.startsWith('studio-portable-pre-install-'))
     .map((e) => e.name)
-    .sort()
-    .reverse();
+    .sort();
   for (const d of dirs) {
+    const candidate = join(paths.backupsBaseDir, d);
+    const mp = join(candidate, 'backup-manifest.json');
+    if (existsSync(mp)) {
+      try {
+        if (JSON.parse(readFileSync(mp, 'utf8'))?.pristine === true) return candidate;
+      } catch {}
+    }
+  }
+  for (const d of [...dirs].reverse()) {
     const candidate = join(paths.backupsBaseDir, d);
     if (existsSync(join(candidate, 'backup-manifest.json'))) return candidate;
   }
@@ -80,6 +93,17 @@ export function restoreFromBackup({ backupDir, targetHome, kitRoot = KIT_ROOT } 
   if (existsSync(paths.installStatePath)) {
     rmSync(paths.installStatePath, { force: true });
   }
+  try {
+    const mp = join(chosenBackup, 'backup-manifest.json');
+    if (existsSync(mp)) {
+      const m = JSON.parse(readFileSync(mp, 'utf8'));
+      if (m?.pristine === true) {
+        m.pristine = false;
+        m.restoredAt = new Date().toISOString();
+        writeFileSync(mp, JSON.stringify(m, null, 2) + '\n', 'utf8');
+      }
+    }
+  } catch {}
   return { ok: true, mode: 'restore-backup', backupDir: chosenBackup, restored };
 }
 
@@ -126,8 +150,32 @@ export function runUninstall({ kitRoot = KIT_ROOT, targetHome, restoreBackup = f
   }
 
   const hookStrip = stripHooksJsonKey(paths.hooksPath, MANAGED_HOOK_KEYS);
+  if (state?.pristineBackupDir) {
+    try {
+      const mp = join(state.pristineBackupDir, 'backup-manifest.json');
+      if (existsSync(mp)) {
+        const m = JSON.parse(readFileSync(mp, 'utf8'));
+        if (m?.pristine === true) {
+          m.pristine = false;
+          m.uninstalledAt = new Date().toISOString();
+          writeFileSync(mp, JSON.stringify(m, null, 2) + '\n', 'utf8');
+        }
+      }
+    } catch {}
+  }
   if (existsSync(paths.installStatePath)) {
     rmSync(paths.installStatePath, { force: true });
+  }
+
+  let multiAiUninstall = null;
+  try {
+    multiAiUninstall = runUniversalInstaller({
+      action: 'uninstall',
+      target: 'all',
+      homeDir: paths.homeDir,
+    });
+  } catch (err) {
+    multiAiUninstall = { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 
   return {
@@ -136,6 +184,7 @@ export function runUninstall({ kitRoot = KIT_ROOT, targetHome, restoreBackup = f
     homeDir: paths.homeDir,
     removed,
     hooksJson: hookStrip,
+    multiAiUninstall,
     note: '未改动用户原有其他插件、其他 hooks 条目与已有 GEMINI.md',
   };
 }

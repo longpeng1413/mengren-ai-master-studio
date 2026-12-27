@@ -14,7 +14,7 @@ import {
   HOOK_KEY_NAME,
   isCliArgError,
   isMainEntry,
-  isSameAsOriginalAdminDir,
+  hashInstalledPluginFile,
   loadApprovedManifest,
   parseCliArgs,
   PATH_ADAPTABLE_FILES,
@@ -111,8 +111,12 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
 
   const approved = loadApprovedManifest(paths.srcManifestPath);
   const installedFiles = walkOfficialFiles(paths.targetPluginDir, paths.targetPluginDir, {}, true);
+  for (const rel of PATH_ADAPTABLE_FILES) {
+    if (installedFiles[rel]) {
+      installedFiles[rel] = hashInstalledPluginFile(join(paths.targetPluginDir, ...rel.split('/')), rel, paths.targetPluginDir);
+    }
+  }
   const fileCount = Object.keys(installedFiles).length;
-  const sameAdminPath = isSameAsOriginalAdminDir(paths.targetPluginDir);
   const treeSha = computeTreeSha(installedFiles);
   const engineSha = installedFiles['skills/pstack-mode/scripts/studio-engine.mjs'];
 
@@ -125,37 +129,35 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
 
   let matchedCoreFiles = 0;
   for (const [rel, expectedSha] of Object.entries(approved.files)) {
-    if (!sameAdminPath && PATH_ADAPTABLE_FILES.has(rel)) continue;
     if (installedFiles[rel] !== expectedSha) {
       errors.push(`PLUGIN_FILE_HASH_MISMATCH:${rel}`);
     } else {
       matchedCoreFiles++;
     }
   }
-  if (sameAdminPath && treeSha !== EXPECTED_TREE_SHA) {
+  if (treeSha !== EXPECTED_TREE_SHA) {
     errors.push(`PLUGIN_TREE_SHA_MISMATCH:expected=${EXPECTED_TREE_SHA},actual=${treeSha}`);
   }
 
   const nestedHooksPath = join(paths.targetPluginDir, 'hooks', 'hooks.json');
   const guardPath = join(paths.targetPluginDir, 'hooks', 'studio-pre-tool-guard.mjs');
-  let nestedHookPointsToTarget = false;
+  let nestedHookPortable = false;
   try {
     const nestedObj = JSON.parse(readFileSync(nestedHooksPath, 'utf8'));
     const cmd = nestedObj?.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command || '';
-    nestedHookPointsToTarget = cmd.includes(guardPath);
+    nestedHookPortable = cmd.includes('${CLAUDE_PLUGIN_ROOT}') && cmd.includes('studio-pre-tool-guard.mjs');
   } catch {}
-  if (!nestedHookPointsToTarget) {
-    errors.push('NESTED_HOOKS_JSON_TARGET_PATH_MISMATCH');
+  if (!nestedHookPortable) {
+    errors.push('NESTED_HOOKS_JSON_NOT_PORTABLE');
   }
 
   checks.pluginIntegrity = {
     ok: errors.length === 0,
     fileCount,
-    sameAdminPath,
     pluginTreeSha256: treeSha,
     engineSha256: engineSha,
     matchedCoreFiles,
-    nestedHookPointsToTarget,
+    nestedHookPortable,
   };
 
   const guardRes = runGuardSelfTest(guardPath);

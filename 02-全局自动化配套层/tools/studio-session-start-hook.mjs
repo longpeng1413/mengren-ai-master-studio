@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFile
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveStudioVersionLabel } from './studio-resolve-root.mjs';
 import {
   BUILT_IN_PRIVATE_DIR_NAMES,
   detectProjectRealPlatforms,
@@ -15,10 +16,13 @@ import { resolveCurrentStudioBaselineId, upgradeProject } from './studio-project
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 let lessonsApi = null;
+let remoteTrustApi = null;
 try {
   const modeRoot = resolveModeRoot(THIS_DIR);
   const lessonsPath = join(modeRoot, 'core', 'lessons.mjs');
   if (existsSync(lessonsPath)) lessonsApi = await import(pathToFileURL(lessonsPath).href);
+  const trustPath = join(modeRoot, 'core', 'remote-trust.mjs');
+  if (existsSync(trustPath)) remoteTrustApi = await import(pathToFileURL(trustPath).href);
 } catch {}
 
 const BOOTSTRAP_SCRIPT = join(THIS_DIR, 'studio-project-bootstrap.mjs');
@@ -67,7 +71,7 @@ function resolveStudioLabel() {
       if (doc?.version) return `v${doc.version}`;
     }
   } catch {}
-  return 'v2.1.0';
+  return resolveStudioVersionLabel(THIS_DIR);
 }
 
 function isCodeProject(dir) {
@@ -364,7 +368,36 @@ export function summarizeWorkspace(ws, opts = {}) {
           baseInfo?.state?.lastRuntimeVerifyFailed
             ? `；⚠ 上轮真机探针失败(${scrubSummary(baseInfo.state.lastRuntimeVerifyFailure || '', 60)})，未修通前禁止交付`
             : '';
-        gateNote = `${suiteText}${pendingAlert}`;
+        let hookErrAlert = '';
+        try {
+          const errLogPath = join(root, '.audit', 'gate-hook-errors.jsonl');
+          if (existsSync(errLogPath)) {
+            const recentLines = readFileSync(errLogPath, 'utf8')
+              .split(/\r?\n/)
+              .filter(Boolean)
+              .slice(-10)
+              .map((l) => { try { return JSON.parse(l); } catch { return null; } })
+              .filter((e) => e && Date.now() - Date.parse(e.at || 0) <= 24 * 60 * 60 * 1000);
+            if (recentLines.length > 0) {
+              hookErrAlert = `；⚠ 最近 24 小时门禁钩子记录 ${recentLines.length} 次内部异常（详见 .audit/gate-hook-errors.jsonl）`;
+            }
+          }
+        } catch {}
+        let trustNote = '';
+        if (remoteTrustApi) {
+          try {
+            const rt = remoteTrustApi.detectRemoteTrustProfile(root, p);
+            if (!rt.hasRemote) {
+              trustNote = '；[本地护栏模式] 未检测到远端仓库，已启用本地护栏 + 事后快照比对（无服务端 CI 锁）';
+            } else {
+              const perm = remoteTrustApi.inspectRemoteTokenPermissions(root, rt);
+              if (!perm.ok && perm.warning) {
+                trustNote = `\n${perm.warning}`;
+              }
+            }
+          } catch {}
+        }
+        gateNote = `${suiteText}${pendingAlert}${hookErrAlert}${trustNote}`;
       } catch (err) {
         logSessionDiag({
           event: 'gate-summary-error',

@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -37,12 +37,23 @@ import {
   resolveWorkspaceStatePath,
   runVerifiedRuntimeCommand,
   saveGateState,
-  signReceiptPayload,
   stripQuotedText,
   unwrapSubshellCommands,
   validateRobotSuiteEntry,
   verifyReceiptSignature,
 } from '../02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs';
+import {
+  canonicalizePayload as _canonicalizeForTest,
+  getSealKey as _getSealKeyForTest,
+} from '../01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/receipt.mjs';
+
+function signReceiptPayload(obj, rootDir = '') {
+  const clone = { ...(obj && typeof obj === 'object' ? obj : {}) };
+  delete clone.integritySig;
+  return createHmac('sha256', _getSealKeyForTest(rootDir))
+    .update(JSON.stringify(_canonicalizeForTest(clone)), 'utf8')
+    .digest('hex');
+}
 import {
   SHELL_EXPLICIT_WRITE_RE as GUARD_SHELL_WRITE_RE,
   evaluateStudioGuard,

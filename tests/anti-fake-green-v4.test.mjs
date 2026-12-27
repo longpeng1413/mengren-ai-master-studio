@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -18,8 +18,19 @@ import {
   resolveStudioEngineScriptPath,
   resolveWorkspaceStatePath,
   runVerifiedRuntimeCommand,
-  signReceiptPayload,
 } from '../02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs';
+import {
+  canonicalizePayload as _canonicalizeForTest,
+  getSealKey as _getSealKeyForTest,
+} from '../01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/receipt.mjs';
+
+function signReceiptPayload(obj, rootDir = '') {
+  const clone = { ...(obj && typeof obj === 'object' ? obj : {}) };
+  delete clone.integritySig;
+  return createHmac('sha256', _getSealKeyForTest(rootDir))
+    .update(JSON.stringify(_canonicalizeForTest(clone)), 'utf8')
+    .digest('hex');
+}
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const KIT_ROOT = resolve(THIS_DIR, '..');

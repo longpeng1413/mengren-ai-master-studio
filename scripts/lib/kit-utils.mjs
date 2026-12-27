@@ -15,34 +15,104 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const PLUGIN_VERSION = '2.1.0';
-export const EXPECTED_TREE_SHA =
-  '1d6630f9e23ae999c380f481977b68f17034e30f76c5de53c12dadd82267d025';
+export const KIT_ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const MANIFEST_DIR_NAME = '05-校验清单与安全声明';
+export const PLUGIN_DIR_NAME = '01-核心毕业插件';
+export const APPROVED_MANIFEST_NAME = 'approved-plugin-files-sha256.json';
+export const PLUGIN_BASELINE_SUMS_NAME = 'PLUGIN-BASELINE-SHA256SUMS.txt';
+
+function readKitJson(rel, fallback) {
+  try {
+    return JSON.parse(readFileSync(join(KIT_ROOT_DIR, rel), 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+const KIT_PACKAGE = readKitJson('package.json', {});
+const KIT_BASELINE = readKitJson(join(MANIFEST_DIR_NAME, APPROVED_MANIFEST_NAME), {});
+
+export const PLUGIN_VERSION = String(KIT_PACKAGE.version || '0.0.0');
+export const EXPECTED_TREE_SHA = String(KIT_BASELINE.pluginTreeSha256 || '');
 export const PLUGIN_SHORT_ID = EXPECTED_TREE_SHA.slice(0, 12);
-export const PLUGIN_DIR_NAME = `01-核心毕业插件-${PLUGIN_SHORT_ID}`;
-export const APPROVED_MANIFEST_NAME = `approved-plugin-files-sha256-${PLUGIN_SHORT_ID}.json`;
-export const EXPECTED_ENGINE_SHA =
-  'f966954a72c45da6567d45786ab36a9f4f0c94ea37e1cf36756195b657e298af';
-export const EXPECTED_PLUGIN_FILE_COUNT = 54;
-export const EXPECTED_OFFICIAL_TEST_COUNT = 87;
-export const ORIGINAL_ADMIN_PLUGIN_DIR =
-  'C:\\Users\\Administrator\\.gemini\\config\\plugins\\mengren-master-studio';
+export const EXPECTED_ENGINE_SHA = String(KIT_BASELINE.engineSha256 || '');
+export const EXPECTED_PLUGIN_FILE_COUNT = Number(KIT_BASELINE.fileCount || 0);
+export const EXPECTED_OFFICIAL_TEST_COUNT = Number(KIT_BASELINE.officialTestCount || 0);
+export const PLUGIN_ROOT_PLACEHOLDER = '${PLUGIN_ROOT}';
 export const HOOK_KEY_NAME = 'mengren-studio-session-context';
 export const DELIVERY_GATE_HOOK_KEY_NAME = 'mengren-studio-delivery-gate';
 export const MANAGED_HOOK_KEYS = [HOOK_KEY_NAME, DELIVERY_GATE_HOOK_KEY_NAME];
 export const PATH_ADAPTABLE_FILES = new Set([
-  'hooks/hooks.json',
   'skills/pstack-audit-log/SKILL.md',
 ]);
+const PRIVATE_TERM_SALT = 'studio-privacy-v1|';
+export const PRIVATE_TERM_HASHES = Object.freeze(new Set([
+  '6501d1bd09e71581d8b15350',
+  'ecf35052ef2bd9c4aa7eb8c5',
+  '7f03a8df904ea98144ae98e1',
+  'dc6fced331fad3a68eaf277d',
+  '4f300f48d79be3cddd9f117c',
+  '5b0daed2cdf6c9767494da2c',
+  'b6e007edce78955bfee31863',
+  '1b63d671badb46afd5626756',
+]));
+const PRIVATE_TERM_LENGTHS = [3, 4, 5];
+const PRIVATE_ASCII_TERM_HASHES = Object.freeze(new Set([
+  'f7503589ba9386870ecbf206',
+  '0230aae8b091a779b3fb2495',
+  '200cb43e105d965dbaa368a8',
+  '2185b23ee3b15dd0acd12d0e',
+]));
+const LOCAL_PRIVATE_TERMS_FILE = '.private-terms.local.txt';
+
+export function hashPrivateTerm(term) {
+  return createHash('sha256').update(PRIVATE_TERM_SALT + String(term)).digest('hex').slice(0, 24);
+}
+
+function loadLocalPrivateTermHashes() {
+  const out = new Set(PRIVATE_TERM_HASHES);
+  try {
+    for (const line of readFileSync(join(KIT_ROOT_DIR, LOCAL_PRIVATE_TERMS_FILE), 'utf8').split(/\r?\n/)) {
+      const t = line.trim();
+      if (t && !t.startsWith('#')) out.add(hashPrivateTerm(t));
+    }
+  } catch {}
+  return out;
+}
+
+export function findPrivateTermHits(text, hashes = loadLocalPrivateTermHashes()) {
+  const hits = new Set();
+  for (const m of String(text || '').matchAll(/[\u3400-\u9fff]{3,}/g)) {
+    const chars = [...m[0]];
+    for (const len of PRIVATE_TERM_LENGTHS) {
+      for (let i = 0; i + len <= chars.length; i++) {
+        const h = hashPrivateTerm(chars.slice(i, i + len).join(''));
+        if (hashes.has(h)) hits.add(h);
+      }
+    }
+  }
+  return [...hits];
+}
+
+function hasPrivateAsciiDomainTerm(text) {
+  for (const m of String(text || '').matchAll(/\b[a-z0-9]{2,12}\b/gi)) {
+    if (PRIVATE_ASCII_TERM_HASHES.has(hashPrivateTerm(m[0].toLowerCase()))) return true;
+  }
+  return false;
+}
+
+const PRIVATE_TERMS_MATCHER = { test: (text) => findPrivateTermHits(text).length > 0 };
+const PRIVATE_DOMAIN_MATCHER = { test: (text) => hasPrivateAsciiDomainTerm(text) };
+
 export const OPEN_SOURCE_PRIVACY_PATTERNS = Object.freeze([
   { name: 'WINDOWS_ADMIN_PATH', re: /C:(?:\\+|\/)Users(?:\\+|\/)Administrator/i },
   { name: 'HARDCODED_WIN_USER_PATH', re: /[A-Z]:(?:\\+|\/)Users(?:\\+|\/)[A-Za-z0-9._-]+/i },
-  { name: 'PRIVATE_PROJECTS', re: /猛人看盘|猛人输入法|猛人学习|猛人快传|猛人灵修|喜悦之道|峰级线/i },
+  { name: 'PRIVATE_PROJECTS', re: PRIVATE_TERMS_MATCHER },
   { name: 'PRIVATE_DIR', re: /mengren(?:\\+|\/)private/i },
-  { name: 'PRIVATE_DRIVES', re: /[DE]:(?:\\+|\/)(?:猛人|mengren-(?!ai-master-studio)|交易指标)/i },
-  { name: 'SECRET_TOKEN', re: /\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z\-_]{30,})\b/ },
+  { name: 'PRIVATE_DRIVES', re: /[D-Z]:(?:\\+|\/)(?:猛人|mengren-(?!ai-master-studio))/i },
+  { name: 'SECRET_TOKEN', re: /\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z\-_]{30,})\b/ },
   { name: 'PERSONAL_EMAIL', re: /[a-zA-Z0-9._%+-]+@(?:qq|163|126|gmail|outlook|hotmail)\.com/i },
-  { name: 'PRIVATE_DOMAIN_TERMS', re: /\b(?:23m|5h|secbars?)\b/i },
+  { name: 'PRIVATE_DOMAIN_TERMS', re: PRIVATE_DOMAIN_MATCHER },
 ]);
 
 export function sha256Buf(buf) {
@@ -185,58 +255,32 @@ export function syncDirectoryExact(srcDir, dstDir) {
   }
 }
 
-export function isSameAsOriginalAdminDir(targetPluginDir) {
-  const normTarget = resolve(targetPluginDir).replace(/\//g, '\\');
-  if (process.platform === 'win32') {
-    return normTarget.toLowerCase() === ORIGINAL_ADMIN_PLUGIN_DIR.toLowerCase();
-  }
-  return false;
+export function adaptPluginText(text, targetPluginDir) {
+  return String(text).split(PLUGIN_ROOT_PLACEHOLDER).join(resolve(targetPluginDir));
+}
+
+export function unadaptPluginText(text, targetPluginDir) {
+  return String(text).split(resolve(targetPluginDir)).join(PLUGIN_ROOT_PLACEHOLDER);
 }
 
 export function adaptInstalledPluginPaths(targetPluginDir) {
-  if (isSameAsOriginalAdminDir(targetPluginDir)) {
-    return { adapted: false, adaptedFiles: [] };
-  }
   const adaptedFiles = [];
-  const guardPath = join(targetPluginDir, 'hooks', 'studio-pre-tool-guard.mjs');
-  const nestedHooksPath = join(targetPluginDir, 'hooks', 'hooks.json');
-  if (existsSync(nestedHooksPath)) {
-    const hooksObj = JSON.parse(readFileSync(nestedHooksPath, 'utf8'));
-    if (Array.isArray(hooksObj?.hooks?.PreToolUse)) {
-      for (const entry of hooksObj.hooks.PreToolUse) {
-        if (Array.isArray(entry.hooks)) {
-          for (const h of entry.hooks) {
-            if (typeof h.command === 'string' && h.command.includes('studio-pre-tool-guard.mjs')) {
-              h.command = `node "${guardPath}"`;
-            }
-          }
-        }
-      }
-    }
-    writeFileSync(nestedHooksPath, JSON.stringify(hooksObj, null, 2) + '\n', 'utf8');
-    adaptedFiles.push('hooks/hooks.json');
-  }
-
-  const auditSkillPath = join(targetPluginDir, 'skills', 'pstack-audit-log', 'SKILL.md');
-  if (existsSync(auditSkillPath)) {
-    const logScriptPath = join(
-      targetPluginDir,
-      'skills',
-      'pstack-audit-log',
-      'scripts',
-      'log-decision.mjs',
-    );
-    const oldText = readFileSync(auditSkillPath, 'utf8');
-    const newText = oldText.replace(
-      /C:\\Users\\Administrator\\\.gemini\\config\\plugins\\mengren-master-studio\\skills\\pstack-audit-log\\scripts\\log-decision\.mjs/g,
-      logScriptPath,
-    );
+  for (const rel of PATH_ADAPTABLE_FILES) {
+    const abs = join(targetPluginDir, ...rel.split('/'));
+    if (!existsSync(abs)) continue;
+    const oldText = readFileSync(abs, 'utf8');
+    const newText = adaptPluginText(oldText, targetPluginDir);
     if (newText !== oldText) {
-      writeFileSync(auditSkillPath, newText.replace(/\r\n/g, '\n'), 'utf8');
-      adaptedFiles.push('skills/pstack-audit-log/SKILL.md');
+      writeFileSync(abs, newText.replace(/\r\n/g, '\n'), 'utf8');
+      adaptedFiles.push(rel);
     }
   }
   return { adapted: adaptedFiles.length > 0, adaptedFiles };
+}
+
+export function hashInstalledPluginFile(absPath, rel, targetPluginDir) {
+  if (!PATH_ADAPTABLE_FILES.has(rel)) return sha256File(absPath);
+  return sha256Buf(Buffer.from(unadaptPluginText(readFileSync(absPath, 'utf8'), targetPluginDir), 'utf8'));
 }
 
 export function mergeHooksJson(hooksPath, fragmentObj) {

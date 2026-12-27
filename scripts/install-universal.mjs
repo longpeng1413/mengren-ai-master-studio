@@ -16,7 +16,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isCliArgError, isMainEntry, parseCliArgs as parseSharedCliArgs, PLUGIN_DIR_NAME } from './lib/kit-utils.mjs';
+import { isCliArgError, isMainEntry, parseCliArgs as parseSharedCliArgs, PLUGIN_DIR_NAME, PLUGIN_VERSION } from './lib/kit-utils.mjs';
 
 export const BLOCK_START = '<!-- MENGREN-MASTER-STUDIO:START -->';
 export const BLOCK_END = '<!-- MENGREN-MASTER-STUDIO:END -->';
@@ -40,6 +40,17 @@ export const BUNDLED_PLUGIN_SOURCE = join(KIT_ROOT, PLUGIN_DIR_NAME, 'mengren-ma
 export const BUNDLED_UNIVERSAL_GUARD = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-universal-guard.mjs');
 export const BUNDLED_DELIVERY_GATE = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs');
 export const BUNDLED_PROBES = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-probes.mjs');
+export const BUNDLED_RESOLVE_ROOT = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-resolve-root.mjs');
+
+function backupHostFileOnce(hostDir, relName, absPath) {
+  if (!existsSync(absPath)) return;
+  const dst = join(hostDir, '.studio-pre-multi-backup', relName);
+  if (existsSync(dst)) return;
+  try {
+    ensureDir(dirname(dst));
+    copyFileSync(absPath, dst);
+  } catch {}
+}
 
 function ensureDir(dirPath) {
   mkdirSync(dirPath, { recursive: true });
@@ -252,15 +263,16 @@ function buildHostRulesContent(sourceRoot, hostName) {
     copilot: '当前宿主为 GitHub Copilot：全局指令位于 ~/.copilot/copilot-instructions.md，技能已挂载至 ~/.copilot/skills/pstack-*。',
   };
   const hint = hostHints[hostName] || `当前宿主为 ${hostName}。`;
+  const verTag = `v${PLUGIN_VERSION}`;
   return [
-    `> **猛人大师研发工坊 v2.1.0（通用插件自动同步块，请勿手改起止标记）**`,
+    `> **猛人大师研发工坊 ${verTag}（通用插件自动同步块，请勿手改起止标记）**`,
     `> - ${hint}`,
     `> - 确定性治理引擎路径：\`${enginePath}\``,
     `> - 内置 GUI 标准探针：\`${join(sourceRoot, 'probes', 'gui-evidence.mjs')}\`（及全局 \`tools/studio-probes.mjs\`）`,
     `> - 五岗角色定义目录：\`${agentsDir}\``,
-    `> - v2.1.0 三道硬底线 + 五大确定性状态机 + Quick/Release 双轨 + 三层指纹隔离：日常默认 Quick 单端（10~20 分钟真窗截图+零乱码），正式发版/多端切 Release 全端；三层部署状态机隔离 candidate_build / preprod_deploy / prod_release；改文档或测试脚本不连坐产品回执；语义身份早停防换壳与防双记，熔断单一真源协调器支持条件全齐/纯目检即时自解锁；遇真实外部阻塞走 \`studio-engine.mjs report-blocker\` 附真报错与 \`>=2\` 选项免误熔断；红→绿修复自动沉淀至 \`.audit/lessons.jsonl\`；严禁打补丁式修复，必须系统级根治防复发。`,
+    `> - ${verTag} 信任根架构：本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审；支持通用内核 + 可选领域 Profile、三层指纹隔离、Quick/Release 双轨、连败早停与合法阻塞直通车（\`studio-engine.mjs report-blocker\`），严禁打补丁式特判。`,
     `> - 六位一体实名播报与异常即红灯：总管统筹 + 架构/研发/洁癖/质检四岗实名派单回报 + 确定性引擎落盘；任何报错、强杀、超时或证据异常立即判定红灯，严禁瞒报或把未验证当通过。`,
-    `> - 反假绿 4.0 确定性审计与门禁 9 视觉目检红线：质检报告须经 \`studio-engine.mjs audit-qa-report\` 与 \`audit-verify-skill\` 静态扫描机械拦截探针失明、前置跳过、黑盒无轨迹、尾部停滞、早退采样、GUI 无头/无图盲跑、黑/白/纯色残图与 UTF-8/GBK 乱码，签发 \`schema: 5\` 视觉防伪回执并由研发总管或 QA 通过 \`read_file\` 完成门禁 9 视觉目检且核查最差 Top 3 极值，发生放水事故按双单连坐同步修产品与修脚本。`,
+    `> - 反假绿 4.0 确定性审计与门禁 9 视觉目检红线：质检报告经 \`studio-engine.mjs audit-qa-report\` 校验真窗像素截图与零乱码文本，签发 \`schema: 5\` 视觉防伪回执并由研发总管或 QA 通过 \`read_file\` 完成门禁 9 视觉目检。`,
     '',
     coreRules,
   ].join('\n');
@@ -350,11 +362,15 @@ function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript, probesSc
     syncFile(join(sourceRoot, 'agents', file), join(claudeDir, 'agents', file));
   }
   const claudeMdPath = join(claudeDir, 'CLAUDE.md');
+  backupHostFileOnce(claudeDir, 'CLAUDE.md', claudeMdPath);
   upsertManagedMarkdownFile(claudeMdPath, buildHostRulesContent(sourceRoot, 'claude'));
 
   const srcGateScript = deliveryGateScript || resolveDeliveryGateScript(homeDir);
   const hostGateScript = join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs');
   syncFile(srcGateScript, hostGateScript);
+  if (existsSync(BUNDLED_RESOLVE_ROOT)) {
+    syncFile(BUNDLED_RESOLVE_ROOT, join(claudeDir, 'tools', 'studio-resolve-root.mjs'));
+  }
   const srcProbesScript = probesScript || resolveProbesScript(homeDir);
   const hostProbesScript = join(claudeDir, 'tools', 'studio-probes.mjs');
   if (existsSync(srcProbesScript)) {
@@ -362,6 +378,7 @@ function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript, probesSc
   }
 
   const settingsPath = join(claudeDir, 'settings.json');
+  backupHostFileOnce(claudeDir, 'settings.json', settingsPath);
   const settings = readJsonOrEmpty(settingsPath);
   if (!settings.hooks || typeof settings.hooks !== 'object') settings.hooks = {};
   const existingPre = Array.isArray(settings.hooks.PreToolUse) ? settings.hooks.PreToolUse : [];
@@ -415,6 +432,7 @@ function uninstallClaude({ sourceRoot, homeDir }) {
   const rulesCleaned = cleanManagedMarkdownFile(join(claudeDir, 'CLAUDE.md'));
   const hostGateRemoved = removeEntrySafely(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs'));
   const hostProbesRemoved = removeEntrySafely(join(claudeDir, 'tools', 'studio-probes.mjs'));
+  removeEntrySafely(join(claudeDir, 'tools', 'studio-resolve-root.mjs'));
   removeDirIfEmpty(join(claudeDir, 'tools'));
   const settingsPath = join(claudeDir, 'settings.json');
   let hookCleaned = false;
@@ -551,8 +569,12 @@ function installCursor({ sourceRoot, homeDir, projectDir, mode, guardScript }) {
   const srcGuardScript = guardScript || resolveUniversalGuardScript(sourceRoot, homeDir);
   const hostGuardScript = join(cursorDir, 'tools', 'studio-universal-guard.mjs');
   syncFile(srcGuardScript, hostGuardScript);
+  if (existsSync(BUNDLED_RESOLVE_ROOT)) {
+    syncFile(BUNDLED_RESOLVE_ROOT, join(cursorDir, 'tools', 'studio-resolve-root.mjs'));
+  }
 
   const hooksPath = join(cursorDir, 'hooks.json');
+  backupHostFileOnce(cursorDir, 'hooks.json', hooksPath);
   const hooksDoc = readJsonOrEmpty(hooksPath);
   if (typeof hooksDoc.version !== 'number') hooksDoc.version = 1;
   if (!hooksDoc.hooks || typeof hooksDoc.hooks !== 'object') hooksDoc.hooks = {};
@@ -591,6 +613,7 @@ function uninstallCursor({ sourceRoot, homeDir, projectDir }) {
   }
   const rulesCleaned = removeEntrySafely(join(cursorDir, 'rules', 'mengren-master-studio.mdc'));
   const hostGuardRemoved = removeEntrySafely(join(cursorDir, 'tools', 'studio-universal-guard.mjs'));
+  removeEntrySafely(join(cursorDir, 'tools', 'studio-resolve-root.mjs'));
   removeDirIfEmpty(join(cursorDir, 'tools'));
   const hooksPath = join(cursorDir, 'hooks.json');
   let hookCleaned = false;
@@ -985,10 +1008,10 @@ function buildWebPromptMarkdown({ coreRules, agents, skillSections, title, intro
     '',
     '---',
     '',
-    '## 六位一体实名播报、v2.1.0 三道硬底线、五大确定性状态机与异常即红灯铁律',
+    `## 六位一体实名播报、v${PLUGIN_VERSION} 信任根架构与异常即红灯铁律`,
     '',
     '- 每次跨岗执行须实名标注「总管统筹 / 架构·研发·洁癖·质检专家回报 / 确定性引擎落盘」。',
-    '- 遵循 v2.1.0 三道硬底线、五大确定性状态机与 Quick/Release 双轨制（日常默认 Quick 单端真窗截图+零乱码，正式发版切 Release 全端；三层部署隔离 candidate_build / preprod_deploy / prod_release；三层指纹隔离保证调测试/改文档不连坐产品回执；语义早停连败 2 次防换壳防双记，熔断条件全齐/目检完结即时自解锁；遇真实外部阻塞走 `studio-engine.mjs report-blocker` 附真报错与选项免熔断；严禁打补丁式修复，必须系统级根治防复发）。',
+    `- 遵循 v${PLUGIN_VERSION} 信任根架构（本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审）与 Quick/Release 双轨制：通用内核零垂类词、按项目能力自适应、三层指纹隔离、连败早停与合法阻塞直通车（\`studio-engine.mjs report-blocker\`），严禁打补丁式修复。`,
     '- 任何报错、强杀、超时、探针失败或校验缺失立即判定红灯，严禁瞒报或把未验证当通过。',
     '- 质检报告优先接入内置 `studio-probes`，并强制附带反假绿自证四栏（探针活性 + 最差 Top 3 极值 + 前置命中率 + GUI 真窗像素截图/零乱码文本审计），经 `studio-engine.mjs audit-qa-report` / `audit-verify-skill` 机械拦截假绿并签发 `schema: 5` 视觉防伪回执；总管转报 PASS 前须完成门禁 9 `read_file` 视觉目检与二次独立核验，放水事故一律双单连坐硬化。',
     '',
@@ -1242,7 +1265,7 @@ if (isMainEntry(import.meta.url)) {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.help) {
       console.log([
-        '猛人大师研发工坊 · 全平台多软件一键安装器 (v2.1.0)',
+        `猛人大师研发工坊 · 全平台多软件一键安装器 (v${PLUGIN_VERSION})`,
         '用法: node scripts/install-universal.mjs [选项]',
         '  --action  install | status | uninstall | export-web (默认: install)',
         `  --target  auto | all | ${SUPPORTED_TARGETS.join(',')} (默认: auto 自动识别本机已装软件)`,

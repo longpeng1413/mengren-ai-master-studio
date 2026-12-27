@@ -2,6 +2,46 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v3.0.0] - 2026-12-27（五阶段系统级整改收口：P0 安全热修 + 分层信任根与服务端 CI 终审 + 通用内核零垂类词与 Profile 剥离 + 按事件动态加载与 50MB 流式增量性能优化 + Prettier/gzip 字节预算与 `.audit` GC 及无损首备回滚，核心基线 `9059aa42f144`）
+
+### 核心插件基线重签（61 文件纯 LF · 官方回归 87/87 全绿 · 微内核 gzip 预算 `<= 320 KB`）
+- **核心目录标准化**：将 `01-核心毕业插件-<shortId>/` 固定为 `01-核心毕业插件/`，配合 `scripts/rebaseline.mjs` 与 `package.json` 单源版本号自动重签，彻底消除每次发版目录改名。
+- **核心插件基线**：
+  - 整树 SHA-256：`9059aa42f14413c6d477d2c7711a65a78095db61103e07be83ac1d37391faed9`（短指纹 `9059aa42f144`）
+  - 核心引擎 `studio-engine.mjs` SHA-256：`f9b24e9bf27fa3ca1efca28bafc99968fd926fc2b1e086cd237680eed7a3c4c2`
+  - 新增 5 套端到端阶段测试套件（`stage1-p0-security` / `stage2-trust-root` / `stage3-low-false-positive-and-profiles` / `stage4-performance` / `stage5-simplification-and-gc`），全仓所有测试 0 skip 全绿。
+
+### 阶段 1 · P0 安全加固与隐私零豁免
+- **P0-1 间接执行与多语言发布拦截**：新增统一 `parseGitInvocation`（支持 `-C`/`-c`/`--git-dir`/alias 展开）、cmd 单 `&` 分段、变量命令头展开、`Start-Process` 与 PowerShell `-EncodedCommand` UTF-16LE 解码；新增 `extractIndirectExecCommandsFromSegment` 扫描 `node -e`/`python -c` 与工作区包装脚本，补齐 `pnpm`/`yarn`/`bun`/`cargo`/`poetry`/`twine`/`gem`/`nuget`/`docker`/`helm` 发布命令拦截。
+- **P0-2 随机密钥文件**：移除 `signReceiptPayload` 公开导出，改用 `randomBytes(32)` 独立密钥文件 `~/.gemini/config/.studio-seal.key`（`0o600`），拒绝旧可推导公式伪造回执。
+- **P0-3 探针 `file` 模式拒充运行证据**：`probes/gui-evidence.mjs` 标注 `evidenceSource`，`file` 模式下 `processLaunched`/`windowVisible` 为 `false`，`auditQaReport` 明确拒绝 `FILE_MODE_NOT_RUNTIME_EVIDENCE`。
+- **P0-4 治理保护名单与合同 SHA 绑定**：补齐 `contract-*`/`first-failure-*`/`frozen-candidate`/`circuit-breaker`/`checkpoints`/`blocker-report`/`receipt-reports` 保护，`verify-pass` 绑定 `contractSha256`。
+- **P0-5 ReDoS 修复**：`extractSegmentHead` 改写为 O(n) 确定性线性扫描，4KB 病态输入 5 例总耗时从 6,468ms 降至 `<10ms`。
+- **P0-6 Fail-Closed 分级拦截与指纹空值漂移**：损坏 JSON 与钩子内部异常遇高危特征拒绝放行并落盘 `.audit/gate-hook-errors.jsonl`（`SessionStart` 置顶提示）；`git status` timeout 提至 5000ms、去 800 行截断、指纹为 `null` 一律视漂移。
+- **P0-7 工具提取单一真源与 `call_mcp_tool`**：新增 `extractToolInvocation` 解包 `call_mcp_tool`、识别 `apply_edits` `cwd`/`verify` 与 `manage_task send_input`。
+- **P0-8 Token 化危险护栏合一 + P1-15 隐私零豁免**：新建 `core/danger-guard.mjs` 统一两份危险护栏（忽略提交信息/搜索模式引号字面量），`scripts/lib/kit-utils.mjs` 纳入无豁免隐私扫描。
+
+### 阶段 2 · 分层信任根迁移与死锁根治（D1=A / D2=A）
+- **事后快照比对与桌面白名单（`core/audit-snapshot.mjs`）**：记录受保护治理文件基线快照并在工具调用后差分检出非受信任篡改（`SNAPSHOT_TAMPER_DETECTED`）；校验桌面新增/变更可执行文件必须匹配已验回执 SHA-256（`DESKTOP_ARTIFACT_NOT_IN_VERIFIED_WHITELIST`）。
+- **远端 CI 终审与纯本地回退（`core/remote-trust.mjs` + `.github/workflows/studio-verify.yml`）**：有远端仓且启用分支保护 + CI 时本地推送门禁降级为提示交由服务端 CI 终审；`SessionStart` 检查令牌最小权限与 `enforce_admins` 输出红色告警；无远端仓自动回退本地护栏 + 快照比对。
+- **TOCTOU 防护、并发状态合并、损坏恢复与死锁根治**：`run-verified.mjs` 校验运行前后指纹一致与运行期零失效；统一状态目录并写前重读合并单调红灯；新增 `studio-engine.mjs recover-state`；回执复制独立不可变报告副本到 `.audit/receipt-reports/`，`report-blocker` 支持门禁错码证据，仓外写入不污染工作区状态。
+
+### 阶段 3 · 降误杀、通用内核剥离与多技术栈零误杀（D3=A）
+- **K 线业务剥离**：新建 `profiles/chart-kline.mjs` 与通用注册表 `profiles/index.mjs`，通用内核 `core/`/`hooks/`/`probes/` 零业务词（C1 机器人机械守卫）。
+- **合同与审计器降误杀**：只读约束改按分句优先写意图并新增 `--writable` 解锁；`selectPlaybookRoute` 词边界与闲聊过滤；入口探测不再放水给无关约束需求；修复 `settings panel` / `exists:false` / `ANSI` / `mqtt` 误杀，补齐截图时间绑定（`SCREENSHOT_STALE_BEFORE_RUN`）与 SHA-256 去重。
+- **多技术栈闭环与 0 误杀语料**：移除 `collectMandatoryRegressionEntries` 盲扫仓内测试文件，补齐 Vitest / Jest 输出解析与默认运行器；验证 Node / Vitest / Jest / Rust / Python / Android / Tauri / Web / 纯文档仓开箱接入，300+ 条跨 7 技术栈正常命令语料误杀率为 0。
+
+### 阶段 4 · 性能优化与科学基准对比
+- **按事件动态加载与 0-import 短路**：新建 `hooks/cli-dispatch.mjs` 与 `hooks/hook-utils.mjs` 切断 `pre-tool` / `stop` 对重模块的静态依赖；`read_file` 非图片 `post-tool` 零重模块极速短路（p50 **97.9ms → 51.9ms**，降幅 47%）。
+- **懒指纹与解析缓存**：`pre-tool` 与 `post-tool` 改为按需懒拉 git 指纹（`git status` p50 **115.3ms → 85.4ms**，`npm test` p50 **125.2ms → 95.0ms**，写文件 0 次 git 子进程）；`shell-parse` 增加 256 条解析缓存（500x 耗时 **9.04ms → 1.07ms**）。
+- **50MB 日志流式增量读取**：`syncSubagentsFromTranscript` 改用 256KB Buffer 流式扫描 + `state.transcriptSync` 偏移量续读（首次 **43.7ms**，增量 **42.3ms → 1.0ms** 提速 42 倍，无变化重查 **0.1ms**）。
+
+### 阶段 5 · 精简、D4 字节预算、`.audit` GC、安装器修复与规则瘦身（D4=A）
+- **死代码与重复代码清理**：删除 `scanSingleScriptForFakeGreen`、`DEFAULT_SENSITIVE_PATTERNS`、`extractSubshells` 等死代码；合并 `log-decision.mjs` 复用 `collab-ledger.mjs`、`qa-auditor` 复用 `splitShellSegments`、4 份重复 `resolveModeRoot` 收口至 `studio-resolve-root.mjs`、两份 PNG 生成器合一。
+- **D4=A 废除行数红线**：新增 `.prettierrc.json` 格式化消除全部压行墙，C8 守卫改为微内核 gzip 压缩预算（`<= 320 KB`）+ 无压行单行墙。
+- **运维自洁与边界修复**：新增 `studio-engine.mjs gc`；修复 `fingerprint.mjs` 仅认根级测试目录且规则/技能 `.md` 归行为层；`stop.mjs` 熔断按稳定类别指纹计数；补齐 `taskId` 防路径穿越、`ttlMs` 校验与崩溃空锁回收、`frozen-candidate-<taskId>` 并发隔离、交付后清零失败计数与 `lessons` 业务改动质量过滤。
+- **安装器 P1-14 与常驻规则瘦身**：首次安装备份永久标记 `pristine` 并清理超 3 份普通备份，状态并集累积，`update.mjs` 尊重既有规则，`uninstall.mjs` 级联清理多平台；常驻规则瘦身超 50% 并彻底删除绝对化宣传用语。
+
 ## [v2.1.0] - 2026-12-25（五大确定性状态机系统级根治 + 「严禁打补丁・系统根治防复发」铁律固化 + 54 文件纯 LF 冻结重签 + 87/87 官方回归全绿 + C8 机器人真进程状态机断言升级，核心基线 `1d6630f9e23a`）
 
 ### 核心插件基线重签（54 文件纯 LF 冻结重签 · 官方回归 87/87 全绿 · 微内核 17,649 行 `<= 17,900`）

@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
@@ -33,7 +33,56 @@ const RECOMMENDED_RULES = [
   'open-artifact-location.md',
 ];
 
-function backupCurrentEnvironment(paths) {
+function findExistingPristineBackup(paths) {
+  if (existsSync(paths.installStatePath)) {
+    try {
+      const prev = JSON.parse(readFileSync(paths.installStatePath, 'utf8'));
+      const cand = prev?.pristineBackupDir || prev?.backupDir;
+      if (cand && existsSync(join(cand, 'backup-manifest.json'))) {
+        const man = JSON.parse(readFileSync(join(cand, 'backup-manifest.json'), 'utf8'));
+        if (man?.pristine === true || !prev?.pristineBackupDir) return cand;
+      }
+    } catch {}
+  }
+  if (!existsSync(paths.backupsBaseDir)) return null;
+  try {
+    const dirs = readdirSync(paths.backupsBaseDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name.startsWith('studio-portable-pre-install-'))
+      .map((e) => join(paths.backupsBaseDir, e.name))
+      .sort();
+    for (const d of dirs) {
+      const mp = join(d, 'backup-manifest.json');
+      if (!existsSync(mp)) continue;
+      try {
+        if (JSON.parse(readFileSync(mp, 'utf8'))?.pristine === true) return d;
+      } catch {}
+    }
+  } catch {}
+  return null;
+}
+
+function pruneOldNonPristineBackups(backupsBaseDir, keepRecent = 3) {
+  if (!existsSync(backupsBaseDir)) return;
+  try {
+    const nonPristine = [];
+    for (const ent of readdirSync(backupsBaseDir, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !ent.name.startsWith('studio-portable-pre-install-')) continue;
+      const full = join(backupsBaseDir, ent.name);
+      const mp = join(full, 'backup-manifest.json');
+      let isPristine = false;
+      if (existsSync(mp)) {
+        try { isPristine = JSON.parse(readFileSync(mp, 'utf8'))?.pristine === true; } catch {}
+      }
+      if (!isPristine) nonPristine.push({ name: ent.name, full });
+    }
+    nonPristine.sort((a, b) => b.name.localeCompare(a.name));
+    for (let i = keepRecent; i < nonPristine.length; i++) {
+      try { rmSync(nonPristine[i].full, { recursive: true, force: true }); } catch {}
+    }
+  } catch {}
+}
+
+function backupCurrentEnvironment(paths, { isPristine = false } = {}) {
   const backupDir = join(paths.backupsBaseDir, `studio-portable-pre-install-${timestampTag()}`);
   mkdirSync(backupDir, { recursive: true });
   const records = [];
@@ -70,6 +119,7 @@ function backupCurrentEnvironment(paths) {
   recordFile('hooks.json', paths.hooksPath);
   recordFile('GEMINI.md', paths.geminiMdPath);
   recordFile('rules/studio-lifecycle-and-bootstrap.md', join(paths.rulesDir, 'studio-lifecycle-and-bootstrap.md'));
+  recordFile('tools/studio-resolve-root.mjs', join(paths.toolsDir, 'studio-resolve-root.mjs'));
   recordFile('tools/studio-project-bootstrap.mjs', join(paths.toolsDir, 'studio-project-bootstrap.mjs'));
   recordFile('tools/studio-session-start-hook.mjs', join(paths.toolsDir, 'studio-session-start-hook.mjs'));
   recordFile('tools/studio-delivery-gate-hook.mjs', join(paths.toolsDir, 'studio-delivery-gate-hook.mjs'));
@@ -80,7 +130,8 @@ function backupCurrentEnvironment(paths) {
   }
 
   const manifest = {
-    schema: 1,
+    schema: 2,
+    pristine: Boolean(isPristine),
     createdAt: new Date().toISOString(),
     homeDir: paths.homeDir,
     backupDir,
@@ -138,8 +189,20 @@ export async function runInstall(options = {}) {
     };
   }
 
+  let prevState = null;
+  if (existsSync(paths.installStatePath)) {
+    try { prevState = JSON.parse(readFileSync(paths.installStatePath, 'utf8')); } catch {}
+  }
+  const existingPristine = prevState
+    ? (prevState.pristineBackupDir && existsSync(join(prevState.pristineBackupDir, 'backup-manifest.json'))
+      ? prevState.pristineBackupDir
+      : findExistingPristineBackup(paths))
+    : null;
+  const isFirstPristine = !existingPristine;
+
   process.stderr.write('[install 2/5] 自动备份目标电脑既有配置与插件...\n');
-  const backup = backupCurrentEnvironment(paths);
+  const backup = backupCurrentEnvironment(paths, { isPristine: isFirstPristine });
+  const pristineBackupDir = existingPristine || backup.backupDir;
   let installResult = null;
 
   try {
@@ -156,6 +219,10 @@ export async function runInstall(options = {}) {
     copyFileSync(
       join(paths.srcGlobalDir, 'rules', 'studio-lifecycle-and-bootstrap.md'),
       join(paths.rulesDir, 'studio-lifecycle-and-bootstrap.md'),
+    );
+    copyFileSync(
+      join(paths.srcGlobalDir, 'tools', 'studio-resolve-root.mjs'),
+      join(paths.toolsDir, 'studio-resolve-root.mjs'),
     );
     copyFileSync(
       join(paths.srcGlobalDir, 'tools', 'studio-project-bootstrap.mjs'),
@@ -183,6 +250,12 @@ export async function runInstall(options = {}) {
     const hookFragment = JSON.parse(readFileSync(join(paths.srcGlobalDir, 'hooks.fragment.json'), 'utf8'));
     const hooksMergeRes = mergeHooksJson(paths.hooksPath, hookFragment);
 
+    const sealKeyPath = join(paths.geminiConfigDir, '.studio-seal.key');
+    if (!existsSync(sealKeyPath)) {
+      const { randomBytes } = await import('node:crypto');
+      writeFileSync(sealKeyPath, `${randomBytes(32).toString('hex')}\n`, { encoding: 'utf8', mode: 0o600 });
+    }
+
     const installedOptionalRules = [];
     let geminiMdAction = 'untouched';
     if (withRecommendedRules) {
@@ -209,23 +282,32 @@ export async function runInstall(options = {}) {
       } catch {}
     }
 
+    const mergedOptionalRules = [...new Set([...(Array.isArray(prevState?.installedOptionalRules) ? prevState.installedOptionalRules : []), ...installedOptionalRules])];
+    const effectiveGeminiMdAction =
+      prevState?.geminiMdAction === 'created_from_recommended_template'
+        ? 'created_from_recommended_template'
+        : geminiMdAction;
+
     const stateDoc = {
-      schema: 1,
-      installedAt: new Date().toISOString(),
+      schema: 2,
+      installedAt: prevState?.installedAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       studioVersion: PLUGIN_SHORT_ID,
       homeDir: paths.homeDir,
       targetPluginDir: paths.targetPluginDir,
       pathAdapted: adaptRes.adapted,
       adaptedFiles: adaptRes.adaptedFiles,
       backupDir: backup.backupDir,
+      pristineBackupDir,
       hookKey: HOOK_KEY_NAME,
       managedHookKeys: MANAGED_HOOK_KEYS,
       withRecommendedRules,
-      installedOptionalRules,
-      geminiMdAction,
+      installedOptionalRules: mergedOptionalRules,
+      geminiMdAction: effectiveGeminiMdAction,
     };
     mkdirSync(dirname(paths.installStatePath), { recursive: true });
     writeFileSync(paths.installStatePath, JSON.stringify(stateDoc, null, 2) + '\n', 'utf8');
+    pruneOldNonPristineBackups(paths.backupsBaseDir, 3);
 
     process.stderr.write('[install 5/5] 执行安装后全量自检（指纹、安全护栏、断点钩子与官方回归）...\n');
     const verifyRes = runVerification({

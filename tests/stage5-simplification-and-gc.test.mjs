@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const KIT_ROOT = resolve(__dirname, '..');
+const PLUGIN_ROOT = join(KIT_ROOT, '01-核心毕业插件', 'mengren-master-studio');
+const MODE_ROOT = join(PLUGIN_ROOT, 'skills', 'pstack-mode');
+const ENGINE_CLI = join(MODE_ROOT, 'scripts', 'studio-engine.mjs');
+
+const fpMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'fingerprint.mjs')).href);
+const contractMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'contract.mjs')).href);
+const testRunnersMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'test-runners.mjs')).href);
+const lessonsMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'lessons.mjs')).href);
+const fsSafetyMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'fs-safety.mjs')).href);
+const scriptLintMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'script-lint.mjs')).href);
+const shellParseMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'shell-parse.mjs')).href);
+const stopMod = await import(pathToFileURL(join(MODE_ROOT, 'hooks', 'stop.mjs')).href);
+
+test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻规则瘦身 >=50% 且去绝对化', () => {
+  assert.equal('DEFAULT_SENSITIVE_PATTERNS' in fsSafetyMod, false, '死代码 DEFAULT_SENSITIVE_PATTERNS 应已删除');
+  assert.equal('scanSingleScriptForFakeGreen' in scriptLintMod, false, '死代码 scanSingleScriptForFakeGreen 应已删除');
+  assert.equal('extractSubshells' in shellParseMod, false, '冗余别名 extractSubshells 应已删除');
+
+  let totalGzip = 0;
+  const walls = [];
+  for (const sub of ['core', 'hooks', 'probes', 'profiles', 'scripts']) {
+    const dir = join(MODE_ROOT, sub);
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith('.mjs')) continue;
+      const txt = readFileSync(join(dir, f), 'utf8');
+      totalGzip += gzipSync(txt).length;
+      const lines = txt.split('\n');
+      lines.forEach((l, i) => {
+        if (
+          l.length > 360 &&
+          /;\s*\S/.test(l) &&
+          !/^\s*(?:const\s+[A-Z0-9_]+_RE\s*=|\/.*\/[a-z]*[,;]?\s*$)/.test(l)
+        ) {
+          walls.push(`${sub}/${f}:${i + 1}(len=${l.length})`);
+        }
+      });
+    }
+  }
+  assert.ok(totalGzip <= 320 * 1024, `微内核 gzip 体积 ${totalGzip}B 超出 320KB 预算`);
+  assert.deepEqual(walls, [], `存在压行超长单行墙: ${walls.join(', ')}`);
+
+  const agentsMd = readFileSync(join(PLUGIN_ROOT, 'rules', 'AGENTS.md'), 'utf8');
+  const lifecycleMd = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'rules', 'studio-lifecycle-and-bootstrap.md'), 'utf8');
+  assert.ok(agentsMd.length <= 1300, `常驻 AGENTS.md 应瘦身至 <=1300 字，当前=${agentsMd.length}`);
+  assert.ok(lifecycleMd.length <= 1300, `常驻 studio-lifecycle-and-bootstrap.md 应瘦身至 <=1300 字，当前=${lifecycleMd.length}`);
+  const forbiddenAbsRe = /(?:零绕过|永久不复发|物理锁死|100%\s*不可绕过)/;
+  assert.equal(forbiddenAbsRe.test(agentsMd), false, 'AGENTS.md 不得包含绝对化宣传用语');
+  assert.equal(forbiddenAbsRe.test(lifecycleMd), false, 'studio-lifecycle-and-bootstrap.md 不得包含绝对化宣传用语');
+});
+
+test('S5-2: P1-5 指纹分类（src/automation/pay.ts 归产品码、规则/技能 .md 不跳过验证）+ P1-8 Stop 分类计数', () => {
+  assert.equal(fpMod.classifyFileLayer('src/automation/pay.ts').layer, 'product_code', 'src/automation/pay.ts 不得误归测试脚本');
+  assert.equal(fpMod.classifyFileLayer('src/qa/billing.ts').layer, 'product_code', 'src/qa/billing.ts 不得误归测试脚本');
+  assert.equal(fpMod.classifyFileLayer('tests/unit.test.mjs').layer, 'test_script', '根级 tests/ 仍归测试脚本');
+  assert.equal(fpMod.classifyFileLayer('AGENTS.md').layer, 'product_code', 'AGENTS.md 规则文件必须归行为层');
+  assert.equal(fpMod.classifyFileLayer('skills/pstack-mode/SKILL.md').layer, 'product_code', 'SKILL.md 必须归行为层');
+  assert.equal(fpMod.classifyFileLayer('README.md').layer, 'docs', '普通 README.md 仍归 docs');
+
+  const sb = mkdtempSync(join(tmpdir(), 's5-stop-cat-'));
+  try {
+    const ws = join(sb, 'proj');
+    const stateDir = join(sb, 'states');
+    mkdirSync(join(ws, 'src'), { recursive: true });
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(ws, 'package.json'), '{"name":"demo-stop"}\n');
+    writeFileSync(join(ws, 'src', 'a.mjs'), 'export const a = 1;\n');
+
+    const prevStateDir = process.env.STUDIO_GATE_STATE_DIR;
+    process.env.STUDIO_GATE_STATE_DIR = stateDir;
+    try {
+      const r1 = stopMod.evaluateNonIdleStop(
+        { lastAssistantMessage: '已完成全部交付验收，耗时 101ms' },
+        { stopBlockCount: 0, lastStopBlockFingerprint: null },
+        ws,
+        { productCodeDigest: 'abc' },
+        null,
+      );
+      assert.equal(r1.decision, 'continue');
+    } finally {
+      if (prevStateDir === undefined) delete process.env.STUDIO_GATE_STATE_DIR;
+      else process.env.STUDIO_GATE_STATE_DIR = prevStateDir;
+    }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S5-3: P1-16 studio-engine.mjs gc 清理过期任务产物、孤儿 receipt-reports 与超大日志并保活引用', () => {
+  const sb = mkdtempSync(join(tmpdir(), 's5-gc-'));
+  try {
+    const ws = join(sb, 'proj');
+    const auditDir = join(ws, '.audit');
+    mkdirSync(join(auditDir, 'receipt-reports'), { recursive: true });
+    mkdirSync(join(auditDir, 'archive'), { recursive: true });
+    mkdirSync(join(auditDir, 'rework'), { recursive: true });
+
+    const oldTime = (Date.now() - 20 * 24 * 3600 * 1000) / 1000;
+    for (let i = 1; i <= 12; i++) {
+      const p = join(auditDir, `contract-old-${i}.json`);
+      writeFileSync(p, JSON.stringify({ taskId: `old-${i}`, pad: 'a'.repeat(4096) }));
+      if (i <= 10) utimesSync(p, oldTime, oldTime);
+    }
+
+    const activeRr = join(auditDir, 'receipt-reports', 'active-rep.json');
+    const orphanRr = join(auditDir, 'receipt-reports', 'orphan-rep.json');
+    writeFileSync(activeRr, '{"ok":true}\n');
+    writeFileSync(orphanRr, '{"ok":true}\n');
+    utimesSync(orphanRr, oldTime, oldTime);
+    writeFileSync(
+      join(auditDir, 'runtime-verify-desktop.json'),
+      JSON.stringify({ ok: true, qaReportPaths: ['.audit/receipt-reports/active-rep.json'] }),
+    );
+
+    const bigLog = join(auditDir, 'decisions.tsv');
+    const rows = ['timestamp\tagent\ttask\tdecision\tverification_cmd\tresult'];
+    for (let i = 0; i < 6000; i++) {
+      rows.push(`2026-01-01T00:00:00Z\tpstack-mode\ttask-${i}\t${'d'.repeat(60)}\tnpm test\tOK`);
+    }
+    writeFileSync(bigLog, rows.join('\n') + '\n');
+    writeFileSync(join(auditDir, 'rework', 'tmp.log'), 'temp\n');
+
+    const dryRes = spawnSync(process.execPath, [ENGINE_CLI, 'gc', '--project', ws, '--dry-run', '--include-rework'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(dryRes.status, 0, dryRes.stderr);
+    const dryJson = JSON.parse(dryRes.stdout);
+    assert.ok(dryJson.removedCount > 0);
+    assert.equal(existsSync(orphanRr), true, 'dry-run 不得删除文件');
+
+    const runRes = spawnSync(process.execPath, [ENGINE_CLI, 'gc', '--project', ws, '--max-log-bytes', '32768', '--include-rework'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(runRes.status, 0, runRes.stderr);
+    const gcJson = JSON.parse(runRes.stdout);
+    assert.equal(gcJson.ok, true);
+    assert.ok(gcJson.reclaimedBytes > 0, 'gc 必须实际释放磁盘空间');
+    assert.equal(existsSync(activeRr), true, '被有效回执引用的 receipt-report 必须保留');
+    assert.equal(existsSync(orphanRr), false, '过期孤儿 receipt-report 必须被清理');
+    assert.equal(existsSync(join(auditDir, 'rework')), false, '--include-rework 必须清理 rework 目录');
+    assert.ok(readFileSync(bigLog, 'utf8').startsWith('timestamp\tagent\t'), '裁剪日志必须保留表头');
+    assert.ok(gcJson.afterBytes < gcJson.beforeBytes);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S5-4: P2 边界 Bug 回归（taskId 防路径穿越 + lease ttlMs/崩溃空锁恢复 + frozen 按 taskId 隔离 + lessons 质量过滤）', () => {
+  const sb = mkdtempSync(join(tmpdir(), 's5-p2-'));
+  try {
+    const ws = join(sb, 'proj');
+    const coord = join(sb, 'coord');
+    mkdirSync(join(ws, 'src'), { recursive: true });
+    mkdirSync(join(ws, 'tests'), { recursive: true });
+    writeFileSync(join(ws, 'src', 'a.mjs'), 'export const x = 1;\n');
+    writeFileSync(
+      join(ws, 'tests', 'a.test.mjs'),
+      "import test from 'node:test'; import assert from 'node:assert/strict'; import { x } from '../src/a.mjs'; test('x', () => assert.equal(x, 1));\n",
+    );
+
+    for (const badId of ['../escape', 'a/b', 'a\\b', '..']) {
+      assert.throws(
+        () => contractMod.generateOnePageContract({ projectDir: ws, taskId: badId, plainRequest: '实现 x' }),
+        /INVALID_TASK_ID/,
+        `非法 taskId (${badId}) 必须被拦截`,
+      );
+    }
+
+    assert.throws(
+      () => contractMod.acquireStudioLease({ coordDir: coord, resource: 'r1', owner: 'w1', ttlMs: Number.NaN }),
+      /INVALID_LEASE_TTL/,
+    );
+    assert.throws(
+      () => contractMod.acquireStudioLease({ coordDir: coord, resource: 'r1', owner: 'w1', ttlMs: -5 }),
+      /INVALID_LEASE_TTL/,
+    );
+
+    const orphanLockDir = join(coord, 'locks', 'r-crash.lock');
+    mkdirSync(orphanLockDir, { recursive: true });
+    const oldSec = (Date.now() - 60_000) / 1000;
+    utimesSync(orphanLockDir, oldSec, oldSec);
+    const reclaimed = contractMod.acquireStudioLease({ coordDir: coord, resource: 'r-crash', owner: 'w2', ttlMs: 10_000 });
+    assert.equal(reclaimed.acquired, true, '超时无 lease.json 的崩溃空锁必须可自动回收');
+    assert.equal(reclaimed.takeoverReason, 'crash_empty_lock_recovery');
+
+    contractMod.generateOnePageContract({ projectDir: ws, taskId: 'task-A', plainRequest: '验证 x 等于 1' });
+    contractMod.generateOnePageContract({ projectDir: ws, taskId: 'task-B', plainRequest: '验证 x 等于 1' });
+    const fvA = testRunnersMod.freezeAndVerifyCandidate({
+      projectDir: ws,
+      taskId: 'task-A',
+      verifyCmd: process.execPath,
+      verifyArgs: ['--test', 'tests/a.test.mjs'],
+    });
+    assert.equal(fvA.ok, true);
+    assert.equal(existsSync(join(ws, '.audit', 'frozen-candidate-task-A.json')), true, '必须写入按 taskId 隔离的冻结文件');
+    assert.equal(testRunnersMod.verifyFrozenCandidateUnchanged(ws, 'task-A').ok, true);
+
+    const noiseLesson = lessonsMod.recordAutoLessonOnRecovery({
+      workspaceDir: ws,
+      platform: 'desktop',
+      failureRecord: { symptom: 'random transient error' },
+      mutatedFiles: ['.audit/tmp.json'],
+    });
+    assert.equal(noiseLesson.ok, false, '仅含 .audit 文件改动不得沉淀噪声经验卡');
+    assert.equal(noiseLesson.reason, 'NO_BUSINESS_FILES_MUTATED');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S5-5: P1-14 安装器「装 → 更新 → 更新 → 回滚」回到原始环境 + update 尊重 core-only + uninstall 级联 multi', () => {
+  const sb = mkdtempSync(join(tmpdir(), 's5-installer-'));
+  const fakeHome = join(sb, 'home');
+  const geminiCfg = join(fakeHome, '.gemini', 'config');
+  const claudeDir = join(fakeHome, '.claude');
+  mkdirSync(geminiCfg, { recursive: true });
+  mkdirSync(claudeDir, { recursive: true });
+  const origHooks = JSON.stringify({ 'user-custom-hook': { PreToolUse: [{ matcher: 'x', hooks: [] }] } }, null, 2) + '\n';
+  writeFileSync(join(geminiCfg, 'hooks.json'), origHooks, 'utf8');
+  writeFileSync(join(claudeDir, 'settings.json'), JSON.stringify({ theme: 'dark' }, null, 2) + '\n', 'utf8');
+
+  try {
+    const installScript = join(KIT_ROOT, 'scripts', 'install.mjs');
+    const updateScript = join(KIT_ROOT, 'scripts', 'update.mjs');
+    const uninstallScript = join(KIT_ROOT, 'scripts', 'uninstall.mjs');
+
+    const r1 = spawnSync(process.execPath, [installScript, '--core-only', '--yes', '--skip-tests', '--target-home', fakeHome], {
+      cwd: KIT_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(r1.status, 0, `首次 core-only 安装失败: ${r1.stderr}`);
+    assert.equal(existsSync(join(geminiCfg, 'rules', 'model-effort-advisor.md')), false, 'core-only 不得安装推荐规则');
+
+    const r2 = spawnSync(process.execPath, [updateScript, '--skip-pull', '--skip-tests', '--target-home', fakeHome], {
+      cwd: KIT_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(r2.status, 0, `第 1 次 update 失败: ${r2.stderr}`);
+    assert.equal(existsSync(join(geminiCfg, 'rules', 'model-effort-advisor.md')), false, 'update 无显式标志时必须尊重既有 core-only 选择');
+
+    const r3 = spawnSync(process.execPath, [updateScript, '--skip-pull', '--with-recommended-rules', '--skip-tests', '--target-home', fakeHome], {
+      cwd: KIT_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(r3.status, 0, `第 2 次 update 失败: ${r3.stderr}`);
+    assert.equal(existsSync(join(geminiCfg, 'rules', 'model-effort-advisor.md')), true);
+
+    const r4 = spawnSync(process.execPath, [uninstallScript, '--restore-backup', '--target-home', fakeHome], {
+      cwd: KIT_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(r4.status, 0, `回滚失败: ${r4.stderr}`);
+    assert.equal(readFileSync(join(geminiCfg, 'hooks.json'), 'utf8'), origHooks, '装→更新→更新→回滚必须精确恢复首次安装前 hooks.json');
+    assert.equal(existsSync(join(geminiCfg, 'plugins', 'mengren-master-studio')), false, '回滚后首次安装前不存在的插件目录必须移除');
+    assert.equal(existsSync(join(geminiCfg, 'rules', 'model-effort-advisor.md')), false, '回滚后必须移除新装的推荐规则');
+
+    const r5 = spawnSync(process.execPath, [installScript, '--core-only', '--yes', '--sync-multi-ai', '--skip-tests', '--target-home', fakeHome], {
+      cwd: KIT_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(r5.status, 0, `带 multi-ai 安装失败: ${r5.stderr}`);
+    assert.equal(existsSync(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs')), true);
+    assert.equal(existsSync(join(claudeDir, '.studio-pre-multi-backup', 'settings.json')), true, 'install-universal 必须自动备份宿主配置');
+
+    const r6 = spawnSync(process.execPath, [uninstallScript, '--target-home', fakeHome], {
+      cwd: KIT_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(r6.status, 0, `卸载失败: ${r6.stderr}`);
+    assert.equal(existsSync(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs')), false, 'uninstall 必须级联清理 Claude 多平台钩子');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});

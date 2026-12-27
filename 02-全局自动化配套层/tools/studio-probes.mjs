@@ -1,33 +1,11 @@
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { realpathSafe, resolveModeRoot as resolveModeRootShared } from './studio-resolve-root.mjs';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
-const realpathSafe = (p) => { try { return realpathSync.native ? realpathSync.native(p) : realpathSync(p); } catch { return resolve(p); } };
-const hasProbe = (d) => Boolean(d && existsSync(join(d, 'probes', 'gui-evidence.mjs')));
 
 export function resolveModeRoot(thisDir = THIS_DIR) {
-  const env = String(process.env.STUDIO_MODE_ROOT || '').trim();
-  if (env && hasProbe(resolve(env))) return resolve(env);
-  for (const base of [...new Set([resolve(thisDir), realpathSafe(thisDir)])]) {
-    for (const rel of [join('..', 'plugins', 'mengren-master-studio', 'skills', 'pstack-mode'), join('..', 'skills', 'pstack-mode')]) {
-      const c = resolve(base, rel); if (hasProbe(c)) return c;
-    }
-    let cur = base;
-    for (let d = 0; d < 6; d++) {
-      try {
-        for (const e of readdirSync(cur, { withFileTypes: true }).filter((x) => x.isDirectory() && /^01-核心毕业插件-/i.test(x.name)).sort((a, b) => b.name.localeCompare(a.name))) {
-          const c = join(cur, e.name, 'mengren-master-studio', 'skills', 'pstack-mode');
-          if (hasProbe(c)) return c;
-        }
-      } catch {}
-      const parent = dirname(cur); if (parent === cur) break; cur = parent;
-    }
-  }
-  const h = homedir();
-  for (const fb of [join(h, '.gemini', 'config', 'plugins', 'mengren-master-studio', 'skills', 'pstack-mode'), join(h, '.claude', 'skills', 'pstack-mode')]) if (hasProbe(fb)) return fb;
-  throw new Error(`STUDIO_PROBES_MODE_ROOT_NOT_FOUND: unable to resolve probes/gui-evidence.mjs from ${thisDir}`);
+  return resolveModeRootShared(thisDir, join('probes', 'gui-evidence.mjs'));
 }
 
 const probe = await import(pathToFileURL(join(resolveModeRoot(THIS_DIR), 'probes', 'gui-evidence.mjs')).href);

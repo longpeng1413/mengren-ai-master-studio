@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -15,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { spawnSync } from 'node:child_process';
-import { deflateSync } from 'node:zlib';
+import { deflateSync, gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
   EXPECTED_OFFICIAL_TEST_COUNT,
@@ -25,6 +26,7 @@ import {
   OPEN_SOURCE_PRIVACY_PATTERNS,
   parseCliArgs,
   PATH_ADAPTABLE_FILES,
+  PLUGIN_SHORT_ID,
   resolveKitPaths,
   sha256File,
   verifySourcePlugin,
@@ -32,10 +34,21 @@ import {
 import {
   captureLayeredGitFingerprint,
   inspectValidRuntimeProofOnDisk,
-  signReceiptPayload,
 } from '../02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs';
+import {
+  canonicalizePayload as _canonicalizeForTest,
+  getSealKey as _getSealKeyForTest,
+} from '../01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/receipt.mjs';
 
-function buildProbeRichPng(width = 240, height = 240) {
+function signReceiptPayload(obj, rootDir = '') {
+  const clone = { ...(obj && typeof obj === 'object' ? obj : {}) };
+  delete clone.integritySig;
+  return createHmac('sha256', _getSealKeyForTest(rootDir))
+    .update(JSON.stringify(_canonicalizeForTest(clone)), 'utf8')
+    .digest('hex');
+}
+
+function buildProbePng(width = 240, height = 240, pixelFn) {
   const crc32 = (buf) => {
     let c = 0xffffffff;
     for (let i = 0; i < buf.length; i++) {
@@ -64,52 +77,26 @@ function buildProbeRichPng(width = 240, height = 240) {
     raw[row] = 0;
     for (let x = 0; x < width; x++) {
       const p = row + 1 + x * 3;
-      raw[p] = ((x * 5 + y * 3) ^ (x >> 2)) & 255;
-      raw[p + 1] = ((x * 7 + y * 11) ^ (y >> 1)) & 255;
-      raw[p + 2] = ((x * 13 + y * 17) ^ ((x + y) >> 2)) & 255;
+      pixelFn(raw, p, x, y);
     }
   }
   const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
 }
 
-function buildProbeSolidPng(width = 240, height = 240, r = 0, g = 0, b = 0) {
-  const crc32 = (buf) => {
-    let c = 0xffffffff;
-    for (let i = 0; i < buf.length; i++) {
-      c ^= buf[i];
-      for (let j = 0; j < 8; j++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
-    }
-    return (c ^ 0xffffffff) >>> 0;
-  };
-  const chunk = (type, data) => {
-    const t = Buffer.from(type, 'ascii');
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length, 0);
-    const body = Buffer.concat([t, data]);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(crc32(body), 0);
-    return Buffer.concat([len, body, crc]);
-  };
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 2;
-  const raw = Buffer.alloc((width * 3 + 1) * height);
-  for (let y = 0; y < height; y++) {
-    const row = y * (width * 3 + 1);
-    raw[row] = 0;
-    for (let x = 0; x < width; x++) {
-      const p = row + 1 + x * 3;
-      raw[p] = r & 255;
-      raw[p + 1] = g & 255;
-      raw[p + 2] = b & 255;
-    }
-  }
-  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
-}
+const buildProbeRichPng = (w = 240, h = 240) =>
+  buildProbePng(w, h, (raw, p, x, y) => {
+    raw[p] = ((x * 5 + y * 3) ^ (x >> 2)) & 255;
+    raw[p + 1] = ((x * 7 + y * 11) ^ (y >> 1)) & 255;
+    raw[p + 2] = ((x * 13 + y * 17) ^ ((x + y) >> 2)) & 255;
+  });
+
+const buildProbeSolidPng = (w = 240, h = 240, r = 0, g = 0, b = 0) =>
+  buildProbePng(w, h, (raw, p) => {
+    raw[p] = r & 255;
+    raw[p + 1] = g & 255;
+    raw[p + 2] = b & 255;
+  });
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
@@ -135,12 +122,12 @@ const SANDBOX_CASE_IDS = new Set([
 
 function findDynamicPluginRoot(kitRoot) {
   const matches = readdirSync(kitRoot, { withFileTypes: true })
-    .filter((ent) => ent.isDirectory() && /^01-核心毕业插件-([0-9a-f]{12})$/i.test(ent.name))
+    .filter((ent) => ent.isDirectory() && /^01-核心毕业插件(?:-[0-9a-f]{12})?$/i.test(ent.name))
     .map((ent) => ent.name)
     .sort();
   if (matches.length !== 1) {
     throw new Error(
-      `EXPECTED_UNIQUE_PLUGIN_DIR: expected 1 01-核心毕业插件-* directory, found ${matches.length}${matches.length > 0 ? ` (${matches.join(', ')})` : ''}`,
+      `EXPECTED_UNIQUE_PLUGIN_DIR: expected 1 01-核心毕业插件 directory, found ${matches.length}${matches.length > 0 ? ` (${matches.join(', ')})` : ''}`,
     );
   }
   const dirName = matches[0];
@@ -148,7 +135,7 @@ function findDynamicPluginRoot(kitRoot) {
   if (!existsSync(pluginDir)) {
     throw new Error(`MISSING_PLUGIN_SUBDIR: ${dirName}/mengren-master-studio not found`);
   }
-  return { dirName, shortId: dirName.slice(-12).toLowerCase(), pluginDir, matchCount: 1 };
+  return { dirName, shortId: PLUGIN_SHORT_ID, pluginDir, matchCount: 1 };
 }
 
 function walkFilesPure(dir, base = dir, out = []) {
@@ -192,7 +179,7 @@ function formatSubprocessCommand(bin, args, kitRoot) {
 }
 
 const SUMS_REL_PATH = '05-校验清单与安全声明/PACKAGE-SHA256SUMS.txt';
-const SUMS_IGNORED_NOISE_RE = /(?:^|\/)(?:\.DS_Store|Thumbs\.db|desktop\.ini)$|\.log$/i;
+const SUMS_IGNORED_NOISE_RE = /(?:^|\/)(?:\.DS_Store|Thumbs\.db|desktop\.ini|\.private-terms\.local\.txt)$|\.log$/i;
 
 function verifyPackageSha256Sums(kitRoot) {
   const sumsPath = join(kitRoot, '05-校验清单与安全声明', 'PACKAGE-SHA256SUMS.txt');
@@ -405,6 +392,24 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
         name: 'open_source_privacy_zero_violations',
         ok: privacyHits.length === 0,
         violations: privacyHits.slice(0, 10),
+      });
+
+      const domainTermRe = /\b(?:kline|candlestick|candle|minBarsBaseline|leftBlankRatio|filledRatio|deltaBars|newBars|addedBars|loadedBars)\b/i;
+      const kernelDomainHits = [];
+      for (const sub of ['core', 'hooks', 'probes']) {
+        const subDir = join(pluginMeta.pluginDir, 'skills', 'pstack-mode', sub);
+        if (!existsSync(subDir)) continue;
+        for (const f of readdirSync(subDir)) {
+          if (!f.endsWith('.mjs')) continue;
+          const hit = readFileSync(join(subDir, f), 'utf8').match(domainTermRe);
+          if (hit) kernelDomainHits.push(`${sub}/${f}:${hit[0]}`);
+        }
+      }
+      assertions.push({
+        name: 'kernel_zero_domain_terms',
+        ok: kernelDomainHits.length === 0,
+        violationCount: kernelDomainHits.length,
+        violations: kernelDomainHits,
       });
 
       const syntaxRun = execSubprocess(process.execPath, ['--check', engineScript], { collector: subprocesses });
@@ -1599,31 +1604,50 @@ console.log('STUDIO_QA_REPORT=' + outRel);
     let exitCode = 1;
     try {
       let coreTotalLines = 0;
+      let coreTotalGzipBytes = 0;
       let coreFileCount = 0;
+      const minifiedWallLines = [];
+      const MAX_GZIP_BYTES = 320 * 1024;
       if (pluginMeta) {
         const modeBase = join(pluginMeta.pluginDir, 'skills', 'pstack-mode');
         const mjsFiles = [];
-        for (const sub of ['core', 'hooks', 'probes', 'scripts']) {
+        for (const sub of ['core', 'hooks', 'probes', 'profiles', 'scripts']) {
           const dirPath = join(modeBase, sub);
           if (!existsSync(dirPath)) continue;
           for (const f of walkFilesPure(dirPath)) {
-            if (f.rel.endsWith('.mjs')) mjsFiles.push(f.abs);
+            if (f.rel.endsWith('.mjs')) mjsFiles.push({ abs: f.abs, label: `${sub}/${f.rel}` });
           }
         }
-        mjsFiles.push(gateScript, probesScript);
+        mjsFiles.push({ abs: gateScript, label: 'tools/studio-delivery-gate-hook.mjs' });
+        mjsFiles.push({ abs: probesScript, label: 'tools/studio-probes.mjs' });
         coreFileCount = mjsFiles.length;
-        for (const fAbs of mjsFiles) {
-          if (existsSync(fAbs)) {
-            coreTotalLines += readFileSync(fAbs, 'utf8').split(/\r?\n/).length;
+        for (const item of mjsFiles) {
+          if (!existsSync(item.abs)) continue;
+          const content = readFileSync(item.abs, 'utf8');
+          const lines = content.split(/\r?\n/);
+          coreTotalLines += lines.length;
+          coreTotalGzipBytes += gzipSync(content).length;
+          for (let idx = 0; idx < lines.length; idx++) {
+            const line = lines[idx];
+            if (line.length > 360 && /;\s*\S/.test(line) && !/^\s*(?:const\s+[A-Z0-9_]+_RE\s*=|\/.*\/[a-z]*[,;]?\s*$)/.test(line)) {
+              minifiedWallLines.push(`${item.label}:${idx + 1}(len=${line.length})`);
+            }
           }
         }
       }
       assertions.push({
-        name: 'core_microkernel_line_count_under_17900',
-        ok: coreTotalLines > 0 && coreTotalLines <= 17900,
+        name: 'core_microkernel_gzip_byte_budget',
+        ok: coreTotalGzipBytes > 0 && coreTotalGzipBytes <= MAX_GZIP_BYTES,
         coreFileCount,
         coreTotalLines,
-        maxAllowedLines: 17900,
+        coreTotalGzipBytes,
+        maxAllowedGzipBytes: MAX_GZIP_BYTES,
+      });
+      assertions.push({
+        name: 'core_no_minified_wall_lines',
+        ok: minifiedWallLines.length === 0,
+        violationCount: minifiedWallLines.length,
+        violations: minifiedWallLines.slice(0, 10),
       });
 
       const probesProj = join(sb, 'c8-probes-proj');
@@ -1635,10 +1659,14 @@ console.log('STUDIO_QA_REPORT=' + outRel);
 
       const pPass = execSubprocess(
         process.execPath,
-        [probesScript, '--project', probesProj, '--platform', 'desktop', '--mode', 'file', '--screenshot', passShot, '--text', '桌面行情状态正常', '--out', '.audit/evidence/c8-pass.json', '--no-marker'],
+        [probesScript, '--project', probesProj, '--platform', 'desktop', '--mode', 'file', '--screenshot', passShot, '--text', '桌面状态正常', '--out', '.audit/evidence/c8-pass.json', '--no-marker'],
         { collector: subprocesses },
       );
       const pPassJson = parseJsonSafe(pPass.stdout);
+      const pPassReport = pPassJson?.reportPath && existsSync(pPassJson.reportPath)
+        ? parseJsonSafe(readFileSync(pPassJson.reportPath, 'utf8'))
+        : null;
+      const pPassCodes = new Set((pPassJson?.violations || []).map((v) => v.code));
       const pGarbled = execSubprocess(
         process.execPath,
         [probesScript, '--project', probesProj, '--platform', 'desktop', '--mode', 'file', '--screenshot', passShot, '--text', '榛勯噾', '--out', '.audit/evidence/c8-garbled.json', '--no-marker'],
@@ -1654,7 +1682,7 @@ console.log('STUDIO_QA_REPORT=' + outRel);
       ]);
       const pBlack = execSubprocess(
         process.execPath,
-        [probesScript, '--project', probesProj, '--platform', 'desktop', '--mode', 'file', '--screenshot', blackShot, '--text', '桌面行情状态正常', '--out', '.audit/evidence/c8-black.json', '--no-marker'],
+        [probesScript, '--project', probesProj, '--platform', 'desktop', '--mode', 'file', '--screenshot', blackShot, '--text', '桌面状态正常', '--out', '.audit/evidence/c8-black.json', '--no-marker'],
         { collector: subprocesses },
       );
       const pBlackJson = parseJsonSafe(pBlack.stdout);
@@ -1671,9 +1699,11 @@ console.log('STUDIO_QA_REPORT=' + outRel);
       assertions.push({
         name: 'studio_probes_cli_pass_garbled_and_black_guard',
         ok:
-          pPass.status === 0 &&
-          pPassJson?.ok === true &&
-          Number(pPassJson?.violationCount) === 0 &&
+          pPass.status !== 0 &&
+          pPassReport?.evidenceSource === 'file' &&
+          pPassReport?.runtimeEvidence?.processLaunched === false &&
+          pPassReport?.anomalies?.length === 0 &&
+          pPassCodes.has('FILE_MODE_NOT_RUNTIME_EVIDENCE') &&
           pGarbled.status !== 0 &&
           pGarbledJson?.ok === false &&
           pGarbledCodes.has('RENDERED_TEXT_GARBLED_OR_CORRUPTED') &&
@@ -1681,6 +1711,7 @@ console.log('STUDIO_QA_REPORT=' + outRel);
           pBlackJson?.ok === false &&
           blackIntercepted,
         passExit: pPass.status,
+        fileModeCodes: [...pPassCodes],
         garbledCodes: [...pGarbledCodes],
         blackCodes: [...pBlackCodes],
       });

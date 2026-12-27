@@ -2,7 +2,8 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveStudioVersionLabel } from './studio-resolve-root.mjs';
 import {
   BUILT_IN_PRIVATE_DIR_NAMES,
   COLLAB_LOG_HEADER,
@@ -10,11 +11,18 @@ import {
   ROBOT_SCAN_SAFE_DIRS,
   detectProjectRealPlatforms,
   isExcludedOrPrivatePath,
+  resolveModeRoot,
   resolveProjectRobotReadiness,
   scanRobotScriptsInDir,
 } from './studio-delivery-gate-hook.mjs';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
+let remoteTrustMod = null;
+try {
+  const modeRoot = resolveModeRoot(THIS_DIR);
+  const rtPath = join(modeRoot, 'core', 'remote-trust.mjs');
+  if (existsSync(rtPath)) remoteTrustMod = await import(pathToFileURL(rtPath).href);
+} catch {}
 const NORMALIZED_THIS_DIR = THIS_DIR.replace(/\\/g, '/').toLowerCase();
 const IS_GEMINI_TOOLS_DIR = NORMALIZED_THIS_DIR.endsWith('/.gemini/config/tools');
 const GEMINI_DIR = IS_GEMINI_TOOLS_DIR ? resolve(THIS_DIR, '..', '..') : join(homedir(), '.gemini');
@@ -29,7 +37,7 @@ const FORMAL_ENGINE_PATH = join(
   'studio-engine.mjs',
 );
 
-const STUDIO_VERSION_LABEL = 'v2.1.0';
+const STUDIO_VERSION_LABEL = resolveStudioVersionLabel(THIS_DIR);
 const DEFAULT_STUDIO_BASELINE_ID = '1d6630f9e23a';
 const MANAGED_START = '<!-- STUDIO_MANAGED_SECTION:START -->';
 const MANAGED_END = '<!-- STUDIO_MANAGED_SECTION:END -->';
@@ -64,6 +72,13 @@ const IGNORED_SCAN_DIRS = new Set([
 function findRepoBaselineShortId(startDir) {
   let cur = resolve(startDir);
   for (let depth = 0; depth < 5; depth++) {
+    const manifest = join(cur, '05-校验清单与安全声明', 'approved-plugin-files-sha256.json');
+    if (existsSync(join(cur, '01-核心毕业插件')) && existsSync(manifest)) {
+      try {
+        const id = String(JSON.parse(readFileSync(manifest, 'utf8')).shortId || '').trim().toLowerCase();
+        if (/^[0-9a-f]{12}$/.test(id)) return id;
+      } catch {}
+    }
     try {
       const entries = readdirSync(cur, { withFileTypes: true })
         .filter((e) => e.isDirectory())
@@ -1175,9 +1190,32 @@ ${(mergedSensitiveBoundaries.length ? mergedSensitiveBoundaries : ['不泄露密
         : 'compatible_via_AGENTS_md_and_local_cli_commands',
       ...(prevProfile?.toolCompatibility && typeof prevProfile.toolCompatibility === 'object' ? prevProfile.toolCompatibility : {}),
     },
+    ...(remoteTrustMod
+      ? (() => {
+          const rt = remoteTrustMod.detectRemoteTrustProfile(root, prevProfile);
+          return {
+            trustModel: {
+              mode: rt.mode,
+              hasRemote: rt.hasRemote,
+              remoteHost: rt.remoteHost,
+              remoteCiEnforced: Boolean(prevProfile?.trustModel?.remoteCiEnforced),
+              ...(prevProfile?.trustModel && typeof prevProfile.trustModel === 'object' ? prevProfile.trustModel : {}),
+            },
+          };
+        })()
+      : {}),
   };
   writeFileSync(join(root, '.agents', 'studio-project.json'), JSON.stringify(profileDoc, null, 2) + '\n', 'utf8');
   actions.push(prevProfile ? 'upgraded:.agents/studio-project.json' : 'written:.agents/studio-project.json');
+
+  if (remoteTrustMod && (overrides.generateCi === true || (profileDoc.trustModel?.hasRemote && overrides.generateCi !== false && overrides.mode !== 'upgrade' && !existsSync(join(root, '.github', 'workflows', 'studio-verify.yml')) && profileDoc.trustModel?.remoteHost === 'github'))) {
+    const wfPath = join(root, '.github', 'workflows', 'studio-verify.yml');
+    if (!existsSync(wfPath)) {
+      mkdirSync(dirname(wfPath), { recursive: true });
+      writeFileSync(wfPath, remoteTrustMod.generateCiWorkflowYaml(profileDoc, root), 'utf8');
+      actions.push('created:.github/workflows/studio-verify.yml');
+    }
+  }
 
   return {
     ok: true,
@@ -1283,7 +1321,8 @@ if (isMainEntry(import.meta.url)) {
     if (mode === '--check') {
       console.log(JSON.stringify(inspectProject(target), null, 2));
     } else if (mode === '--init') {
-      console.log(JSON.stringify(bootstrapProject(target), null, 2));
+      const generateCi = args.includes('--generate-ci');
+      console.log(JSON.stringify(bootstrapProject(target, { ...(generateCi ? { generateCi: true } : {}) }), null, 2));
     } else if (mode === '--upgrade') {
       console.log(JSON.stringify(upgradeProject(target), null, 2));
     } else if (mode === '--verify') {

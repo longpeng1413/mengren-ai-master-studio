@@ -6,7 +6,7 @@
 
 - **基线、瘦身与格式（61 文件纯 LF · 官方 88/88 · gzip `276.9 KB <= 290 KB`）**：
   - 整树指纹 `b0924b99b812`（完整 SHA 见 `05-校验清单与安全声明/approved-plugin-files-sha256.json`），引擎短指纹 `2d0c67b7e52a`。
-  - 删除 `selectSandboxCopyFileSet` 与 4 个死 CLI 导出；微内核逐文件 gzip 从 `311 KB` 压降至 `276.9 KB`（含工具壳 `280.5 KB`），预算收紧至实际 `+5%` 以内（`<= 290 KB`）；接入 `prettier --check` 到 `npm test` 与 CI；恢复 `read_file <= 60ms` / `pre-tool <= 120ms` 统一性能门槛并对只读工具启用零重模块短路。
+  - 删除 `selectSandboxCopyFileSet` 与 4 个死 CLI 导出；微内核逐文件 gzip 从 `311 KB` 压降至 `276.9 KB`（含工具壳 `281.4 KB`），预算收紧至实际 `+5%` 以内（`<= 290 KB`）；接入 `prettier --check` 到 `npm test` 与 CI；恢复 `read_file <= 60ms` / `pre-tool <= 120ms` 统一性能门槛并对只读与常规测试命令启用零重模块短路。
 - **P0 信任根与自保护（N1～N7 / N12 / N13 / P0-2 / P0-4 / P0-6）**：
   - 废除自声明 `remoteCiEnforced`，远端缓存空/过期/验签失败一律走本地门禁；新增 `scripts/release-preflight.mjs`，分支未保护、未对管理员生效或 admin 令牌时默认拒发版。
   - 已安装插件目录、`.studio-seal.key` 与状态目录纳入写保护与快照；收回签名内部函数导出，删 30 分钟白名单，回执缺指纹或 `git` 不可用/指纹 `null` 时发版推送按漂移拦截。

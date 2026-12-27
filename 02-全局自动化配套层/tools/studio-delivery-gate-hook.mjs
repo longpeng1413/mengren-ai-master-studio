@@ -1,6 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { existsSync, readFileSync } from 'node:fs';
 
 const FAST_READ_TOOLS = new Set(['read_file', 'view_file', 'read']);
 const FAST_PRE_SAFE_TOOLS = new Set([
@@ -14,11 +12,16 @@ const FAST_PRE_SAFE_TOOLS = new Set([
   'grep',
   'ls',
 ]);
+const FAST_EXEC_TOOLS = new Set(['run_command', 'bash', 'shell', 'execute_command']);
 const FAST_IMG_RE = /\.(?:png|jpe?g|webp|gif|bmp|ico|avif|heic|heif)$/i;
+const FAST_UNSAFE_CMD_RE = /[;|&><`$(){}\r\n"'\\]|(?:^|\/)\.\.(?:\/|$)/;
+const FAST_RO_GIT_RE = /^git\s+(?:status|diff|log|show|rev-parse|ls-files)(?:\s+--?[A-Za-z0-9._=-]+)*$/;
+const FAST_PLAIN_TEST_RE =
+  /^(?:(?:npm|pnpm|yarn)\s+(?:test|run\s+(?:test|lint|typecheck|check|format:check))|cargo\s+(?:test|check|clippy)|pytest|npx\s+(?:vitest\s+run|tsc\s+--noEmit))$/;
 
 if (
   process.argv[1] &&
-  basename(process.argv[1]).toLowerCase() === 'studio-delivery-gate-hook.mjs' &&
+  /(?:^|[\\/])studio-delivery-gate-hook\.mjs$/i.test(process.argv[1]) &&
   process.env.STUDIO_HOOK_SIMULATE_FAILURE !== '1'
 ) {
   const argv0 = process.argv.slice(2);
@@ -42,8 +45,8 @@ if (
       try {
         const p0 = JSON.parse(trimmed0);
         const name0 = String(p0?.toolCall?.name || p0?.tool_name || p0?.toolName || '').toLowerCase();
+        const args0 = p0?.toolCall?.args || p0?.tool_input || p0?.toolInput || {};
         if (evt0 === 'post-tool' && FAST_READ_TOOLS.has(name0)) {
-          const args0 = p0?.toolCall?.args || p0?.tool_input || p0?.toolInput || {};
           const rawPath0 = String(
             args0?.Path ?? args0?.path ?? args0?.file_path ?? args0?.AbsolutePath ?? args0?.filePath ?? '',
           ).trim();
@@ -52,17 +55,60 @@ if (
             process.exit(0);
           }
         } else if (evt0 === 'pre-tool' && FAST_PRE_SAFE_TOOLS.has(name0)) {
-          const args0 = p0?.toolCall?.args || p0?.tool_input || p0?.toolInput || {};
           const rawPath0 = String(
             args0?.Path ?? args0?.path ?? args0?.file_path ?? args0?.AbsolutePath ?? args0?.filePath ?? '',
           ).trim();
           const sealEnv = String(process.env.STUDIO_GATE_SEAL_KEY_FILE || '').trim();
+          const sealBase = sealEnv ? sealEnv.split(/[\\/]/).pop().toLowerCase() : '';
           const sensitiveRead =
             /\.studio-seal\.key|studio-gate-states|snap-[0-9a-f]+\.json/i.test(rawPath0) ||
-            (sealEnv && rawPath0.toLowerCase().includes(basename(sealEnv).toLowerCase()));
+            (sealBase && rawPath0.toLowerCase().includes(sealBase));
           if (!sensitiveRead) {
             process.stdout.write('{}\n');
             process.exit(0);
+          }
+        } else if (evt0 === 'pre-tool' && FAST_EXEC_TOOLS.has(name0)) {
+          const cmd0 = String(args0?.CommandLine ?? args0?.command ?? args0?.cmd ?? '').trim();
+          const ws0 = String(p0?.cwd || (Array.isArray(p0?.workspacePaths) ? p0.workspacePaths[0] : '') || '').trim();
+          if (cmd0 && cmd0.length <= 120 && ws0 && !FAST_UNSAFE_CMD_RE.test(cmd0)) {
+            const isRoGit = FAST_RO_GIT_RE.test(cmd0);
+            const isPlainTest = !isRoGit && FAST_PLAIN_TEST_RE.test(cmd0);
+            if ((isRoGit || isPlainTest) && !existsSync(`${ws0}/.audit/gate-circuit-breaker.json`)) {
+              let fastAllow = isRoGit;
+              if (isPlainTest) {
+                const sd0 =
+                  process.env.STUDIO_GATE_STATE_DIR ||
+                  `${process.env.STUDIO_GEMINI_DIR || `${process.env.USERPROFILE || process.env.HOME || ''}/.gemini`}/antigravity/scratch/studio-gate-states`;
+                if (!existsSync(sd0)) {
+                  fastAllow = true;
+                } else {
+                  const [{ createHash }, { resolve: resP }] = await Promise.all([
+                    import('node:crypto'),
+                    import('node:path'),
+                  ]);
+                  const absW = resP(ws0);
+                  const wKey = process.platform === 'win32' ? absW.toLowerCase() : absW;
+                  const sFile = `${sd0}/studio-gate-state-${createHash('sha256').update(wKey).digest('hex').slice(0, 16)}.json`;
+                  if (!existsSync(sFile)) {
+                    fastAllow = true;
+                  } else {
+                    const st0 = JSON.parse(readFileSync(sFile, 'utf8'));
+                    fastAllow = Boolean(
+                      st0 &&
+                      typeof st0 === 'object' &&
+                      !st0.circuitBreaker?.tripped &&
+                      !st0.snapshotTamperDetected &&
+                      !st0.stateTamperDetected &&
+                      Object.keys(st0.consecutiveFailures || {}).length === 0,
+                    );
+                  }
+                }
+              }
+              if (fastAllow) {
+                process.stdout.write('{"decision":"allow"}\n');
+                process.exit(0);
+              }
+            }
           }
         }
       } catch {}
@@ -71,6 +117,8 @@ if (
   }
 }
 
+const { basename, dirname, join, resolve } = await import('node:path');
+const { fileURLToPath, pathToFileURL } = await import('node:url');
 const { realpathSafe, resolveModeRoot: resolveModeRootShared } = await import('./studio-resolve-root.mjs');
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));

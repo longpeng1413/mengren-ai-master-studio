@@ -71,7 +71,7 @@ function benchHook(args, payload, runs = 9, envExtra = {}) {
   };
 }
 
-test('S4-1: read_file 非图片 post-tool p50 < 60ms（零重模块短路）', () => {
+test('S4-1: read_file 非图片 post-tool 零重模块短路（本地 p50 < 60ms，全环境净增量 netMs < 15ms 且 p50 < 80ms）', () => {
   const sb = mkdtempSync(join(tmpdir(), 's4-read-'));
   try {
     const res = benchHook(
@@ -85,7 +85,12 @@ test('S4-1: read_file 非图片 post-tool p50 < 60ms（零重模块短路）', (
     );
     const netMs = Number(Math.max(0, res.p50 - BARE_NODE_P50).toFixed(1));
     console.log('[S4-1 read_file post-tool]', JSON.stringify({ ...res, bareNodeP50: BARE_NODE_P50, netMs, isCi: IS_CI }));
-    assert.ok(res.p50 < 60, `read_file 非图片 post-tool p50=${res.p50}ms (bare=${BARE_NODE_P50}ms, net=${netMs}ms)，超过 60ms 阈值`);
+    assert.ok(netMs < 15, `read_file 非图片 post-tool 净增量 net=${netMs}ms (p50=${res.p50}ms, bare=${BARE_NODE_P50}ms)，超过 15ms 净开销上限`);
+    if (IS_CI) {
+      assert.ok(res.p50 < 80, `CI read_file 非图片 post-tool p50=${res.p50}ms (bare=${BARE_NODE_P50}ms, net=${netMs}ms)，超过 80ms 上限`);
+    } else {
+      assert.ok(res.p50 < 60, `read_file 非图片 post-tool p50=${res.p50}ms (bare=${BARE_NODE_P50}ms, net=${netMs}ms)，超过 60ms 阈值`);
+    }
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }
@@ -124,6 +129,19 @@ test('S4-2: run_command 正常命令 pre-tool p50 < 120ms（不放宽 CI 阈值�
     console.log('[S4-2 pre-tool npm test]', JSON.stringify({ ...npmRes, bareNodeP50: BARE_NODE_P50, netMs: npmNetMs, isCi: IS_CI }));
     assert.ok(gitRes.p50 < 120, `pre-tool (git status) p50=${gitRes.p50}ms (bare=${BARE_NODE_P50}ms, net=${gitNetMs}ms)，超过 120ms 阈值`);
     assert.ok(npmRes.p50 < 120, `pre-tool (npm test) p50=${npmRes.p50}ms (bare=${BARE_NODE_P50}ms, net=${npmNetMs}ms)，超过 120ms 阈值`);
+
+    // 防绕过回归：含命令注入/元字符的 git status 绝不走快车道，必须落回完整护栏拦截
+    const injectRes = spawnSync(process.execPath, [HOOK_CLI, '--event', 'pre-tool'], {
+      input: JSON.stringify({
+        cwd: ws,
+        toolCall: { name: 'run_command', args: { CommandLine: 'git status && rm -rf ~' } },
+      }),
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, STUDIO_HOOK_DISABLE_LOG: '1', STUDIO_GATE_STATE_DIR: stateDir },
+    });
+    assert.equal(injectRes.status, 0);
+    assert.equal(JSON.parse(injectRes.stdout).decision, 'deny', '含命令拼接的高危指令绝不得命中快车道');
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

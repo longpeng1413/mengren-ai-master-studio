@@ -9,6 +9,7 @@ import {
   collectShellAssignments,
   evalSimpleShellExpr,
   extractSegmentHead,
+  formatCommandArgsForClassify,
   isReadOnlyQueryCommand,
   parseGitInvocation,
   quoteCommandArgs,
@@ -478,17 +479,12 @@ function isDirectValidE2eRunner(toolWord, toolTokens, segText) {
 }
 
 export function classifyVerifyCommand(cmdStr, argv = [], root = '', profile = null, _depth = 0) {
-  const hasStructuredArgv = Array.isArray(argv) && argv.length > 1;
-  const quotedArgv =
-    Array.isArray(argv) && argv.length > 0
-      ? argv.length > 1
-        ? quoteCommandArgs(argv)
-        : String(argv[0] ?? '').trim()
-      : '';
+  const hasArgv = Array.isArray(argv) && argv.length > 0;
+  const formattedArgv = hasArgv ? formatCommandArgsForClassify(argv, root) : '';
   const trimmedCmd = String(cmdStr || '').trim();
   const raw = (
-    !trimmedCmd || (hasStructuredArgv && trimmedCmd === argv.join(' ').trim())
-      ? quotedArgv
+    !trimmedCmd || (hasArgv && trimmedCmd === argv.join(' ').trim())
+      ? formattedArgv
       : trimmedCmd
   ).trim();
   if (!raw) {
@@ -669,6 +665,19 @@ export function classifyVerifyCommand(cmdStr, argv = [], root = '', profile = nu
           };
         }
         if (!tok.startsWith('-')) break;
+      }
+    }
+
+    if (toolWord === 'cmd' && segments.length === 1) {
+      for (const tok of toolTokens) {
+        if (/^\/(?:c|k)$/i.test(tok)) {
+          return {
+            ok: false,
+            code: 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY',
+            subcode: 'INLINE_EVAL_REJECTED',
+            reason: `禁止使用 cmd ${tok} 内联命令冒充真机运行验收，请直接执行受管机器人脚本！`,
+          };
+        }
       }
     }
 
@@ -1908,7 +1917,7 @@ export function normalizeCommandPathsForProject(cmdStr, projectDir = '') {
     }
     return t;
   });
-  if (changed) return mapped.join(' ');
+  if (changed) return quoteCommandArgs(mapped);
 
   const posixRaw = raw.replace(/\\/g, '/');
   for (const rk of rootKeys) {

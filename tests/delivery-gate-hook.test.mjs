@@ -6056,7 +6056,14 @@ test('v2.1.0 外围端到端回归：预发部署放行、语义早停拦截、�
   }
 });
 
-test('Windows 空格路径命令分类与 runVerifiedRuntimeCommand 防逃逸（正例 + 8 类绕过变体）', () => {
+test('Windows 空格路径与词法防逃逸（正例 + 20 类绕过变体 + quoteCommandArgs 往返不变式）', async () => {
+  const {
+    extractSegmentHead: extractHeadForTest,
+    quoteCommandArgs: quoteArgsForTest,
+    splitShellSegments: splitSegsForTest,
+    stripInlineShellComment: stripCommentForTest,
+    tokenizeShellWords: tokenizeWordsForTest,
+  } = await import('../01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/shell-parse.mjs');
   const sb = makeSandbox('studio-gate-win-space-path-');
   const stateDir = join(sb, 'states');
   const proj = join(sb, 'demo app');
@@ -6098,7 +6105,7 @@ console.log('STUDIO_QA_REPORT=.audit/evidence/qa-cli.json');
     );
     initGitRepo(proj);
 
-    // 反例变体 1~8：含空格可执行路径（Windows Program Files 等）通过 argv 或未加引号 join 均必须 100% 拦截
+    // 反例变体 1~18：含空格可执行路径、未闭合引号、# 注释、复合引号头、单元素 shell/路径、空格路径 cmd/bash/pwsh 均必须 100% 拦截
     const bypassCases = [
       { label: 'argv fallback node -e', cmd: '', argv: ['C:\\Program Files\\nodejs\\node.exe', '-e', 'process.exit(0)'], subcode: 'INLINE_EVAL_REJECTED' },
       { label: 'unquoted join node --eval', cmd: 'C:\\Program Files\\nodejs\\node.exe --eval console.log(1)', argv: ['C:\\Program Files\\nodejs\\node.exe', '--eval', 'console.log(1)'], subcode: 'INLINE_EVAL_REJECTED' },
@@ -6109,54 +6116,110 @@ console.log('STUDIO_QA_REPORT=.audit/evidence/qa-cli.json');
       { label: 'argv fallback bash -c', cmd: '', argv: ['C:\\Program Files\\Git\\bin\\bash.exe', '-c', 'echo OK'], subcode: 'INLINE_EVAL_REJECTED' },
       { label: 'env wrapper + space node -e', cmd: '', argv: ['env', 'CI=1', 'C:\\Program Files\\nodejs\\node.exe', '-e', '1'], subcode: 'INLINE_EVAL_REJECTED' },
       { label: 'npm --prefix with spaces run test', cmd: '', argv: ['npm', '--prefix', 'C:\\My Projects\\demo app', 'run', 'test'], subcode: null },
+      { label: 'unclosed dquote in argv arg swallows -e', cmd: '', argv: [process.execPath, '--title=x"', '-e', 'process.exit(0)'], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'unclosed squote in argv arg swallows -e', cmd: '', argv: [process.execPath, "--title=x'", '-e', 'process.exit(0)'], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'hash comment arg truncates -e', cmd: '', argv: [process.execPath, '--title', '#x', '-e', 'process.exit(0)'], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'hash comment arg truncates --test', cmd: '', argv: [process.execPath, '--title', '#x', '--test'], subcode: null },
+      { label: 'mixed quotes + spaces in head path', cmd: '', argv: ["C:\\my 'dir' \"x\"\\node.exe", '-e', '1'], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'compound-quoted head nod"e" -e', cmd: 'nod"e" -e 1', argv: [], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: "compound-quoted head n'o'de --test", cmd: "n'o'de --test", argv: [], subcode: null },
+      { label: 'compound-quoted space path head', cmd: 'C:\\Program" "Files\\nodejs\\node.exe -e 1', argv: [], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'single-elem space-path vitest.exe', cmd: '', argv: ['C:\\Program Files\\tools\\vitest.exe'], subcode: null },
+      { label: 'space-path cmd.exe /c npm test', cmd: '', argv: ['C:\\My Tools\\cmd.exe', '/c', 'npm', 'test'], subcode: null },
+      { label: 'space-path cmd.exe /c quoted node -e', cmd: '"C:\\My Tools\\cmd.exe" /c "node -e 1"', argv: [], subcode: 'INLINE_EVAL_REJECTED' },
     ];
     for (const tc of bypassCases) {
       const cls = classifyVerifyCommand(tc.cmd, tc.argv, proj);
-      assert.equal(cls.ok, false, `Windows 空格路径绕过变体必须拦截 [${tc.label}]: ${JSON.stringify(cls)}`);
+      assert.equal(cls.ok, false, `Windows 空格路径/词法绕过变体必须拦截 [${tc.label}]: ${JSON.stringify(cls)}`);
       assert.equal(cls.code, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY', `[${tc.label}] 错误码不符`);
       if (tc.subcode) assert.equal(cls.subcode, tc.subcode, `[${tc.label}] subcode 应为 ${tc.subcode}`);
     }
 
-    // 真实 runVerifiedRuntimeCommand 入口下使用 process.execPath（Windows 本机常含 Program Files 空格）传 -e / --test 必须前置拒签
-    const rvEval = withStateDirEnv(stateDir, () =>
-      runVerifiedRuntimeCommand({
-        projectDir: proj,
-        platform: 'desktop',
-        commandArgs: [process.execPath, '-e', 'process.exit(1)'],
-      }),
-    );
-    assert.equal(rvEval.ok, false);
-    assert.equal(rvEval.exitCode, 2);
-    assert.equal(rvEval.error, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
-    assert.equal(rvEval.subcode, 'INLINE_EVAL_REJECTED');
+    const hashSkipCls = classifyVerifyCommand('', [process.execPath, '--title', '#foo', '--skip-tests'], proj);
+    assert.equal(hashSkipCls.ok, false, '#foo 不得截断 --skip-tests 拦截');
+    assert.equal(hashSkipCls.code, 'CLI_SKIP_FILTER_REJECTED');
 
-    const rvTest = withStateDirEnv(stateDir, () =>
-      runVerifiedRuntimeCommand({
-        projectDir: proj,
-        platform: 'desktop',
-        commandArgs: [process.execPath, '--test', 'tests/unit.test.mjs'],
-      }),
+    // 空格路径的 bash.exe -c / pwsh.exe -Command 必须被 unwrapSubshellCommands 展开，确保 pre-tool 拦住内层强推
+    const spaceBashPush = runGate(
+      'pre-tool',
+      {
+        workspacePaths: [proj],
+        toolCall: { name: 'run_command', args: { CommandLine: '"C:\\Program Files\\Git\\bin\\bash.exe" -c "git push --force"' } },
+      },
+      stateDir,
     );
-    assert.equal(rvTest.ok, false);
-    assert.equal(rvTest.exitCode, 2);
-    assert.equal(rvTest.error, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
+    assert.equal(spaceBashPush.decision, 'deny', '含空格路径的 bash.exe -c 包装 git push --force 必须展开并拦截');
 
-    // 正例：Windows 空格路径执行真实机器人脚本必须零误杀，且写入回执的 command 字段保留引号可供后续二次校验
+    // 真实 runVerifiedRuntimeCommand 入口：多元素 argv（含未闭合引号/#注释）与单元素 shell 命令均必须前置拒签，严禁回退漏放
+    for (const [label, commandArgs, expectedSub] of [
+      ['execPath -e', [process.execPath, '-e', 'process.exit(1)'], 'INLINE_EVAL_REJECTED'],
+      ['execPath --test', [process.execPath, '--test', 'tests/unit.test.mjs'], null],
+      ['execPath --title=x" -e', [process.execPath, '--title=x"', '-e', 'process.exit(0)'], 'INLINE_EVAL_REJECTED'],
+      ['execPath --title #x -e', [process.execPath, '--title', '#x', '-e', 'process.exit(0)'], 'INLINE_EVAL_REJECTED'],
+      ['single-elem shell npm test', ['npm test'], null],
+      ['single-elem shell node -e', ['node -e "process.exit(0)"'], 'INLINE_EVAL_REJECTED'],
+    ]) {
+      const rv = withStateDirEnv(stateDir, () =>
+        runVerifiedRuntimeCommand({
+          projectDir: proj,
+          platform: 'desktop',
+          commandArgs,
+        }),
+      );
+      assert.equal(rv.ok, false, `[${label}] 必须前置拒签`);
+      assert.equal(rv.exitCode, 2, `[${label}] 必须返回 exitCode=2（未真正执行子进程）`);
+      assert.equal(rv.error, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY', `[${label}] 错误码不符`);
+      if (expectedSub) assert.equal(rv.subcode, expectedSub, `[${label}] subcode 应为 ${expectedSub}`);
+    }
+
+    // 正例：Windows 空格路径执行真实机器人脚本（platform 与 full-accept 双范围）必须零误杀，且签发回执 command 二次校验通过
     assert.equal(
       classifyVerifyCommand('', ['C:\\Program Files\\nodejs\\node.exe', 'C:\\My Projects\\demo app\\scripts\\e2e-robot.mjs'], proj).ok,
       true,
       'Windows 空格路径执行合法机器人脚本不得误杀',
     );
-    const rvLegit = withStateDirEnv(stateDir, () =>
-      runVerifiedRuntimeCommand({
-        projectDir: proj,
-        platform: 'desktop',
-        scope: 'platform',
-        commandArgs: [process.execPath, join(proj, 'scripts', 'e2e-robot.mjs')],
-      }),
+    for (const scope of ['platform', 'full-accept']) {
+      const rvLegit = withStateDirEnv(stateDir, () =>
+        runVerifiedRuntimeCommand({
+          projectDir: proj,
+          platform: 'desktop',
+          scope,
+          commandArgs: [process.execPath, join(proj, 'scripts', 'e2e-robot.mjs')],
+        }),
+      );
+      assert.equal(rvLegit.ok, true, `含空格目录+execPath 合法机器人 [${scope}] 应通过: ${JSON.stringify(rvLegit)}`);
+      assert.equal(classifyVerifyCommand(rvLegit.receipt.command, [], proj).ok, true, `[${scope}] 签发回执 command 二次校验必须通过`);
+    }
+
+    // quoteCommandArgs 严格往返不变式：极端参数（UNC、尾反斜杠、混排引号、反引号、换行、# 注释、元字符、首参 FOO=1）经词法流水线还原无损
+    const roundTripVectors = [
+      ['C:\\Program Files\\nodejs\\node.exe', '-e', 'process.exit(0)'],
+      ['\\\\server\\my share\\node.exe', '--title', 'a\\b\\', '-e', '1'],
+      ["C:\\my 'dir' \"x\"\\node.exe", '--title', "it's \"ok\" `bt` $HOME", '-e', '1'],
+      ['node', '--title', '#comment', '--flag', "line1\nline2;rm -rf /", '--extra', "'"],
+      ['FOO=bar', '--flag', 'a;b|c&d>e<f$(id)', 'tail'],
+    ];
+    for (const vec of roundTripVectors) {
+      const quoted = quoteArgsForTest(vec);
+      const segs = splitSegsForTest(quoted);
+      assert.equal(segs.length, 1, `quoteCommandArgs 不得被参数内分隔符切裂: ${quoted}`);
+      const cleaned = stripCommentForTest(segs[0]);
+      const head = extractHeadForTest(cleaned);
+      const restToks = tokenizeWordsForTest(head.argsRest);
+      assert.deepEqual([head.rawHead, ...restToks], vec, `quoteCommandArgs 往返必须逐参数无损: ${quoted}`);
+    }
+
+    // unwrapSubshellCommands 必须正确展开含空格路径的 bash / pwsh / cmd 子 shell
+    assert.ok(
+      unwrapSubshellCommands('"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "git push --force"').some((s) =>
+        s.includes('git push --force') && !s.includes('pwsh.exe'),
+      ),
+      '含空格路径的 pwsh.exe -Command 必须展开出内层命令',
     );
-    assert.equal(rvLegit.ok, true, `含空格目录+execPath 合法机器人应通过: ${JSON.stringify(rvLegit)}`);
-    assert.equal(classifyVerifyCommand(rvLegit.receipt.command, [], proj).ok, true, '签发回执中的 command 二次校验必须通过');
+    assert.ok(
+      unwrapSubshellCommands('"C:\\My Tools\\cmd.exe" /d /s /c "npm test"').some((s) => s.trim() === 'npm test'),
+      '含空格路径的 cmd.exe /d /s /c 必须展开出内层命令',
+    );
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

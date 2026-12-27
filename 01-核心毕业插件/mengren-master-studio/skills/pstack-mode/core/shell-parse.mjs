@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,11 +138,21 @@ const WIN_CMD_SHIM_BASE_RE = /^(?:npm|npx|pnpm|pnpx|yarn|yarnpkg|corepack|gradle
 const WIN_CMD_EXT_RE = /\.(?:cmd|bat)$/i;
 const WIN_CMD_META_RE = /([()%!^"<>&|;, ])/g;
 
-const POSIX_SUBSHELL_PREFIX_RE =
-  /^(?:(?:env|sudo|command|exec)\s+)*(?:["']?[^\s"']*[\\/])?(?:bash|sh|zsh)(?:\.exe)?["']?\s+(?:(?:--[A-Za-z0-9-]+|-(?!-[A-Za-z0-9])[A-Za-z0-9]+(?:\s+(?!-[A-Za-z]*c\b)[A-Za-z0-9_.][A-Za-z0-9_.-]*)?)\s+)*-[A-Za-z]*c\s+/i;
+const SUBSHELL_WRAPPER_PAT = '(?:(?:env(?:\\s+[A-Za-z_]\\w*=\\S+)*|sudo|command|exec)\\s+)*';
+const POSIX_SUBSHELL_BIN_PAT =
+  '(?:"(?:[^"\\r\\n]*[\\\\/])?(?:bash|sh|zsh)(?:\\.exe)?"|\'(?:[^\'\\r\\n]*[\\\\/])?(?:bash|sh|zsh)(?:\\.exe)?\'|(?:[^\\s"\']*[\\\\/])?(?:bash|sh|zsh)(?:\\.exe)?)';
+const WIN_SUBSHELL_BIN_PAT =
+  '(?:"(?:[^"\\r\\n]*[\\\\/])?(?:pwsh|powershell|cmd)(?:\\.exe)?"|\'(?:[^\'\\r\\n]*[\\\\/])?(?:pwsh|powershell|cmd)(?:\\.exe)?\'|(?:[^\\s"\']*[\\\\/])?(?:pwsh|powershell|cmd)(?:\\.exe)?)';
 
-const WIN_SUBSHELL_PREFIX_RE =
-  /^(?:(?:env|sudo|command|exec)\s+)*(?:["']?[^\s"']*[\\/])?(?:(?:pwsh|powershell|cmd)(?:\.exe)?["']?\s+(?:(?:-[A-Za-z0-9]+(?:\s+(?!-Command\b|-c\b|\/c\b)[A-Za-z0-9_.][A-Za-z0-9_.-]*)?|\/[A-Za-z]+(?::\S+)?)\s+)*(?:-Command|-c|\/c)|(?:iex|invoke-expression))\s+/i;
+const POSIX_SUBSHELL_PREFIX_RE = new RegExp(
+  `^${SUBSHELL_WRAPPER_PAT}${POSIX_SUBSHELL_BIN_PAT}\\s+(?:(?:--[A-Za-z0-9-]+|-(?!-[A-Za-z0-9])[A-Za-z0-9]+(?:\\s+(?!-[A-Za-z]*c\\b)[A-Za-z0-9_.][A-Za-z0-9_.-]*)?)\\s+)*-[A-Za-z]*c\\s+`,
+  'i',
+);
+
+const WIN_SUBSHELL_PREFIX_RE = new RegExp(
+  `^${SUBSHELL_WRAPPER_PAT}(?:${WIN_SUBSHELL_BIN_PAT}\\s+(?:(?:-[A-Za-z0-9]+(?:\\s+(?!-Command\\b|-c\\b|\\/[ck]\\b)[A-Za-z0-9_.][A-Za-z0-9_.-]*)?|\\/[A-Za-z]+(?::\\S+)?)\\s+)*(?:-Command|-c|\\/[ck])|(?:iex|invoke-expression))\\s+`,
+  'i',
+);
 
 const GATE_EVIDENCE_SHELL_RE =
   /(?:verify-pass-|verify-latest-|delivery-qualified-|runtime-verify-|contract-[^\\/\s"'`]+\.(?:json|md)|first-failure-[^\\/\s"'`]+\.json|frozen-candidate\.json|gate-circuit-breaker|circuit-breaker\.json|blocker-report[^\\/\s"'`]*\.json|studio-gate-states|\.audit[\\/](?:evidence|checkpoints)[\\/][^\\/\s"'`]+\.json)/i;
@@ -254,19 +264,50 @@ export function spawnCommandCrossPlatform(cmd, args = [], opts = {}) {
   return res;
 }
 
+const SAFE_BARE_ARG_RE = /^[A-Za-z0-9_./:\\@%+,=-]+$/;
+const SINGLE_EXEC_PATH_RE =
+  /^(?:[A-Za-z]:[\\/]|\\\\|\/|\.{1,2}[\\/]).+\.(?:exe|cmd|bat|ps1|sh|mjs|js|cjs|ts|py)$/i;
+const SINGLE_EXEC_WITH_ARGS_RE = /\.(?:exe|cmd|bat|ps1|sh|mjs|js|cjs|ts|py)\s+/i;
+
 export function quoteCommandArgs(args) {
   if (!Array.isArray(args)) return '';
   return args
-    .map((a) => {
+    .map((a, idx) => {
       const s = String(a ?? '');
       if (!s) return '""';
-      if (!/[\s;|&]/.test(s)) return s;
-      if (/^(?:"[^"]*"|'[^']*')$/.test(s)) return s;
-      if (!s.includes('"') && !s.endsWith('\\')) return `"${s}"`;
+      if (SAFE_BARE_ARG_RE.test(s) && !(idx === 0 && /^[A-Za-z_]\w*=/.test(s))) return s;
+      if (!/["'`$\r\n]/.test(s) && !s.includes('\\\\') && !s.endsWith('\\')) return `"${s}"`;
       if (!s.includes("'")) return `'${s}'`;
-      return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+      return (
+        s
+          .split("'")
+          .map((part) => (part ? `'${part}'` : ''))
+          .join(`"'"`) || '""'
+      );
     })
     .join(' ');
+}
+
+export function isSingleExecutablePathArg(arg, root = '') {
+  const s = String(arg ?? '').trim();
+  if (!s || /[\r\n;|&<>`]|^\s*["']/.test(s)) return false;
+  if (root) {
+    try {
+      const abs = isAbsolute(s) ? resolve(s) : resolve(root, s);
+      if (existsSync(abs) && statSync(abs).isFile()) return true;
+    } catch {}
+  }
+  if (!SINGLE_EXEC_PATH_RE.test(s)) return false;
+  if (SINGLE_EXEC_WITH_ARGS_RE.test(s)) return false;
+  return true;
+}
+
+export function formatCommandArgsForClassify(argv, root = '') {
+  if (!Array.isArray(argv) || argv.length === 0) return '';
+  if (argv.length > 1) return quoteCommandArgs(argv);
+  const single = String(argv[0] ?? '').trim();
+  if (!single) return '';
+  return isSingleExecutablePathArg(single, root) ? quoteCommandArgs([single]) : single;
 }
 
 export function stripQuotes(str) {
@@ -529,6 +570,38 @@ function scanLeadingEnvAssignment(str) {
   return j;
 }
 
+function scanFirstShellWord(text) {
+  const s = String(text || '');
+  if (!s) return null;
+  let cur = '';
+  let quote = null;
+  let i = 0;
+  for (; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\' && i + 1 < s.length && (s[i + 1] === '"' || s[i + 1] === '\\')) {
+        cur += s[++i];
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        continue;
+      }
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) break;
+    cur += ch;
+  }
+  let j = i;
+  while (j < s.length && /\s/.test(s[j])) j++;
+  return { rawHead: cur, argsRest: s.slice(j) };
+}
+
 export function extractSegmentHead(seg) {
   let rest = String(seg || '').trim();
   const envPrefixTokens = [];
@@ -547,11 +620,11 @@ export function extractSegmentHead(seg) {
     break;
   }
   const envPart = envPrefixTokens.join(' ');
-  const headMatch = rest.match(/^(?:"([^"]*)"|'([^']*)'|(\S+))(?:\s+(.*))?$/s);
-  if (!headMatch) return { envPart, rawHead: '', firstWord: '', argsRest: '', rest };
-  const rawHead = headMatch[1] ?? headMatch[2] ?? headMatch[3] ?? '';
+  const scanned = scanFirstShellWord(rest);
+  if (!scanned) return { envPart, rawHead: '', firstWord: '', argsRest: '', rest };
+  const rawHead = scanned.rawHead;
   const firstWord = basename(rawHead.replace(/\\/g, '/')).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
-  return { envPart, rawHead, firstWord, argsRest: headMatch[4] || '', rest };
+  return { envPart, rawHead, firstWord, argsRest: scanned.argsRest, rest };
 }
 
 function extractQuotedArgument(text, startIdx) {

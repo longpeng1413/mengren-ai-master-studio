@@ -13,7 +13,7 @@ import {
 import {
   extractEarlyStopIdentity,
   extractSegmentHead,
-  quoteCommandArgs,
+  formatCommandArgsForClassify,
   tokenizeShellWords,
   unwrapSubshellCommands,
 } from '../core/shell-parse.mjs';
@@ -406,7 +406,7 @@ export function runVerifiedRuntimeCommand({
   const root = resolve(projectDir);
   const normScope = String(scope || 'platform').toLowerCase();
   const cmdStr = commandArgs.join(' ');
-  const cmdStrQuoted = quoteCommandArgs(commandArgs);
+  const cmdStrQuoted = formatCommandArgsForClassify(commandArgs, root);
   const cmdStrForMatch = normalizeCommandPathsForProject(cmdStrQuoted, root);
   const profile = loadProjectProfile(root);
   const cmdCls = classifyVerifyCommand(cmdStrQuoted, commandArgs, root, profile);
@@ -558,7 +558,7 @@ export function runVerifiedRuntimeCommand({
       execBin = process.env.ComSpec || 'cmd.exe';
       winVerbatim = true;
     } else if (commandArgs.length === 1) {
-      if (existsSync(resolve(root, trimmed))) execBin = trimmed;
+      if (existsSync(resolve(root, trimmed)) && statSync(resolve(root, trimmed)).isFile()) execBin = trimmed;
       else if (/\s/.test(trimmed)) useShell = true;
     }
   }
@@ -656,7 +656,7 @@ export function runVerifiedRuntimeCommand({
   }
   if (targetsAndroid) {
     if (passed) {
-      const ae = checkAndroidEvidence(cmdStr, `${rawStdout}\n${rawStderr}`, qaReportPaths);
+      const ae = checkAndroidEvidence(cmdStrQuoted, `${rawStdout}\n${rawStderr}`, qaReportPaths);
       androidOk = ae.ok;
       if (!ae.ok) {
         passed = false;

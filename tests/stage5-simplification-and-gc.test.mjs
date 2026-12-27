@@ -22,6 +22,7 @@ const scriptLintMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'script
 const shellParseMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'shell-parse.mjs')).href);
 const gateEntryMod = await import(pathToFileURL(join(MODE_ROOT, 'hooks', 'gate-entry.mjs')).href);
 const engineMod = await import(pathToFileURL(ENGINE_CLI).href);
+const postToolMod = await import(pathToFileURL(join(MODE_ROOT, 'hooks', 'post-tool.mjs')).href);
 const stopMod = await import(pathToFileURL(join(MODE_ROOT, 'hooks', 'stop.mjs')).href);
 
 test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻规则瘦身 >=50%、机器人 C1~C8 拆分且正文去绝对化', async () => {
@@ -33,12 +34,22 @@ test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻�
   for (const deadReExport of [
     'appendManualLessonCard',
     'buildBossDeliveryReport',
+    'detectPlatformsFromPath',
     'detectReadOnlyConstraint',
     'extractDeclaredEntrypoints',
     'extractDeclaredOutputTargets',
+    'hasRealAndroidDeviceEvidence',
+    'isImageFilePath',
+    'loadProjectProfile',
     'readTaskInteractionMetrics',
+    'recoverCorruptStudioState',
+    'resolveProjectRobotReadiness',
+    'runAuditGarbageCollection',
     'RUNTIME_PROBE_CMD_RE',
     'sanitizeForExternalReport',
+    'scrubText',
+    'sha256File',
+    'sha256Text',
     'STATIC_OR_UNIT_CMD_RE',
     'verifyDeclaredEntrypoints',
   ]) {
@@ -90,7 +101,7 @@ test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻�
   const lifecycleMd = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'rules', 'studio-lifecycle-and-bootstrap.md'), 'utf8');
   assert.ok(agentsMd.length <= 1300, `常驻 AGENTS.md 应瘦身至 <=1300 字，当前=${agentsMd.length}`);
   assert.ok(lifecycleMd.length <= 1300, `常驻 studio-lifecycle-and-bootstrap.md 应瘦身至 <=1300 字，当前=${lifecycleMd.length}`);
-  const forbiddenAbsRe = /(?:零绕过|永久不复发|永不复发|物理锁死|100%\s*(?:不可绕过|保留|覆盖|确定|保护|拦截|强拦)|架构物理消灭|缺机器人(?:发版)?锁死|彻底杜绝)/;
+  const forbiddenAbsRe = /(?:零绕过|永久不复发|永不复发|物理锁死|物理防绕过|物理强锁|AI\s*关不掉|焊死在底层|100%\s*(?:不可绕过|保留|覆盖|确定|保护|拦截|强拦)|架构物理消灭|缺机器人(?:发版)?锁死|彻底杜绝)/;
   assert.equal(forbiddenAbsRe.test(agentsMd), false, 'AGENTS.md 不得包含绝对化宣传用语');
   assert.equal(forbiddenAbsRe.test(lifecycleMd), false, 'studio-lifecycle-and-bootstrap.md 不得包含绝对化宣传用语');
   for (const docRel of [
@@ -201,6 +212,15 @@ test('S5-3: P1-16 studio-engine.mjs gc 清理过期任务产物、孤儿 receipt
     writeFileSync(join(auditDir, 'rework', 'tmp.log'), 'temp\n');
 
     const snapDir = join(sb, 'snap-states');
+    mkdirSync(snapDir, { recursive: true });
+    const staleTmpWs = join(tmpdir(), 'nonexistent-stale-sandbox-999999');
+    const staleSnapFile = join(snapDir, 'snap-0123456789abcdef.json');
+    writeFileSync(staleSnapFile, JSON.stringify({ schema: 1, workspaceDir: staleTmpWs, files: {} }), 'utf8');
+    utimesSync(staleSnapFile, oldTime, oldTime);
+    const liveSnapFile = join(snapDir, 'snap-fedcba9876543210.json');
+    writeFileSync(liveSnapFile, JSON.stringify({ schema: 1, workspaceDir: ws, files: {} }), 'utf8');
+    utimesSync(liveSnapFile, oldTime, oldTime);
+
     const gcEnv = { ...process.env, STUDIO_GATE_STATE_DIR: snapDir };
     const dryRes = spawnSync(process.execPath, [ENGINE_CLI, 'gc', '--project', ws, '--dry-run', '--include-rework'], {
       encoding: 'utf8',
@@ -211,6 +231,7 @@ test('S5-3: P1-16 studio-engine.mjs gc 清理过期任务产物、孤儿 receipt
     const dryJson = JSON.parse(dryRes.stdout);
     assert.ok(dryJson.removedCount > 0);
     assert.equal(existsSync(orphanRr), true, 'dry-run 不得删除文件');
+    assert.equal(existsSync(staleSnapFile), true, 'dry-run 不得删除过期沙箱快照');
 
     const runRes = spawnSync(process.execPath, [ENGINE_CLI, 'gc', '--project', ws, '--max-log-bytes', '32768', '--include-rework'], {
       encoding: 'utf8',
@@ -226,9 +247,35 @@ test('S5-3: P1-16 studio-engine.mjs gc 清理过期任务产物、孤儿 receipt
     assert.equal(existsSync(tmpEv), false, '临时 evidence 文件必须被清理');
     assert.equal(existsSync(join(auditDir, 'requirement-bindings-old-1.json')), false, '过期 requirement-bindings 必须被清理');
     assert.equal(existsSync(join(auditDir, 'rework')), false, '--include-rework 必须清理 rework 目录');
+    assert.equal(existsSync(staleSnapFile), false, '已删除 tmpdir 沙箱的过期快照应被清理');
+    assert.equal(existsSync(liveSnapFile), true, '仍然存在目录的快照不得被误删');
     assert.ok(readFileSync(bigLog, 'utf8').startsWith('timestamp\tagent\t'), '裁剪日志必须保留表头');
     assert.ok(gcJson.afterBytes < 1000 * 1024, `gc 后 .audit 体积必须 < 1MB，实际=${gcJson.afterBytes}`);
     assert.ok(gcJson.afterBytes < gcJson.beforeBytes);
+
+    assert.equal(
+      postToolMod.isStrictlyTrustedGovernanceCommand(`node "${ENGINE_CLI}" gc --project "${ws}" ; Get-ChildItem .audit`),
+      true,
+      'gc 串联严格只读查询不得误爆 SNAPSHOT_TAMPER',
+    );
+    assert.equal(
+      postToolMod.isStrictlyTrustedGovernanceCommand(`node "${ENGINE_CLI}" gc --project "${ws}" ; git status --short`),
+      true,
+      'gc 串联 git status 只读查询不得误爆 SNAPSHOT_TAMPER',
+    );
+    for (const unsafeCombo of [
+      `node "${ENGINE_CLI}" gc --project "${ws}" ; rm -rf .audit/runtime-verify-desktop.json`,
+      `node "${ENGINE_CLI}" gc --project "${ws}" ; node -e "require('fs').unlinkSync('.audit/x')"`,
+      `node "${ENGINE_CLI}" gc --project "${ws}" ; python -c "import os"`,
+      `node "${ENGINE_CLI}" gc --project "${ws}" ; echo fake > .audit/verify-pass-1.json`,
+      `node "${ENGINE_CLI}" gc --project "${ws}" ; git clean -fdx`,
+    ]) {
+      assert.equal(
+        postToolMod.isStrictlyTrustedGovernanceCommand(unsafeCombo),
+        false,
+        `含写操作或任意代码执行的组合命令必须拒绝信任: ${unsafeCombo}`,
+      );
+    }
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }
@@ -447,6 +494,14 @@ test('S5-6: 单源版本号同步——仅改 package.json 一处后运行 rebas
     const oldVer = oldPkg.version;
     const changelogBefore = readFileSync(join(sb, 'CHANGELOG.md'), 'utf8');
 
+    oldPkg.version = '3.8.0';
+    writeFileSync(join(sb, 'package.json'), JSON.stringify(oldPkg, null, 2) + '\n', 'utf8');
+    const midSync = spawnSync(process.execPath, [join(KIT_ROOT, 'scripts', 'sync-version-and-counts.mjs'), '--root', sb], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(midSync.status, 0, midSync.stderr);
+
     oldPkg.version = '3.9.9';
     writeFileSync(join(sb, 'package.json'), JSON.stringify(oldPkg, null, 2) + '\n', 'utf8');
 
@@ -485,6 +540,7 @@ test('S5-6: 单源版本号同步——仅改 package.json 一处后运行 rebas
       const txt = readFileSync(join(sb, rel), 'utf8');
       assert.ok(txt.includes('3.9.9'), `${rel} 应同步至新版本 3.9.9`);
       assert.equal(txt.includes(`v${oldVer}`), false, `${rel} 不得残留旧当前版本 v${oldVer}`);
+      assert.equal(txt.includes('v3.8.0'), false, `${rel} 连改两次版本后不得残留中间版本 v3.8.0`);
     }
     const htmlA = readFileSync(join(sb, '04-安装指南与方法论传授手册', '一图看懂-AI大师独立接管体系实战手册.html'));
     const htmlB = readFileSync(join(sb, 'docs', 'index.html'));

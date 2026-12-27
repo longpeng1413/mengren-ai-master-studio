@@ -116,10 +116,17 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     try { installState = JSON.parse(readFileSync(paths.installStatePath, 'utf8')); } catch {}
   }
   const preToolUseConsolidated = Boolean(installState?.preToolUseConsolidated);
+  let hasActiveGlobalPreToolUse = false;
+  if (existsSync(paths.hooksPath)) {
+    try {
+      const gh = JSON.parse(readFileSync(paths.hooksPath, 'utf8'));
+      hasActiveGlobalPreToolUse = Boolean(gh?.[DELIVERY_GATE_HOOK_KEY_NAME]?.PreToolUse?.length);
+    } catch {}
+  }
 
   const approved = loadApprovedManifest(paths.srcManifestPath);
   const installedFiles = walkOfficialFiles(paths.targetPluginDir, paths.targetPluginDir, {}, true);
-  const hashOpts = { srcPluginDir: paths.srcPluginDir, preToolUseConsolidated };
+  const hashOpts = { srcPluginDir: paths.srcPluginDir, preToolUseConsolidated, hasActiveGlobalPreToolUse };
   for (const rel of [...PATH_ADAPTABLE_FILES, ...Object.keys(DELEGATABLE_PLUGIN_HOOK_FILES)]) {
     if (installedFiles[rel]) {
       installedFiles[rel] = hashInstalledPluginFile(

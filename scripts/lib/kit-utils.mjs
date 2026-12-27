@@ -369,6 +369,7 @@ export function hashInstalledPluginFile(absPath, rel, targetPluginDir, options =
   }
   if (
     options?.preToolUseConsolidated === true &&
+    options?.hasActiveGlobalPreToolUse !== false &&
     options?.srcPluginDir &&
     Object.prototype.hasOwnProperty.call(DELEGATABLE_PLUGIN_HOOK_FILES, rel)
   ) {

@@ -27,15 +27,8 @@ const NORMALIZED_THIS_DIR = THIS_DIR.replace(/\\/g, '/').toLowerCase();
 const IS_GEMINI_TOOLS_DIR = NORMALIZED_THIS_DIR.endsWith('/.gemini/config/tools');
 const GEMINI_DIR = IS_GEMINI_TOOLS_DIR ? resolve(THIS_DIR, '..', '..') : join(homedir(), '.gemini');
 const GEMINI_CONFIG_DIR = IS_GEMINI_TOOLS_DIR ? resolve(THIS_DIR, '..') : join(GEMINI_DIR, 'config');
-const FORMAL_ENGINE_PATH = join(
-  GEMINI_CONFIG_DIR,
-  'plugins',
-  'mengren-master-studio',
-  'skills',
-  'pstack-mode',
-  'scripts',
-  'studio-engine.mjs',
-);
+const PORTABLE_ENGINE_PATH_HINT =
+  '~/.gemini/config/plugins/mengren-master-studio/skills/pstack-mode/scripts/studio-engine.mjs';
 
 const STUDIO_VERSION_LABEL = resolveStudioVersionLabel(THIS_DIR);
 const DEFAULT_STUDIO_BASELINE_ID = 'unknown';
@@ -1016,7 +1009,7 @@ ${buildLines}
 
 ## 3. Evidence & Regression（证据与防复发闭环）
 - 使用本机已安装的全局毕业引擎执行全闭环：
-  \`node "${FORMAL_ENGINE_PATH}" intake|audit-verify-skill|freeze-and-verify|audit-qa-report|sync-regressions|backfill-lesson|verify-delivery\`
+  \`node "${PORTABLE_ENGINE_PATH_HINT}" intake|audit-verify-skill|freeze-and-verify|audit-qa-report|sync-regressions|backfill-lesson|verify-delivery\`
 - 所有首败红灯、冻结校验、验证通过与历史错误回归统一沉淀在项目独立目录 \`.audit/\`，严禁与其他项目混用。
 
 ## 4. 数据安全与敏感边界

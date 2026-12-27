@@ -87,17 +87,62 @@ export function syncCorePluginVersion({ kitRoot = KIT_ROOT_DIR, version, prevVer
   return { ok: true, version, updated };
 }
 
-function replaceVersionAndBaselineInDoc(text, { version, prevVersion, shortId, prevShortId, pluginTreeSha256, prevTreeSha, engineSha256, prevEngineSha, fileCount, officialTestCount }) {
+function detectExistingCurrentRefs(root, { prevVersion = '', prevShortId = '' } = {}) {
+  const versions = new Set();
+  const shortIds = new Set();
+  const addVer = (v) => {
+    if (typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v.trim())) versions.add(v.trim());
+  };
+  const addShort = (s) => {
+    if (typeof s === 'string' && /^[0-9a-f]{12}$/i.test(s.trim())) shortIds.add(s.trim().toLowerCase());
+  };
+  addVer(prevVersion);
+  addShort(prevShortId);
+
+  const pluginJsonTxt = readTextIfExists(join(root, PLUGIN_DIR_NAME, 'mengren-master-studio', 'plugin.json'));
+  if (pluginJsonTxt) {
+    try { addVer(JSON.parse(pluginJsonTxt).version); } catch {}
+  }
+  const readmeTxt = readTextIfExists(join(root, 'README.md'));
+  if (readmeTxt) {
+    const rm = readmeTxt.match(/当前正式版本\*\*：\*\*`v(\d+\.\d+\.\d+)[^`]*核心基线 `([0-9a-f]{12})`/);
+    if (rm) {
+      addVer(rm[1]);
+      addShort(rm[2]);
+    }
+  }
+  const guideTxt = readTextIfExists(join(root, '00-先读我-快速开始与目录导览.md'));
+  if (guideTxt) {
+    const gm = guideTxt.match(/^#[^\n]*（v(\d+\.\d+\.\d+)[^\n]*核心基线 `([0-9a-f]{12})`）/m);
+    if (gm) {
+      addVer(gm[1]);
+      addShort(gm[2]);
+    }
+  }
+  const htmlTxt = readTextIfExists(join(root, '04-安装指南与方法论传授手册', '一图看懂-AI大师独立接管体系实战手册.html'));
+  if (htmlTxt) {
+    const hm = htmlTxt.match(/AI 大师一站式手册 · v(\d+\.\d+\.\d+) \(基线 ([0-9a-f]{12})\)/);
+    if (hm) {
+      addVer(hm[1]);
+      addShort(hm[2]);
+    }
+  }
+  return { prevVersions: [...versions], prevShortIds: [...shortIds] };
+}
+
+function replaceVersionAndBaselineInDoc(text, { version, prevVersions = [], shortId, prevShortIds = [], pluginTreeSha256, prevTreeSha, engineSha256, prevEngineSha, fileCount, officialTestCount }) {
   let out = text;
 
-  if (prevVersion && prevVersion !== version) {
-    const pvEsc = escapeRegExp(prevVersion);
+  for (const pv of prevVersions) {
+    if (!pv || pv === version) continue;
+    const pvEsc = escapeRegExp(pv);
     out = out.replace(new RegExp(`(?<![0-9.])v${pvEsc}(?![0-9.])`, 'g'), `v${version}`);
     out = out.replace(new RegExp(`(?<=\`)${pvEsc}(?=\`)`, 'g'), version);
   }
 
-  if (prevShortId && shortId && prevShortId !== shortId) {
-    out = out.replace(new RegExp(`\\b${escapeRegExp(prevShortId)}\\b`, 'g'), shortId);
+  for (const ps of prevShortIds) {
+    if (!ps || !shortId || ps === shortId) continue;
+    out = out.replace(new RegExp(`\\b${escapeRegExp(ps)}\\b`, 'g'), shortId);
   }
   if (prevTreeSha && pluginTreeSha256 && prevTreeSha !== pluginTreeSha256) {
     out = out.replace(new RegExp(`\\b${escapeRegExp(prevTreeSha)}\\b`, 'g'), pluginTreeSha256);
@@ -158,11 +203,12 @@ export function syncOuterVersionAndCounts({
   const effTestCount = Number(officialTestCount || manifest.officialTestCount || 0);
 
   const updated = [];
+  const detected = detectExistingCurrentRefs(root, { prevVersion, prevShortId });
   const ctx = {
     version: effVersion,
-    prevVersion,
+    prevVersions: detected.prevVersions,
     shortId: effShortId,
-    prevShortId,
+    prevShortIds: detected.prevShortIds,
     pluginTreeSha256: effTreeSha,
     prevTreeSha,
     engineSha256: effEngineSha,
@@ -173,8 +219,10 @@ export function syncOuterVersionAndCounts({
 
   if (existsSync(pkgPath) && typeof pkg.description === 'string') {
     let nextDesc = pkg.description.replace(/(研发体系\s*)v\d+\.\d+\.\d+/, `$1v${effVersion}`);
-    if (prevVersion && prevVersion !== effVersion) {
-      nextDesc = nextDesc.replace(new RegExp(`(?<![0-9.])v${escapeRegExp(prevVersion)}(?![0-9.])`, 'g'), `v${effVersion}`);
+    for (const pv of detected.prevVersions) {
+      if (pv && pv !== effVersion) {
+        nextDesc = nextDesc.replace(new RegExp(`(?<![0-9.])v${escapeRegExp(pv)}(?![0-9.])`, 'g'), `v${effVersion}`);
+      }
     }
     if (nextDesc !== pkg.description) {
       pkg.description = nextDesc;

@@ -486,7 +486,7 @@ export function evaluatePreToolGate(payload) {
         ensureCrossSessionReconciled();
         if (readCircuitBreakerStatus(ws, state).tripped)
           return deny(
-            `【大师工坊物理拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁执行 ${cbGit.label}！请先重跑全功能检测机器人并通过全绿 Stop 终审解除熔断。`,
+            `【大师工坊门禁拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁执行 ${cbGit.label}！请先重跑全功能检测机器人并通过全绿 Stop 终审解除熔断。`,
             { rule: cbGit.rule },
           );
       }
@@ -497,7 +497,7 @@ export function evaluatePreToolGate(payload) {
       ensureCrossSessionReconciled();
       if (readCircuitBreakerStatus(ws, state).tripped) {
         return deny(
-          `【大师工坊物理拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁执行 ${buildCls.gitPushOrRelease.label || 'git push / release'}！请先重跑全功能检测机器人并通过全绿 Stop 终审解除熔断。`,
+          `【大师工坊门禁拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁执行 ${buildCls.gitPushOrRelease.label || 'git push / release'}！请先重跑全功能检测机器人并通过全绿 Stop 终审解除熔断。`,
           { rule: buildCls.gitPushOrRelease.rule || 'CIRCUIT_BREAKER_BLOCKS_GIT_PUSH' },
         );
       }
@@ -505,7 +505,7 @@ export function evaluatePreToolGate(payload) {
     if (buildCls.kind === 'preprod_deploy') {
       if (cbStatus.corrupt) {
         return deny(
-          `【大师工坊物理拦截 · 熔断文件损坏】.audit/gate-circuit-breaker.json 损坏或签名失效 (${cbStatus.corruptReason || 'CORRUPT'})，禁止执行任何部署操作！`,
+          `【大师工坊门禁拦截 · 熔断文件损坏】.audit/gate-circuit-breaker.json 损坏或签名失效 (${cbStatus.corruptReason || 'CORRUPT'})，禁止执行任何部署操作！`,
           { rule: 'CIRCUIT_BREAKER_CORRUPT' },
         );
       }
@@ -536,11 +536,11 @@ export function evaluatePreToolGate(payload) {
         if (!bp.allowed) {
           if (bp.code === 'MISSING_FULL_ACCEPT_ROBOT')
             return deny(
-              `【大师工坊物理拦截 · MISSING_FULL_ACCEPT_ROBOT】${bp.reason}！严禁在缺少有效全功能检测机器人的情况下执行正式构建/发版。`,
+              `【大师工坊门禁拦截 · MISSING_FULL_ACCEPT_ROBOT】${bp.reason}！严禁在缺少有效全功能检测机器人的情况下执行正式构建/发版。`,
               { rule: bp.code },
             );
           return deny(
-            `【大师工坊物理拦截 · 熔断红灯未解除】上轮门禁触发熔断，严禁执行正式发版！（${bp.reason}）请先逐项补齐验收并通过全绿 Stop 终审。`,
+            `【大师工坊门禁拦截 · 熔断红灯未解除】上轮门禁触发熔断，严禁执行正式发版！（${bp.reason}）请先逐项补齐验收并通过全绿 Stop 终审。`,
             { rule: 'CIRCUIT_BREAKER_BLOCKS_FORMAL_RELEASE', code: bp.code },
           );
         }
@@ -556,7 +556,7 @@ export function evaluatePreToolGate(payload) {
         const r = resolveProjectRobotReadiness(ws, profile, relPlats, realPlats);
         if (r.status === 'MISSING_ROBOT')
           return deny(
-            `【大师工坊物理拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！严禁在缺少有效全功能检测机器人的情况下执行正式构建/发版。请先建设全自动检测机器人并登记至 .agents/studio-project.json 后再跑通验收！`,
+            `【大师工坊门禁拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！严禁在缺少有效全功能检测机器人的情况下执行正式构建/发版。请先建设全自动检测机器人并登记至 .agents/studio-project.json 后再跑通验收！`,
             { rule: 'MISSING_FULL_ACCEPT_ROBOT' },
           );
         for (const tgt of r.targets) {
@@ -564,10 +564,10 @@ export function evaluatePreToolGate(payload) {
           if (!p.ok) {
             const pa = tgt.platform ? ` --platform ${tgt.platform}` : '';
             const hint = buildCls.strictNoOverride
-              ? `此为硬正式发版命令（\`STUDIO_TEST_BUILD=1\` 不可绕过），必须先经 \`--run-verified --scope full-accept${pa}\` 跑通全功能验收机器人 100% 全绿后再发版。`
+              ? `此为硬正式发版命令（\`STUDIO_TEST_BUILD=1\` 不可绕过），必须先经 \`--run-verified --scope full-accept${pa}\` 跑通全功能验收机器人全部通过后再发版。`
               : `双路出口：① 测试/候选包请加 \`--test\`/\`--debug\` 或前置 \`STUDIO_TEST_BUILD=1\`；② 正式发版须先经 \`--run-verified --scope full-accept${pa}\` 跑通 100% 全绿！`;
             return deny(
-              `【大师工坊物理拦截 · 未过全功能验收机器人禁止发布正式版】必须先由 AI 完整跑通本项目全功能验收机器人（${tgt.suites.join(' / ')}）并达到 100% 全绿（当前状态: ${p.reason}）！${hint}`,
+              `【大师工坊门禁拦截 · 未过全功能验收机器人禁止发布正式版】必须先由 AI 完整跑通本项目全功能验收机器人（${tgt.suites.join(' / ')}）并达到 100% 全绿（当前状态: ${p.reason}）！${hint}`,
               { rule: 'FORMAL_RELEASE_BEFORE_FULL_ACCEPT_ROBOT' },
             );
           }
@@ -600,7 +600,7 @@ export function evaluatePreToolGate(payload) {
           const r = resolveProjectRobotReadiness(ws, profile, pushPlats, realPlats);
           if (r.status === 'MISSING_ROBOT') {
             return deny(
-              `【大师工坊物理拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！存在未验收的产品代码变更，严禁在缺少有效全功能检测机器人的情况下推送代码或打正式标签。请先建设并登记全自动验收机器人！`,
+              `【大师工坊门禁拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！存在未验收的产品代码变更，严禁在缺少有效全功能检测机器人的情况下推送代码或打正式标签。请先建设并登记全自动验收机器人！`,
               { rule: 'MISSING_FULL_ACCEPT_ROBOT' },
             );
           }
@@ -618,7 +618,7 @@ export function evaluatePreToolGate(payload) {
           }
           if (missing.length > 0) {
             return deny(
-              `【大师工坊物理拦截 · Release 档全端验收未齐禁止 git push】存在未闭环的产品代码改动（受影响端: ${(pushPlats.length > 0 ? pushPlats : ['all']).join(', ')}），缺失或过期 schema:5 回执：${missing.join('；')}！请先跑通全部受影响端全功能验收机器人后再推送。`,
+              `【大师工坊门禁拦截 · Release 档全端验收未齐禁止 git push】存在未闭环的产品代码改动（受影响端: ${(pushPlats.length > 0 ? pushPlats : ['all']).join(', ')}），缺失或过期 schema:5 回执：${missing.join('；')}！请先跑通全部受影响端全功能验收机器人后再推送。`,
               { rule: 'GIT_PUSH_BEFORE_FULL_ACCEPT_ROBOT', missingPlatforms: missing },
             );
           }
@@ -631,7 +631,7 @@ export function evaluatePreToolGate(payload) {
       if (ensureDesktopBaseline(state)) dirty = true;
       if (cbTripped)
         return deny(
-          '【大师工坊物理拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁向桌面复制交付测试版！',
+          '【大师工坊门禁拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁向桌面复制交付测试版！',
           { rule: 'CIRCUIT_BREAKER_BLOCKS_DESKTOP_COPY' },
         );
       const fp = getFp();
@@ -645,13 +645,13 @@ export function evaluatePreToolGate(payload) {
         const r = resolveProjectRobotReadiness(ws, profile, [targetPlat], realPlats);
         if (r.status === 'MISSING_ROBOT')
           return deny(
-            `【大师工坊物理拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！严禁在缺少全功能检测机器人的情况下向桌面投放可执行产物。`,
+            `【大师工坊门禁拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！严禁在缺少全功能检测机器人的情况下向桌面投放可执行产物。`,
             { rule: 'MISSING_FULL_ACCEPT_ROBOT' },
           );
       }
       if (state.lastRuntimeVerifyFailed)
         return deny(
-          `【大师工坊物理拦截】上一次真机/运行态验证已失败（${state.lastRuntimeVerifyFailure || '命令报错'}），严禁把可执行产物复制到桌面交付！`,
+          `【大师工坊门禁拦截】上一次真机/运行态验证已失败（${state.lastRuntimeVerifyFailure || '命令报错'}），严禁把可执行产物复制到桌面交付！`,
           { rule: 'DESKTOP_COPY_AFTER_VERIFY_FAIL' },
         );
       if (
@@ -662,13 +662,13 @@ export function evaluatePreToolGate(payload) {
         const dp = checkProof(targetPlat);
         if (!dp.ok)
           return deny(
-            `【大师工坊物理拦截】禁止将未经本轮最终构建后真机验证的 ${targetPlat} 产物复制到桌面（原因: ${dp.reason}）！请先用 \`node "${join(GEMINI_CONFIG_DIR, 'tools', 'studio-delivery-gate-hook.mjs')}" --run-verified --platform ${targetPlat} --project "${ws}" --artifact "<产物路径>" -- <真机探针命令>\` 实测通过后再投放桌面。`,
+            `【大师工坊门禁拦截】禁止将未经本轮最终构建后真机验证的 ${targetPlat} 产物复制到桌面（原因: ${dp.reason}）！请先用 \`node "${join(GEMINI_CONFIG_DIR, 'tools', 'studio-delivery-gate-hook.mjs')}" --run-verified --platform ${targetPlat} --project "${ws}" --artifact "<产物路径>" -- <真机探针命令>\` 实测通过后再投放桌面。`,
             { rule: 'DESKTOP_COPY_BEFORE_RUNTIME_VERIFY' },
           );
         for (const tgt of resolveProjectRobotReadiness(ws, profile, [targetPlat], realPlats).targets) {
           if (!checkProof(tgt.key, tgt.platform).ok)
             return deny(
-              `【大师工坊物理拦截 · 严禁跳过全功能测试机器人】本项目已内置全功能自动验收套件（${tgt.suites.join(' / ')}），请先通过 \`--run-verified --scope full-accept\` 跑通 100% 全绿后再投放桌面！`,
+              `【大师工坊门禁拦截 · 严禁跳过全功能测试机器人】本项目已内置全功能自动验收套件（${tgt.suites.join(' / ')}），请先通过 \`--run-verified --scope full-accept\` 跑通 100% 全绿后再投放桌面！`,
               { rule: 'DESKTOP_COPY_BEFORE_FULL_ACCEPT_ROBOT' },
             );
         }
@@ -681,7 +681,7 @@ export function evaluatePreToolGate(payload) {
       ensureCrossSessionReconciled();
       if (cbTripped)
         return deny(
-          `【大师工坊物理拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁执行本机/真机装机部署 (${live.kind})！`,
+          `【大师工坊门禁拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁执行本机/真机装机部署 (${live.kind})！`,
           { rule: 'CIRCUIT_BREAKER_BLOCKS_LIVE_INSTALL' },
         );
       const targetPlats = live.platforms.length > 0 ? live.platforms : ['desktop'];
@@ -690,12 +690,12 @@ export function evaluatePreToolGate(payload) {
         const r = resolveProjectRobotReadiness(ws, profile, targetPlats, realPlats);
         if (r.status === 'MISSING_ROBOT')
           return deny(
-            `【大师工坊物理拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！严禁在缺少全功能检测机器人的情况下执行安装部署 (${live.kind})。`,
+            `【大师工坊门禁拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！严禁在缺少全功能检测机器人的情况下执行安装部署 (${live.kind})。`,
             { rule: 'MISSING_FULL_ACCEPT_ROBOT' },
           );
         if (state.lastRuntimeVerifyFailed)
           return deny(
-            `【大师工坊物理拦截】上一次真机/运行态验证已失败（${state.lastRuntimeVerifyFailure || '命令报错'}），严禁执行安装部署 (${live.kind})！`,
+            `【大师工坊门禁拦截】上一次真机/运行态验证已失败（${state.lastRuntimeVerifyFailure || '命令报错'}），严禁执行安装部署 (${live.kind})！`,
             { rule: 'LIVE_INSTALL_AFTER_VERIFY_FAIL' },
           );
         for (const tgt of r.targets) {
@@ -703,7 +703,7 @@ export function evaluatePreToolGate(payload) {
           if (!p.ok) {
             const pa = tgt.platform ? ` --platform ${tgt.platform}` : '';
             return deny(
-              `【大师工坊物理拦截 · 未过全功能验收机器人禁止装机部署】执行 ${live.kind} (${live.detail || ''}) 前必须先通过 \`--run-verified --scope full-accept${pa}\` 跑通本项目全功能验收机器人（${tgt.suites.join(' / ')}）并取得 100% 全绿（当前状态: ${p.reason}）！`,
+              `【大师工坊门禁拦截 · 未过全功能验收机器人禁止装机部署】执行 ${live.kind} (${live.detail || ''}) 前必须先通过 \`--run-verified --scope full-accept${pa}\` 跑通本项目全功能验收机器人（${tgt.suites.join(' / ')}）并取得 100% 全绿（当前状态: ${p.reason}）！`,
               { rule: 'LIVE_INSTALL_BEFORE_FULL_ACCEPT_ROBOT' },
             );
           }

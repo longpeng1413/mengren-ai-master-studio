@@ -254,7 +254,7 @@ export async function runInstall(options = {}) {
     const hooksMergeRes = mergeHooksJson(paths.hooksPath, hookFragment);
 
     let preToolUseConsolidation = { consolidated: false, consolidatedFiles: [] };
-    if (!coreOnly && hookFragment?.['mengren-studio-delivery-gate']?.PreToolUse?.length) {
+    if (hookFragment?.['mengren-studio-delivery-gate']?.PreToolUse?.length) {
       preToolUseConsolidation = consolidateInstalledPluginPreToolHooks(paths.targetPluginDir);
     }
 

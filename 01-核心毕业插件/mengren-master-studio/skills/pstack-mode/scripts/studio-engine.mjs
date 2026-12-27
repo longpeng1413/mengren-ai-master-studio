@@ -33,13 +33,7 @@ import {
   runAutonomousTaskCycle,
   verifyDeliveryBundleIntegrity,
 } from '../core/delivery.mjs';
-import {
-  evaluatePathExclusionPolicy,
-  loadProjectProfile,
-  scrubText,
-  sha256File,
-  sha256Text,
-} from '../core/fs-safety.mjs';
+import { evaluatePathExclusionPolicy } from '../core/fs-safety.mjs';
 import {
   formatLessonsForSessionStart,
   readRecentLessons,
@@ -51,14 +45,11 @@ import {
   classifyAcceptanceCommand,
   CLI_SKIP_FILTER_RE,
   discoverProjectQaReports,
-  hasRealAndroidDeviceEvidence,
 } from '../core/qa-auditor.mjs';
-import { resolveProjectRobotReadiness } from '../core/robot-registry.mjs';
 import { scanVerifyScriptsForFakeGreen, stripJsCommentsPreserveLines } from '../core/script-lint.mjs';
 import { spawnCommandCrossPlatform } from '../core/shell-parse.mjs';
 import {
   classifyQaReportSurface,
-  detectPlatformsFromPath,
   detectProjectGuiCapabilities,
   detectProjectGuiPlatformsLite,
   detectProjectRealPlatforms,
@@ -78,7 +69,7 @@ import {
   syncProjectRegressionGate,
   verifyFrozenCandidateUnchanged,
 } from '../core/test-runners.mjs';
-import { inspectImageFileSync, isImageFilePath } from '../core/visual-audit.mjs';
+import { inspectImageFileSync } from '../core/visual-audit.mjs';
 
 export {
   acquireStudioLease,
@@ -95,7 +86,6 @@ export {
   collectProjectSourceHashes,
   deferContractRequirements,
   detectImpactedPlatforms,
-  detectPlatformsFromPath,
   detectProjectGuiCapabilities,
   detectProjectGuiPlatformsLite,
   detectProjectRealPlatforms,
@@ -110,33 +100,24 @@ export {
   formatLessonsForSessionStart,
   freezeAndVerifyCandidate,
   generateOnePageContract,
-  hasRealAndroidDeviceEvidence,
   inspectImageFileSync,
   inspectProjectFullAcceptRobot,
   inspectStudioCheckpoint,
-  isImageFilePath,
   loadAllowedIgnoredTestRules,
   loadAndVerifyRequirementBindingManifest,
-  loadProjectProfile,
   matchesAllowedIgnoredTest,
   parseTestRunnerOutput,
   readRecentLessons,
   recordAutoLessonOnRecovery,
   recordTaskInteractionEvent,
-  recoverCorruptStudioState,
   releaseStudioLease,
-  resolveProjectRobotReadiness,
   resumeStudioCheckpoint,
-  runAuditGarbageCollection,
   runAutonomousTaskCycle,
   saveStudioCheckpoint,
   scanTestFileSourceMarkers,
   scanVerifyScriptsForFakeGreen,
-  scrubText,
   selectPlaybookRoute,
   selectSandboxCopyFileSet,
-  sha256File,
-  sha256Text,
   spawnCommandCrossPlatform,
   splitClausesRespectingBrackets,
   stripJsCommentsPreserveLines,
@@ -204,7 +185,7 @@ const CMD_USAGE = {
   'sweep-zombies': 'sweep-zombies --project <dir> [--dry-run] [--threshold-ms <n>]',
   lessons: 'lessons --project <dir> [--limit <n>] [--format session]',
   'recover-state': 'recover-state --project <dir> --confirm-owner "<原因>" --cmd <verifyCmd> [--arg <arg>]',
-  gc: 'gc --project <dir> [--retention-days 7] [--keep-recent-tasks 4] [--max-log-bytes 131072] [--max-total-bytes 786432] [--include-rework] [--dry-run]',
+  gc: 'gc --project <dir> [--retention-days 7] [--keep-recent-tasks 2] [--max-log-bytes 98304] [--max-total-bytes 524288] [--include-rework] [--dry-run]',
 };
 
 const parseBool = (v, def = false) => {
@@ -788,9 +769,9 @@ function runCli(argv) {
       const r = runAuditGarbageCollection({
         workspaceDir: projectDir,
         retentionDays: parseNum(flags, 'retention-days') ?? 7,
-        keepRecentTasks: parseNum(flags, 'keep-recent-tasks') ?? 4,
-        maxLogBytes: parseNum(flags, 'max-log-bytes') ?? 128 * 1024,
-        maxTotalBytes: parseNum(flags, 'max-total-bytes') ?? 768 * 1024,
+        keepRecentTasks: parseNum(flags, 'keep-recent-tasks') ?? 2,
+        maxLogBytes: parseNum(flags, 'max-log-bytes') ?? 96 * 1024,
+        maxTotalBytes: parseNum(flags, 'max-total-bytes') ?? 512 * 1024,
         includeRework: parseBool(flags['include-rework'], false),
         dryRun: parseBool(flags['dry-run'], false),
       });

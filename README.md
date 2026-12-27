@@ -1,6 +1,6 @@
 # 土豆姐 AI 大师研发体系 · 跨电脑一键部署与开源方法论（`mengren-ai-master-studio`）
 
-> **当前正式版本**：**`v3.0.0`（通用微内核与分层信任根研发治理套件 · 核心基线 `e55efe946ad3` · 61 文件纯 LF · 87/87 官方回归 · 微内核 gzip 压缩预算 `<= 320 KB`）** —— 基于独立深度评审完成 5 阶段系统升级：确立 **「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」** 分层信任架构（无远端项目自动回退本地护栏 + 快照比对，AI 远端令牌须最小权限且规则对管理员生效）；落地 **P0 全面安全加固**（间接执行与脚本扫描、随机 32 字节密钥文件、拒 `file` 模式充真机证据、治理保护名单 + 合同 SHA 绑定、ReDoS 线性化、Fail-Closed 分级拦截、`call_mcp_tool` 统一提取与 Token 化危险护栏）；完成 **通用内核零垂类词 + 可选领域 Profile（`profiles/chart-kline.mjs`）** 剥离与跨 7 技术栈零误杀适配；实现 **按事件动态加载与 50MB 流式增量读取性能提速**（`read_file` p50 51.9ms / 50MB 增量 1.0ms）；废除诱发压行的行数红线，改为 **Prettier 统一排版 + gzip 字节预算**，并新增 `.audit` 自动清理 `studio-engine.mjs gc` 与无损首备回滚！
+> **当前正式版本**：**`v3.0.0`（通用微内核与分层信任根研发治理套件 · 核心基线 `58ea86fe9515` · 61 文件纯 LF · 87/87 官方回归 · 微内核 gzip 压缩预算 `<= 320 KB`）** —— 基于独立深度评审完成 5 阶段系统升级：确立 **「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」** 分层信任架构（无远端项目自动回退本地护栏 + 快照比对，AI 远端令牌须最小权限且规则对管理员生效）；落地 **P0 全面安全加固**（间接执行与脚本扫描、随机 32 字节密钥文件、拒 `file` 模式充真机证据、治理保护名单 + 合同 SHA 绑定、ReDoS 线性化、Fail-Closed 分级拦截、`call_mcp_tool` 统一提取与 Token 化危险护栏）；完成 **通用内核零垂类词 + 可选领域 Profile（`profiles/chart-kline.mjs`）** 剥离与跨 7 技术栈零误杀适配；实现 **按事件动态加载与 50MB 流式增量读取性能提速**（`read_file` p50 51.9ms / 50MB 增量 1.0ms）；废除诱发压行的行数红线，改为 **Prettier 统一排版 + gzip 字节预算**，并新增 `.audit` 自动清理 `studio-engine.mjs gc` 与无损首备回滚！
 >
 > **🌐 免下载在线直看交互手册**：👉 [**https://longpeng1413.github.io/mengren-ai-master-studio/**](https://longpeng1413.github.io/mengren-ai-master-studio/)（GitHub Pages 托管，与本仓库离线 HTML 逐字节单源同步，电脑/手机点开即看 16 大一键复制口令、v3.0.0 分层信任根架构与性能实测对比、「🔍 实战照妖镜」！）
 >
@@ -10,7 +10,7 @@
 
 ---
 
-## v3.0.0 分层信任根与五阶段架构升级（核心基线 `e55efe946ad3`）
+## v3.0.0 分层信任根与五阶段架构升级（核心基线 `58ea86fe9515`）
 
 - **1. 安全架构重塑（本地护栏 + 事后快照 + 服务端 CI 终审）**：承认同进程本地钩子的客观边界，不再做绝对化宣传；建立随机 32 字节密钥文件（`~/.gemini/config/.studio-seal.key`）、治理文件事后快照比对、桌面可执行文件白名单与 TOCTOU 防护；有远端仓库且开启分支保护 + CI 时，推送与发版终审迁移至服务端 CI（随仓提供 `.github/workflows/studio-verify.yml` 与 `SessionStart` 令牌最小权限告警），无远端项目自动回退为「本地护栏 + 快照比对」。
 - **2. 通用内核零垂类词 + 可选领域 Profile + 多技术栈零误杀**：彻底将 K 线视口/留白/浅存在规则剥离到独立 `profiles/chart-kline.mjs`（通过项目 `profiles: ["chart-kline"]` 按需启用），C1 机器人机械守卫通用内核零业务词；修复只读分句误判、Vitest/Jest/Cargo/Pytest 多技术栈交付闭环与文档脚本误判，跨 7 技术栈 300+ 条正常命令语料误杀率为 0。
@@ -54,7 +54,7 @@ node scripts/install.mjs --with-recommended-rules --yes
 
 1. 点击本页右上角绿色按钮 **`Code` → `Download ZIP`**（或 `git clone` 下来）；
 2. 解压到本地普通文件夹，双击 **`一键安装.bat`**；
-3. 脚本自动完成：**校验核心插件纯 LF 与权威指纹 → 备份本机原配置 → 自动适配本机用户名路径 → 部署全局钩子与内置 `studio-probes.mjs` 并安全合并 `hooks.json` → 实跑官方全量回归矩阵与物理三联铁门/探针微内核自检**（全程约 2～3 分钟，任何异常自动回滚）；
+3. 脚本自动完成：**校验核心插件纯 LF 与权威指纹 → 备份本机原配置 → 自动适配本机用户名路径 → 部署全局钩子与内置 `studio-probes.mjs` 并安全合并 `hooks.json` → 实跑官方全量回归矩阵与三联生命周期门禁/探针微内核自检**（全程约 2～3 分钟，任何异常自动回滚）；
 4. **彻底关闭并重新打开 Antigravity** 即可生效！
 
 ### 方式 3：一份源码，一键同步到电脑里的全部 AI 软件（10 类宿主）
@@ -120,7 +120,7 @@ node scripts/install.mjs --with-recommended-rules --yes
 
 | 技能名 | 名称 | 核心作用 |
 | :--- | :--- | :--- |
-| `pstack-mode` | 研发总管主控 | 七大作战剧本路由（含无损 `git revert` 安全回滚）、Quick/Release 双轨与微内核引擎 21 命令调度 |
+| `pstack-mode` | 研发总管主控 | 七大作战剧本路由（含无损 `git revert` 安全回滚）、Quick/Release 双轨与微内核引擎 23 命令调度 |
 | `pstack-architect` | 架构与金鱼盲审 | 波及半径实证、TRIZ 破局催化、落地就绪审查与无历史上下文失忆金鱼盲审 |
 | `pstack-clarify` | 老板意图锐化 | 反拍马屁先挑暗坑与最狠反方论据，含语音脑暴 3 句极简对齐（L0/L1 直通） |
 | `pstack-arena` | 多方案比武（重装） | 并发多路独立方案同题竞技 + 无偏见交叉盲评（失败记 `not run`），择优嫁接 |
@@ -137,15 +137,15 @@ node scripts/install.mjs --with-recommended-rules --yes
 
 ## 三、它不只是改规则文件：4 层联动自动工厂 & 3 道硬底线（含 6 大防假通过硬锁）
 
-很多普通 AI 玩法只是贴一张“请认真测试”的规则纸，模型一忙照样糊弄。本套件靠 **4 层真程序联动**把自动化和防作弊焊死在底层：
+很多普通 AI 玩法只是贴一张“请认真测试”的规则纸，模型一忙照样糊弄。本套件靠 **4 层真程序联动**构建「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」多层防线：
 
-1. **第 1 层 · 门口自动打卡与安检门（Hooks 真脚本，AI 关不掉）**
+1. **第 1 层 · 门口自动打卡与安检门（Hooks 自动触发 + 事后快照检出）**
    - `SessionStart`（`studio-session-start-hook.mjs`）：每次开新窗口还没开口，自动注入当前项目画像、验证入口、最近 10 条 `.audit/lessons.jsonl` 历史避坑经验、`.audit/handoff-latest.md` 断点接力提示、滞后基线/缺机器人/按端熔断红灯告警；
    - `PreToolUse` / `PostToolUse` / `Stop`（`studio-delivery-gate-hook.mjs` → `hooks/gate-entry.mjs`）：硬拦 `git push --force`、删库、同命令零改码连败 2 次早停、未过真机器人禁止发版/装机/投桌面、红→绿自动经验沉淀与门禁 9 视觉目检，并允许合法阻塞 via `report-blocker` 免误熔断直通汇报。
 2. **第 2 层 · 铁面无私的微内核确定性治理引擎（`studio-engine.mjs` + `core/` / `probes/`）**
    - **括号保真拆单、合同修订与 `DEFERRED` 分期交付（`intake` / `--amend` / `--defer`）**：保护中英文括号内容不被切碎；中途追加新限制立即作废旧合格记录；多阶段任务支持 `intake --defer` 显式申报分期项并拒收“全量延后零交付”；
    - **源码铅封防漂移 + 三层指纹隔离 + 嵌套缓存跳过 + 私密防绕入（`freeze-and-verify`）**：按 `productCodeDigest` / `testScriptDigest` / `docsDigest` 三层独立摘要（调测试或改文档不连坐产品回执）；自动跳过嵌套构建缓存，段级真实路径检查死锁私密目录及符号链接/Junction 绕入；产品源码验后再改 1 字节旧合格当场作废；严拒 `SKIP`/`TODO`/未登记 `#[ignore]`/仅语法检查；
-   - **内置 `studio-probes` 四模 GUI 探针 + 反假绿 4.0 机械审计（`probes/gui-evidence.mjs` / `tools/studio-probes.mjs` / `audit-qa-report` / `audit-verify-skill`）**：支持 `file` / `cdp` / `adb` / `playwright` 四模一行抓拍并自证像素与文本（签发 `schema: 5` 防伪回执）；机械拦截探针失明、前置跳过、黑盒无轨迹、后半段停滞、短窗早退、半屏残图、`allow*Mask`/`allowHeadlessCi` 放水开关、纯单测假报告、CLI `--skip`、缺机器人硬锁、GUI 无头/无图盲跑、黑/白/纯色/截断/16-bit 退化图与四类乱码（含 UTF-8→GBK 逆向还原）；
+   - **内置 `studio-probes` 四模 GUI 探针 + 反假绿 4.0 机械审计（`probes/gui-evidence.mjs` / `tools/studio-probes.mjs` / `audit-qa-report` / `audit-verify-skill`）**：支持 `file` / `cdp` / `adb` / `playwright` 四模一行抓拍并自证像素与文本（签发 `schema: 5` 防伪回执，`file` 模式仅作离线预检不可充当运行证据）；机械拦截探针失明、前置跳过、黑盒无轨迹、后半段停滞、短窗早退、半屏残图（经可选 `chart-kline` Profile 启用）、`allow*Mask`/`allowHeadlessCi` 放水开关、纯单测假报告、CLI `--skip`、缺机器人硬锁、GUI 无头/无图盲跑、黑/白/纯色/截断/16-bit 退化图与四类乱码（含 UTF-8→GBK 逆向还原）；
    - **多语言原生大仓与工程级需求绑定验收（`verify-delivery` / `verify-bundle`）**：原生支持 Node、Rust Cargo Workspace 多 crate、Flutter、Python，支持工程级需求绑定清单与空目录解压逐文件校验 SHA-256；
    - **零摩擦自动经验沉淀 + 反事实入库（`.audit/lessons.jsonl` / `backfill-lesson`）**：日常红→绿自动沉淀去重避坑卡；放水事故双单连坐并在沙箱放回旧错确认必现红灯；
    - **自治止损与极简断点接力（`report-blocker` / `sweep-zombies` / `.audit/handoff-latest.md` / `resume`）**：外部真实阻塞带真报错与多选项合法直通汇报；超时孤儿进程可安全清理；偏重会话自动落盘 `<=15` 行交接卡且跨窗绝不继承资金/发布高危权限。
@@ -215,7 +215,7 @@ node scripts/install.mjs --with-recommended-rules --yes
 | `一键安装.bat` / `一键同步全部AI软件.bat` / `一键更新并重装.bat` / `一键检查环境.bat` / `一键卸载与回滚.bat` | Windows 双击快捷入口 |
 | `scripts/` | 跨平台 `install.mjs` / `install-universal.mjs`（含 Claude `read_file\|view_file\|Read` + `studio-probes.mjs`） / `update.mjs` / `verify-install.mjs` / `uninstall.mjs` / `bootstrap-batch.mjs` / **`audit-projects.mjs`** / **`full-accept-robot.mjs`（8 项真进程闭环 C1~C8）** / **`sync-docs-manual.mjs`** |
 | `docs/` | GitHub Pages 静态托管发布目录（`index.html` + 0 字节 `.nojekyll`），由 `npm run sync:docs` 与离线权威 HTML 逐字节单源同步 |
-| `01-核心毕业插件/` | v3.0.0 通用微内核与分层信任根核心插件包（**61 文件纯 LF**，整树短指纹 `e55efe946ad3`，含 `core/` + `hooks/` + `probes/` + `profiles/` + `studio-engine.mjs` 入口，gzip 预算 `<= 320 KB` 且内核零垂类词；覆盖 P0 安全加固、事后快照与桌面白名单、远端 CI 信任模型、可选领域 Profile、按事件动态加载与流式增量性能优化、`gc` / `recover-state`、反假绿 4.0 与 **87/87** 官方回归） |
+| `01-核心毕业插件/` | v3.0.0 通用微内核与分层信任根核心插件包（**61 文件纯 LF**，整树短指纹 `58ea86fe9515`，含 `core/` + `hooks/` + `probes/` + `profiles/` + `studio-engine.mjs` 入口，gzip 预算 `<= 320 KB` 且内核零垂类词；覆盖 P0 安全加固、事后快照与桌面白名单、远端 CI 信任模型、可选领域 Profile、按事件动态加载与流式增量性能优化、`gc` / `recover-state`、反假绿 4.0 与 **87/87** 官方回归） |
 | `02-全局自动化配套层/` | 跨平台 `SessionStart` 钩子（自动注入项目画像 + 最近 10 条避坑经验 + `.audit/handoff-latest.md` + 远端令牌权限/本地模式提示 + 熔断告警）、按事件动态加载入口 `studio-delivery-gate-hook.mjs`（`GateStateV4`）、共用路径解析器 `studio-resolve-root.mjs`、**内置 GUI 标准探针全局入口 `studio-probes.mjs`**、全技术栈项目初始化与 `--upgrade` 无损升级工具及精简全局治理规则 |
 | `03-可选推荐全局体验规则/` | 脱敏版通用中文协作体验规则（绝不覆写用户已有 `GEMINI.md`） |
 | `04-安装指南与方法论传授手册/` | 离线一站式 HTML 速查手册（朱砂红猛字官标 + 实时搜索 + **v3.0.0 分层信任根架构与性能实测对比** + 9 大斜杠 + **16 大口令** + 五岗/引擎/12 技能全展开 + **防假通过硬锁 & 3 道硬底线** + **🔍 实战照妖镜**）、部署教程、方法论讲义 |
@@ -227,7 +227,7 @@ node scripts/install.mjs --with-recommended-rules --yes
 ## 七、安全承诺、卸载回滚与已知边界
 
 - **安装前必备份、异常自动回滚**：随时可运行 `node scripts/uninstall.mjs --restore-backup`（或双击 `一键卸载与回滚.bat`）无损恢复原环境（含 `studio-probes.mjs` 与全部钩子配置）。
-- **跨工具协作边界**：Antigravity 与 Claude Code 原生支持全套 `PreToolUse` / `PostToolUse`（含 `read_file|view_file|Read` 门禁 9 视觉目检）/ `Stop` 物理分权铁门与 `studio-probes.mjs`；Cursor 原生挂载 `beforeShellExecution` 护栏并自动放行分权防死锁；Codex / DeepSeek / Kimi / Trae / WorkBuddy / Copilot 通过目录联接与规则标记块零覆盖同步。
+- **跨工具协作边界**：Antigravity 与 Claude Code 原生支持全套 `PreToolUse` / `PostToolUse`（含 `read_file|view_file|Read` 门禁 9 视觉目检）/ `Stop` 分权生命周期门禁与 `studio-probes.mjs`；Cursor 原生挂载 `beforeShellExecution` 护栏并自动放行分权防死锁；Codex / DeepSeek / Kimi / Trae / WorkBuddy / Copilot 通过目录联接与规则标记块零覆盖同步。
 - **透明技术边界**：详阅 [`05-校验清单与安全声明/隐私脱敏与已知边界声明.md`](05-校验清单与安全声明/隐私脱敏与已知边界声明.md)。
 
 ---

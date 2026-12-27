@@ -282,14 +282,46 @@ function trimLogFileIfOversized(filePath, maxBytes, keepHeader, dryRun) {
   return { file: filePath, beforeBytes: st.size, afterBytes: Buffer.byteLength(next, 'utf8') };
 }
 
+function pruneStaleTempGateStates({ dryRun = false, minAgeMs = 30 * 60 * 1000 } = {}) {
+  const baseDir = resolveSnapshotBaseDir();
+  if (!baseDir || !existsSync(baseDir)) return 0;
+  const toPosixKey = (p) => normalizePathKey(p).replace(/\\/g, '/').replace(/\/+$/, '');
+  const tmpPrefix = `${toPosixKey(tmpdir())}/`;
+  const now = Date.now();
+  let pruned = 0;
+  let ents = [];
+  try {
+    ents = readdirSync(baseDir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const ent of ents) {
+    if (!ent.isFile() || !/^(?:snap|ws)-[0-9a-f]{16}\.json$/i.test(ent.name)) continue;
+    const full = join(baseDir, ent.name);
+    try {
+      const st = lstatSync(full);
+      if (st.isSymbolicLink() || !st.isFile() || now - st.mtimeMs < minAgeMs) continue;
+      const doc = safeReadJson(full, null);
+      const wsDir = typeof doc?.workspaceDir === 'string' ? doc.workspaceDir.trim() : '';
+      if (!wsDir) continue;
+      const normWs = toPosixKey(wsDir);
+      if (!normWs.startsWith(tmpPrefix)) continue;
+      if (existsSync(wsDir)) continue;
+      if (!dryRun) rmSync(full, { force: true });
+      pruned += 1;
+    } catch {}
+  }
+  return pruned;
+}
+
 export function runAuditGarbageCollection({
   workspaceDir,
   retentionDays = 7,
-  keepRecentTasks = 4,
-  keepOrphanReceiptReports = 1,
+  keepRecentTasks = 2,
+  keepOrphanReceiptReports = 0,
   maxArchives = 2,
-  maxLogBytes = 128 * 1024,
-  maxTotalBytes = 768 * 1024,
+  maxLogBytes = 96 * 1024,
+  maxTotalBytes = 512 * 1024,
   includeRework = false,
   dryRun = false,
 } = {}) {
@@ -491,6 +523,8 @@ export function runAuditGarbageCollection({
     }
   }
 
+  const prunedTempGateStates = pruneStaleTempGateStates({ dryRun });
+
   if (!dryRun && (removed.length > 0 || trimmed.length > 0)) {
     try { recordTrustedProtectedSnapshot(root); } catch {}
   }
@@ -506,5 +540,6 @@ export function runAuditGarbageCollection({
     removedCount: removed.length,
     removed,
     trimmed,
+    prunedTempGateStates,
   };
 }

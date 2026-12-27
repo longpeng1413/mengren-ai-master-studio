@@ -249,11 +249,22 @@ test('S4-4: 写工具 post-tool 跳过冗余 git 扫描 + shell-parse 重复命�
   }
 });
 
-test('S4-5: 完整套件安装将两个 PreToolUse 合并为单进程（1 进程拦截全量危险命令），core-only 保持独立插件护栏', async () => {
-  const { countActiveHostPreToolUseHooks, resolveKitPaths } = await import(
+test('S4-5: 安装/更新将 PreToolUse 合并为单进程（1 进程拦截全量危险命令），独立插件原件保持自带护栏且防伪造委派', async () => {
+  const { countActiveHostPreToolUseHooks, DELIVERY_GATE_HOOK_KEY_NAME, resolveKitPaths } = await import(
     pathToFileURL(join(KIT_ROOT, 'scripts', 'lib', 'kit-utils.mjs')).href
   );
+  const { readFileSync } = await import('node:fs');
   const installScript = join(KIT_ROOT, 'scripts', 'install.mjs');
+  const updateScript = join(KIT_ROOT, 'scripts', 'update.mjs');
+  const verifyScript = join(KIT_ROOT, 'scripts', 'verify-install.mjs');
+  const dangerCmds = [
+    'git push origin main --force',
+    'git push -f origin main',
+    'git push origin +main',
+    'rm -rf ~',
+    'git clean -fdx',
+    'Remove-Item -Recurse -Force C:/',
+  ];
   const sb = mkdtempSync(join(tmpdir(), 's4-pretool-single-'));
   try {
     const fullHome = join(sb, 'full-home');
@@ -279,14 +290,7 @@ test('S4-5: 完整套件安装将两个 PreToolUse 合并为单进程（1 进程
     assert.equal(fullCount.pluginNestedCommands.length, 0, '完整安装时插件嵌套 hooks/hooks.json 不得重复注册 PreToolUse');
 
     const installedGate = join(fullPaths.toolsDir, 'studio-delivery-gate-hook.mjs');
-    for (const dangerCmd of [
-      'git push origin main --force',
-      'git push -f origin main',
-      'git push origin +main',
-      'rm -rf ~',
-      'git clean -fdx',
-      'Remove-Item -Recurse -Force C:/',
-    ]) {
+    for (const dangerCmd of dangerCmds) {
       const r = spawnSync(process.execPath, [installedGate, '--event', 'pre-tool'], {
         input: JSON.stringify({ cwd: sb, toolCall: { name: 'run_command', args: { CommandLine: dangerCmd } } }),
         encoding: 'utf8',
@@ -307,14 +311,70 @@ test('S4-5: 完整套件安装将两个 PreToolUse 合并为单进程（1 进程
     );
     assert.equal(coreInst.status, 0, `core-only 安装失败: ${coreInst.stderr}`);
     const coreJson = JSON.parse(coreInst.stdout);
-    assert.equal(coreJson.preToolUseConsolidated, false, 'core-only 必须保留插件独立 PreToolUse 护栏');
+    assert.equal(coreJson.preToolUseConsolidated, true, 'core-only 已装全局 PreToolUse 时同样应合并为单进程');
     const corePaths = resolveKitPaths({ kitRoot: KIT_ROOT, targetHome: coreHome });
     const coreCount = countActiveHostPreToolUseHooks({
       hooksPath: corePaths.hooksPath,
       targetPluginDir: corePaths.targetPluginDir,
       studioOnly: true,
     });
-    assert.ok(coreCount.pluginRootCommands.length === 1 && coreCount.pluginNestedCommands.length === 1, 'core-only 插件独立 hooks.json 必须保留');
+    assert.equal(coreCount.total, 1, `core-only 安装宿主侧同样应仅注册 1 个 PreToolUse 进程，实际=${coreCount.total}`);
+
+    const legacyHome = join(sb, 'legacy-home');
+    const legacyPaths = resolveKitPaths({ kitRoot: KIT_ROOT, targetHome: legacyHome });
+    mkdirSync(dirname(legacyPaths.installStatePath), { recursive: true });
+    writeFileSync(
+      legacyPaths.installStatePath,
+      JSON.stringify({ schema: 2, version: '2.1.0', withRecommendedRules: false, installedOptionalRules: [] }, null, 2) + '\n',
+      'utf8',
+    );
+    const upgRun = spawnSync(
+      process.execPath,
+      [updateScript, '--skip-pull', '--skip-tests', '--target-home', legacyHome],
+      { cwd: KIT_ROOT, encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(upgRun.status, 0, `老用户无参 update 失败: ${upgRun.stderr}`);
+    const upgCount = countActiveHostPreToolUseHooks({
+      hooksPath: legacyPaths.hooksPath,
+      targetPluginDir: legacyPaths.targetPluginDir,
+      studioOnly: true,
+    });
+    assert.equal(upgCount.total, 1, `老用户升级后活跃 PreToolUse 应自动收敛为 1，实际=${upgCount.total}`);
+
+    const standalonePluginDir = join(KIT_ROOT, '01-核心毕业插件', 'mengren-master-studio');
+    const standaloneCount = countActiveHostPreToolUseHooks({
+      hooksPath: '',
+      targetPluginDir: standalonePluginDir,
+      studioOnly: true,
+    });
+    assert.equal(standaloneCount.pluginRootCommands.length, 1, '源插件原件根 hooks.json 必须保持独立 PreToolUse');
+    assert.equal(standaloneCount.pluginNestedCommands.length, 1, '源插件原件嵌套 hooks/hooks.json 必须保持独立 PreToolUse');
+    const standaloneGuard = join(standalonePluginDir, 'hooks', 'studio-pre-tool-guard.mjs');
+    for (const dangerCmd of dangerCmds) {
+      const r = spawnSync(process.execPath, [standaloneGuard], {
+        input: JSON.stringify({ toolCall: { args: { CommandLine: dangerCmd } } }),
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      assert.equal(r.status, 0, r.stderr);
+      const out = JSON.parse(r.stdout.trim() || '{}');
+      assert.equal(out.decision, 'deny', `独立插件原件护栏必须拦截危险命令: ${dangerCmd}`);
+    }
+
+    const ghDoc = JSON.parse(readFileSync(fullPaths.hooksPath, 'utf8'));
+    delete ghDoc[DELIVERY_GATE_HOOK_KEY_NAME];
+    writeFileSync(fullPaths.hooksPath, JSON.stringify(ghDoc, null, 2) + '\n', 'utf8');
+    const tamperVer = spawnSync(
+      process.execPath,
+      [verifyScript, '--skip-tests', '--target-home', fullHome],
+      { cwd: KIT_ROOT, encoding: 'utf8', windowsHide: true },
+    );
+    assert.notEqual(tamperVer.status, 0, '删掉全局 PreToolUse 后自检必须失败');
+    const tamperJson = JSON.parse(tamperVer.stdout || '{}');
+    assert.ok(
+      (tamperJson.errors || []).some((e) => e.includes('PLUGIN_FILE_HASH_MISMATCH:hooks.json')),
+      `全局 PreToolUse 失效时不得把空插件 hooks.json 映射为原件一致: ${JSON.stringify(tamperJson.errors)}`,
+    );
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

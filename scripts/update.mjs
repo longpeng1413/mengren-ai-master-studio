@@ -69,7 +69,7 @@ async function main() {
       try {
         const prev = JSON.parse(readFileSync(paths.installStatePath, 'utf8'));
         withRecommendedRules = Boolean(prev?.withRecommendedRules);
-        coreOnly = prev?.coreOnly !== undefined ? Boolean(prev.coreOnly) : !withRecommendedRules;
+        coreOnly = prev?.coreOnly === true;
       } catch {}
     }
   }

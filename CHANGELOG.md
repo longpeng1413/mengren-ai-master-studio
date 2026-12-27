@@ -2,13 +2,13 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
-## [v3.0.0] - 2026-12-27（五阶段系统级整改收口：P0 安全热修 + 分层信任根与服务端 CI 终审 + 通用内核零垂类词与 Profile 剥离 + 单进程 PreToolUse 与按事件动态加载/50MB 流式增量性能优化 + Prettier/gzip 字节预算、单源版本同步、机器人 C1~C8 拆分与 `.audit` GC 及无损首备回滚，核心基线 `e55efe946ad3`）
+## [v3.0.0] - 2026-12-27（五阶段系统级整改收口：P0 安全热修 + 分层信任根与服务端 CI 终审 + 通用内核零垂类词与 Profile 剥离 + 单进程 PreToolUse 与按事件动态加载/50MB 流式增量性能优化 + Prettier/gzip 字节预算、单源版本同步、机器人 C1~C8 拆分与 `.audit` GC 及无损首备回滚，核心基线 `58ea86fe9515`）
 
 ### 核心插件基线重签（61 文件纯 LF · 官方回归 87/87 全绿 · 微内核 gzip 预算 `<= 320 KB`）
-- **核心目录标准化与单源版本同步**：将 `01-核心毕业插件-<shortId>/` 固定为 `01-核心毕业插件/`，新增 `scripts/sync-version-and-counts.mjs` 并集成至 `scripts/rebaseline.mjs`，仅改 `package.json` 版本号 1 处即可自动同步全部受管规则/文档/脚本/三端 HTML/网页导出（不改历史 CHANGELOG 记录）。
+- **核心目录标准化与单源版本同步**：将 `01-核心毕业插件-<shortId>/` 固定为 `01-核心毕业插件/`，新增 `scripts/sync-version-and-counts.mjs`（支持多前值自动嗅探，连续跨版同步零漂移）并集成至 `scripts/rebaseline.mjs`，仅改 `package.json` 版本号 1 处即可自动同步全部受管规则/文档/脚本/三端 HTML/网页导出（不改历史 CHANGELOG 记录）。
 - **核心插件基线**：
-  - 整树 SHA-256：`e55efe946ad30566b08beb9dfa15b2f23be2703666fb7e1d09c387435bd1b2ca`（短指纹 `e55efe946ad3`）
-  - 核心引擎 `studio-engine.mjs` SHA-256：`56405c70e68d5e9f47a7b55fa74388cbfde6bcfad5c60b418e6b8fc051d4a4b8`
+  - 整树 SHA-256：`58ea86fe9515cbeb34b4957a5ba70172caf45ae482d94b8a8e3e20c8e2c49f3f`（短指纹 `58ea86fe9515`）
+  - 核心引擎 `studio-engine.mjs` SHA-256：`a928219dd7ae57e51c416b866b37bd8bea0481401945145de8d03775cb6d82ad`
   - 新增 5 套端到端阶段测试套件（`stage1-p0-security` / `stage2-trust-root` / `stage3-low-false-positive-and-profiles` / `stage4-performance` / `stage5-simplification-and-gc`），全仓 159 项测试 0 skip 全绿。
 
 ### 阶段 1 · P0 安全加固与隐私零豁免
@@ -32,14 +32,14 @@
 - **多技术栈闭环与 0 误杀语料**：移除 `collectMandatoryRegressionEntries` 盲扫仓内测试文件，补齐 Vitest / Jest 输出解析与默认运行器；验证 Node / Vitest / Jest / Rust / Python / Android / Tauri / Web / 纯文档仓开箱接入，300+ 条跨 7 技术栈正常命令语料误杀率为 0。
 
 ### 阶段 4 · 性能优化与科学基准对比
-- **按事件动态加载、单进程 `PreToolUse` 合并与 0-import 短路**：新建 `hooks/cli-dispatch.mjs` 与 `hooks/hook-utils.mjs` 切断 `pre-tool` / `stop` 对重模块的静态依赖；完整套件安装自动将插件双 `hooks.json` 委派至全局唯一 `PreToolUse` 进程（`studio-delivery-gate-hook.mjs --event pre-tool` 内嵌 `danger-guard.mjs`，`--core-only` 仍保留独立插件护栏）；`read_file` 非图片 `post-tool` 零重模块极速短路（p50 **97.9ms → 50.1ms**，净钩子增量仅 `2.9ms`）；CI 性能基准自动校准裸 Node 启动基线防共享 Runner 假红灯。
+- **按事件动态加载、单进程 `PreToolUse` 合并与 0-import 短路**：新建 `hooks/cli-dispatch.mjs` 与 `hooks/hook-utils.mjs` 切断 `pre-tool` / `stop` 对重模块的静态依赖；安装/更新凡启用全局 `mengren-studio-delivery-gate.PreToolUse`（含完整安装、`--core-only` 与老用户升级）均自动将已安装插件双 `hooks.json` 委派至全局唯一 `PreToolUse` 进程（内嵌 `danger-guard.mjs`，并校验全局激活态防伪造委派，同时源插件原件始终保留独立护栏）；`read_file` 非图片 `post-tool` 零重模块极速短路（p50 **97.9ms → 50.1ms**，净钩子增量仅 `2.9ms`）；CI 性能基准自动校准裸 Node 启动基线防共享 Runner 假红灯。
 - **懒指纹与解析缓存**：`pre-tool` 与 `post-tool` 改为按需懒拉 git 指纹（`git status` p50 **115.3ms → 85.4ms**，`npm test` p50 **125.2ms → 95.0ms**，写文件 0 次 git 子进程）；`shell-parse` 增加 256 条解析缓存（500x 耗时 **9.04ms → 1.07ms**）。
 - **50MB 日志流式增量读取**：`syncSubagentsFromTranscript` 改用 256KB Buffer 流式扫描 + `state.transcriptSync` 偏移量续读（首次 **43.7ms**，增量 **42.3ms → 1.0ms** 提速 42 倍，无变化重查 **0.1ms**）。
 
 ### 阶段 5 · 精简、D4 字节预算、`.audit` GC、安装器修复与规则瘦身（D4=A）
-- **死代码与重复代码清理 + 机器人拆分**：删除 `scanSingleScriptForFakeGreen`、`DEFAULT_SENSITIVE_PATTERNS`、`extractSubshells`、`hasShellFileWriteOp` 及 `studio-engine.mjs` 10 个未用再导出；合并 `log-decision.mjs` 复用 `collab-ledger.mjs`、`qa-auditor` 复用 `splitShellSegments`、4 份重复 `resolveModeRoot` 收口至 `studio-resolve-root.mjs`、两份 PNG 生成器合一；`scripts/full-accept-robot.mjs` 由 2,000 行巨石函数拆分为 C1～C8 共 8 个独立导出 case 函数；`bootstrap --upgrade` / `audit:projects --upgrade` 显式无损保留项目 `profiles`。
-- **D4=A 废除行数红线**：新增 `.prettierrc.json` 格式化消除全部压行墙，C8 守卫改为微内核 gzip 压缩预算（`<= 320 KB`，实测 `290.8 KB`）+ 无压行单行墙。
-- **运维自洁与边界修复**：新增并强化 `studio-engine.mjs gc`（自动清理过期 `requirement-bindings`/`qa-report`/未引用孤儿 `receipt-reports`/临时 `evidence` 并按预算裁剪超大日志、清理后刷新受信任快照，本仓实测由 `1.08 MB` 降至 `694 KB < 1 MB`）；修复 `fingerprint.mjs` 仅认根级测试目录且规则/技能 `.md` 归行为层；`stop.mjs` 熔断按稳定类别指纹计数；补齐 `taskId` 防路径穿越、`ttlMs` 校验与崩溃空锁回收、`frozen-candidate-<taskId>` 并发隔离、交付后清零失败计数与 `lessons` 业务改动质量过滤。
+- **死代码与重复代码清理 + 机器人拆分**：删除 `scanSingleScriptForFakeGreen`、`DEFAULT_SENSITIVE_PATTERNS`、`extractSubshells`、`hasShellFileWriteOp` 及 `studio-engine.mjs` 20 个未用再导出（含 18 个外部与 CLI 均 0 引用的死导入/导出及 2 个仅 CLI 内部调用的导出）；合并 `log-decision.mjs` 复用 `collab-ledger.mjs`、`qa-auditor` 复用 `splitShellSegments`、4 份重复 `resolveModeRoot` 收口至 `studio-resolve-root.mjs`、两份 PNG 生成器合一；`scripts/full-accept-robot.mjs` 由 2,000 行巨石函数拆分为 C1～C8 共 8 个独立导出 case 函数；`bootstrap --upgrade` / `audit:projects --upgrade` 显式无损保留项目 `profiles`。
+- **D4=A 废除行数红线**：新增 `.prettierrc.json` 格式化消除全部压行墙，C8 守卫改为微内核 gzip 压缩预算（`<= 320 KB`，实测 `291 KB`）+ 无压行单行墙。
+- **运维自洁与边界修复**：新增并强化 `studio-engine.mjs gc`（自动清理过期 `requirement-bindings`/`qa-report`/未引用孤儿 `receipt-reports`/临时 `evidence`/已删 `tmpdir()` 沙箱僵尸状态并按 512 KB 预算裁剪超大日志、清理后刷新受信任快照，串联严格只读查询不误爆 `SNAPSHOT_TAMPER_DETECTED`）；修复 `fingerprint.mjs` 仅认根级测试目录且规则/技能 `.md` 归行为层；`stop.mjs` 熔断按稳定类别指纹计数；补齐 `taskId` 防路径穿越、`ttlMs` 校验与崩溃空锁回收、`frozen-candidate-<taskId>` 并发隔离、交付后清零失败计数与 `lessons` 业务改动质量过滤。
 - **安装器 P1-14 与常驻规则瘦身**：首次安装备份永久标记 `pristine` 并清理超 3 份普通备份，状态并集累积，`update.mjs` 尊重既有规则，`uninstall.mjs` 级联清理多平台；常驻规则瘦身超 50% 并清理正文门禁绝对化宣传措辞。
 
 ## [v2.1.0] - 2026-12-25（五大确定性状态机系统级根治 + 「严禁打补丁・系统根治防复发」铁律固化 + 54 文件纯 LF 冻结重签 + 87/87 官方回归全绿 + C8 机器人真进程状态机断言升级，核心基线 `1d6630f9e23a`）

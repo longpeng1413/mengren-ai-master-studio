@@ -4,8 +4,10 @@ import { isPlainObject, loadProjectProfile, normRelPosix, safeReadJson, sha256Fi
 import {
   extractEarlyStopIdentity,
   extractSegmentHead,
+  extractShellRedirectionTargets,
   hasShellCommandSubstitution,
   isPassiveContextOrAssignSegment,
+  isReadOnlyQueryCommand,
   stripInlineShellComment,
   tokenizeShellWords,
   unwrapSubshellCommands,
@@ -286,6 +288,38 @@ const isWeakCmd = (cmd) =>
     );
   })();
 
+const STRICT_PASSIVE_READONLY_FIRST_WORDS = new Set([
+  'ls',
+  'dir',
+  'pwd',
+  'cat',
+  'head',
+  'tail',
+  'wc',
+  'echo',
+  'printf',
+  'write-output',
+  'get-childitem',
+  'get-content',
+  'get-filehash',
+  'test-path',
+  'measure-object',
+  'select-object',
+  'sort-object',
+  'format-table',
+  'select-string',
+]);
+
+function isStrictZeroSideEffectReadOnlySegment(seg) {
+  const s = String(seg || '').trim();
+  if (!s || hasShellCommandSubstitution(s)) return false;
+  if (extractShellRedirectionTargets(s).length > 0 || /[><]/.test(s)) return false;
+  const head = extractSegmentHead(s);
+  if (!head.firstWord) return false;
+  if (head.firstWord === 'git') return isReadOnlyQueryCommand(s);
+  return STRICT_PASSIVE_READONLY_FIRST_WORDS.has(head.firstWord) && isReadOnlyQueryCommand(s);
+}
+
 export function isStrictlyTrustedGovernanceCommand(cmdStr) {
   const raw = String(cmdStr || '').trim();
   if (!raw || hasShellCommandSubstitution(raw)) return false;
@@ -297,20 +331,23 @@ export function isStrictlyTrustedGovernanceCommand(cmdStr) {
   for (const seg of leafSegs) {
     if (hasShellCommandSubstitution(seg)) return false;
     const head = extractSegmentHead(seg);
-    if (head.firstWord !== 'node' && head.firstWord !== 'nodejs') return false;
-    const toks = tokenizeShellWords(head.argsRest);
-    if (toks.some((t) => t === '-e' || t === '--eval' || t === '-p' || t === '--print')) return false;
-    const scriptTok = toks.find((t) => t && !t.startsWith('-'));
-    if (!scriptTok) return false;
-    const scriptBase = basename(scriptTok.replace(/\\/g, '/')).toLowerCase();
-    if (scriptBase === 'studio-engine.mjs') {
-      sawTrusted = true;
-      continue;
+    if (head.firstWord === 'node' || head.firstWord === 'nodejs') {
+      const toks = tokenizeShellWords(head.argsRest);
+      if (toks.some((t) => t === '-e' || t === '--eval' || t === '-p' || t === '--print')) return false;
+      const scriptTok = toks.find((t) => t && !t.startsWith('-'));
+      if (!scriptTok) return false;
+      const scriptBase = basename(scriptTok.replace(/\\/g, '/')).toLowerCase();
+      if (scriptBase === 'studio-engine.mjs') {
+        sawTrusted = true;
+        continue;
+      }
+      if (scriptBase === 'studio-delivery-gate-hook.mjs' && toks.includes('--run-verified')) {
+        sawTrusted = true;
+        continue;
+      }
+      return false;
     }
-    if (scriptBase === 'studio-delivery-gate-hook.mjs' && toks.includes('--run-verified')) {
-      sawTrusted = true;
-      continue;
-    }
+    if (isStrictZeroSideEffectReadOnlySegment(seg)) continue;
     return false;
   }
   return sawTrusted;

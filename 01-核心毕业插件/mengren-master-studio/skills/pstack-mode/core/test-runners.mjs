@@ -1238,14 +1238,152 @@ export function collectMandatoryRegressionEntries(root, auditDir, _projectFilesM
   return { ok: !issues.length, issues, entries: [...map.values()] };
 }
 
-let cachedNodePerm = null;
+let cachedNodePermFlag = null;
+export function resolveNodePermissionFlag(probeFn = null) {
+  const runProbe =
+    typeof probeFn === 'function'
+      ? probeFn
+      : (flag) =>
+          spawnSync(process.execPath, [flag, '--allow-fs-read=*', '-e', 'process.exit(0)'], {
+            encoding: 'utf8',
+            windowsHide: true,
+          }).status === 0;
+  if (!probeFn && cachedNodePermFlag !== null) return cachedNodePermFlag;
+  let resolved = '';
+  for (const flag of ['--permission', '--experimental-permission']) {
+    if (runProbe(flag)) {
+      resolved = flag;
+      break;
+    }
+  }
+  if (!probeFn) cachedNodePermFlag = resolved;
+  return resolved;
+}
+
+let cachedNodeTestIsoNoneFlag = null;
+export function resolveNodeTestIsolationNoneFlag(probeFn = null) {
+  const runProbe =
+    typeof probeFn === 'function'
+      ? probeFn
+      : (flag) =>
+          spawnSync(process.execPath, [flag, '-e', 'process.exit(0)'], {
+            encoding: 'utf8',
+            windowsHide: true,
+          }).status === 0;
+  if (!probeFn && cachedNodeTestIsoNoneFlag !== null) return cachedNodeTestIsoNoneFlag;
+  let resolved = '';
+  for (const flag of ['--test-isolation=none', '--experimental-test-isolation=none']) {
+    if (runProbe(flag)) {
+      resolved = flag;
+      break;
+    }
+  }
+  if (!probeFn) cachedNodeTestIsoNoneFlag = resolved;
+  return resolved;
+}
+
+const NODE_VALUED_FLAGS_RO = new Set([
+  '--test-reporter',
+  '--test-reporter-destination',
+  '--test-name-pattern',
+  '--test-skip-pattern',
+  '--test-concurrency',
+  '--test-timeout',
+  '--test-shard',
+  '--import',
+  '--require',
+  '-r',
+  '--loader',
+  '--experimental-loader',
+  '--conditions',
+  '-C',
+  '--env-file',
+  '-e',
+  '--eval',
+  '-p',
+  '--print',
+]);
+
+export function normalizeReadOnlyNodeVerifyArgs(
+  verifyArgs,
+  { isoNoneFlag = resolveNodeTestIsolationNoneFlag() } = {},
+) {
+  const raw = (Array.isArray(verifyArgs) ? verifyArgs : []).map((a) => String(a ?? ''));
+  const stripped = [];
+  let hasTestFlag = false;
+  let requestedIsoNone = false;
+  let hasExplicitIsoOther = false;
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i];
+    if (a === '--test') {
+      hasTestFlag = true;
+      stripped.push(a);
+      continue;
+    }
+    if (a === '--test-isolation=none' || a === '--experimental-test-isolation=none') {
+      requestedIsoNone = true;
+      continue;
+    }
+    if (
+      (a === '--test-isolation' || a === '--experimental-test-isolation') &&
+      i + 1 < raw.length &&
+      String(raw[i + 1]).trim() === 'none'
+    ) {
+      requestedIsoNone = true;
+      i++;
+      continue;
+    }
+    if (a.startsWith('--test-isolation=') || a.startsWith('--experimental-test-isolation=')) {
+      hasExplicitIsoOther = true;
+      stripped.push(a);
+      continue;
+    }
+    if (a === '--test-isolation' || a === '--experimental-test-isolation') {
+      hasExplicitIsoOther = true;
+      stripped.push(a);
+      if (i + 1 < raw.length) stripped.push(raw[++i]);
+      continue;
+    }
+    stripped.push(a);
+  }
+  if (isoNoneFlag) {
+    if (requestedIsoNone || (hasTestFlag && !hasExplicitIsoOther)) {
+      const idx = stripped.indexOf('--test');
+      if (idx >= 0) return [...stripped.slice(0, idx + 1), isoNoneFlag, ...stripped.slice(idx + 1)];
+      return [isoNoneFlag, ...stripped];
+    }
+    return stripped;
+  }
+  if (!hasTestFlag) return stripped;
+  const positionals = [];
+  let hasIncompatibleTestFlag = false;
+  for (let i = 0; i < stripped.length; i++) {
+    const a = stripped[i];
+    if (a === '--test') continue;
+    if (a === '--') {
+      positionals.push(...stripped.slice(i + 1));
+      break;
+    }
+    if (a.startsWith('-')) {
+      if (
+        a.startsWith('--test-') &&
+        !/^--test-(?:reporter|reporter-destination|name-pattern)(?:=|$)/.test(a)
+      ) {
+        hasIncompatibleTestFlag = true;
+      }
+      if (NODE_VALUED_FLAGS_RO.has(a) && i + 1 < stripped.length) i++;
+      continue;
+    }
+    positionals.push(a);
+  }
+  if (!hasIncompatibleTestFlag && positionals.length === 1 && /\.(?:mjs|cjs|js)$/i.test(positionals[0])) {
+    return stripped.filter((a) => a !== '--test');
+  }
+  return stripped;
+}
+
 function assessReadOnlySafety(root, verifyCmd, verifyArgs, relList = []) {
-  if (cachedNodePerm === null)
-    cachedNodePerm =
-      spawnSync(process.execPath, ['--permission', '--allow-fs-read=*', '-e', 'process.exit(0)'], {
-        encoding: 'utf8',
-        windowsHide: true,
-      }).status === 0;
+  const permFlag = resolveNodePermissionFlag();
   const pats = [
     ...new Set(
       [resolve(root), realpathSafe(root)].flatMap((r) => {
@@ -1286,7 +1424,7 @@ function assessReadOnlySafety(root, verifyCmd, verifyArgs, relList = []) {
     const b = basename(String(verifyCmd || '')).toLowerCase();
     return b === 'node' || b === 'node.exe';
   })();
-  if (!isNodeExe || !cachedNodePerm) refs.push('EXTERNAL_OR_UNSANDBOXED_RUNTIME_CANNOT_LOCK_WRITES');
+  if (!isNodeExe || !permFlag) refs.push('EXTERNAL_OR_UNSANDBOXED_RUNTIME_CANNOT_LOCK_WRITES');
   return refs.length
     ? {
         safeToExecInCopy: false,
@@ -1507,9 +1645,11 @@ export function freezeAndVerifyCandidate({
     copyProjectToIsolatedSandbox(root, roSb);
     sbBefore = collectProjectSourceHashes(roSb);
     const realSb = realpathSafe(roSb);
+    const permFlag = resolveNodePermissionFlag();
+    const roVerifyArgs = normalizeReadOnlyNodeVerifyArgs(verifyArgs);
     execCwd = realSb;
     execCmd = process.execPath;
-    execArgs = ['--permission', '--allow-fs-read=*', `--allow-fs-write=${realSb}`, ...verifyArgs];
+    execArgs = [permFlag, '--allow-fs-read=*', `--allow-fs-write=${realSb}`, ...roVerifyArgs];
   }
   let res;
   let sbDiff = null;

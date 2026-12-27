@@ -783,3 +783,88 @@ test('13. 跨平台行尾锁定：.gitattributes 兜底 * text=auto eol=lf + *.b
   }
   assert.deepEqual(badCrlf, [], `非 .bat 受跟踪文件不得包含 CRLF（否则跨机 autocrlf 克隆必炸 PACKAGE-SHA256SUMS）: ${badCrlf.join(', ')}`);
 });
+
+test('14. verify-install TAP 失败摘要提取与 C3 尾部报错保真（防止 260 字进度条掩盖真实根因）', async () => {
+  const { extractTapFailureDetails, parseNodeTestSummary } = await import('../scripts/verify-install.mjs');
+  const { runCaseC3IsolatedInstallVerifyRollback } = await import('../scripts/full-accept-robot.mjs');
+
+  const multiTap = [
+    'TAP version 13',
+    '# nested log snippet: # tests 1',
+    '# tests 1',
+    '# pass 1',
+    'not ok 1 - Fix 2: checkpoint contract',
+    '  ---',
+    '  duration_ms: 12.3',
+    '  failureType: \'testCodeFailure\'',
+    '  error: |-',
+    '    hook exited 9: C:\\node.exe: bad option: --permission',
+    '  code: \'ERR_ASSERTION\'',
+    '  ...',
+    'not ok 2 - Case B',
+    '  ---',
+    '  error: "boom B"',
+    '  ...',
+    'not ok 3 - Case C',
+    'not ok 4 - Case D',
+    'not ok 5 - Case E',
+    'not ok 6 - Case F (should be capped beyond 5)',
+    '# tests 88',
+    '# pass 82',
+    '# fail 6',
+    '# cancelled 0',
+    '# skipped 0',
+    '# todo 0',
+  ].join('\n');
+
+  const summary = parseNodeTestSummary(multiTap);
+  assert.deepEqual(summary, { tests: 88, pass: 82, fail: 6, cancelled: 0, skipped: 0, todo: 0 });
+
+  const details = extractTapFailureDetails(multiTap, { maxItems: 5 });
+  assert.equal(details.length, 5);
+  assert.match(details[0], /Fix 2: checkpoint contract/);
+  assert.match(details[0], /bad option: --permission/);
+  assert.match(details[0], /code=ERR_ASSERTION/);
+  assert.match(details[1], /Case B => boom B/);
+  assert.ok(!details.some((d) => d.includes('Case F')));
+
+  const crashDetails = extractTapFailureDetails('', {
+    maxItems: 5,
+    spawnError: new Error('spawnSync ETIMEDOUT'),
+    signal: 'SIGTERM',
+    stderr: 'fatal startup error',
+  });
+  assert.ok(crashDetails.some((d) => d.includes('ETIMEDOUT')));
+  assert.ok(crashDetails.some((d) => d.includes('signal=SIGTERM')));
+
+  const stderrOnlyDetails = extractTapFailureDetails('', { maxItems: 5, stderr: 'SyntaxError: Unexpected token' });
+  assert.equal(stderrOnlyDetails.length, 1);
+  assert.match(stderrOnlyDetails[0], /SyntaxError/);
+
+  const bannerPrefix = `${'[install 1/5] progress banner line '.repeat(20)}\n`;
+  const fakeErrJson = JSON.stringify({
+    ok: false,
+    error: 'INSTALL_FAILED_AND_ROLLED_BACK: POST_INSTALL_VERIFICATION_FAILED:["OFFICIAL_TESTS_FAILED:REAL_TAIL_CAUSE"]',
+  });
+  const recorded = [];
+  runCaseC3IsolatedInstallVerifyRollback({
+    kitRoot: KIT_ROOT,
+    execSubprocess: () => ({
+      pid: 1234,
+      spawned: true,
+      command: 'node scripts/install.mjs --home fake',
+      status: 1,
+      stdout: '',
+      stderr: `${bannerPrefix}${fakeErrJson}\n`,
+      error: null,
+      durationMs: 50,
+    }),
+    recordCase: (c) => recorded.push(c),
+  });
+  assert.equal(recorded.length, 1);
+  const installAssertion = recorded[0].assertions.find((a) => a.name === 'isolated_install_and_full_verification_ok');
+  assert.equal(installAssertion.ok, false);
+  assert.match(String(installAssertion.error || ''), /REAL_TAIL_CAUSE/);
+  assert.match(String(installAssertion.installError || ''), /REAL_TAIL_CAUSE/);
+  assert.match(String(installAssertion.stderrTail || ''), /REAL_TAIL_CAUSE/);
+});

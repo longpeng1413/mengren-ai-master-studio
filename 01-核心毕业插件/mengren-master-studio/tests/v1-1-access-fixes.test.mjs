@@ -14,8 +14,11 @@ import {
   freezeAndVerifyCandidate,
   generateOnePageContract,
   inspectStudioCheckpoint,
+  normalizeReadOnlyNodeVerifyArgs,
   parseTestRunnerOutput,
   releaseStudioLease,
+  resolveNodePermissionFlag,
+  resolveNodeTestIsolationNoneFlag,
   resumeStudioCheckpoint,
   saveStudioCheckpoint,
   syncProjectRegressionGate,
@@ -146,10 +149,13 @@ function writeText(root, rel, content) {
   return full;
 }
 
+const NODE_PERMISSION_FLAG = resolveNodePermissionFlag();
+
 function invokeSessionHook(workspaceDir) {
+  assert.ok(NODE_PERMISSION_FLAG, 'current Node runtime must support --permission or --experimental-permission');
   const run = spawnSync(
     process.execPath,
-    ['--permission', '--allow-fs-read=*', HOOK_SCRIPT],
+    [NODE_PERMISSION_FLAG, '--allow-fs-read=*', HOOK_SCRIPT],
     {
       input: JSON.stringify({ workspacePaths: [workspaceDir], conversationId: 'test-conv' }),
       encoding: 'utf8',
@@ -1360,6 +1366,89 @@ test('Fix 6c (v1.4.0): CLI entry guards fire when invoked through Windows Juncti
     assert.equal(existsSync(pluginLink), false, 'symlink/junction must be removed before temp cleanup');
     assert.equal(existsSync(ENGINE_CLI), true, 'real studio-engine.mjs must remain intact');
     assert.equal(existsSync(GUARD_CLI), true, 'real studio-pre-tool-guard.mjs must remain intact');
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Fix 7 (v3.0.0): cross-Node permission & read-only --test-isolation compatibility works across Node 20/22/24', () => {
+  assert.equal(resolveNodePermissionFlag((f) => f === '--permission'), '--permission');
+  assert.equal(resolveNodePermissionFlag((f) => f === '--experimental-permission'), '--experimental-permission');
+  assert.equal(resolveNodePermissionFlag(() => false), '');
+  assert.ok(
+    NODE_PERMISSION_FLAG === '--permission' || NODE_PERMISSION_FLAG === '--experimental-permission',
+    `unexpected active permission flag: ${NODE_PERMISSION_FLAG}`,
+  );
+
+  assert.equal(resolveNodeTestIsolationNoneFlag((f) => f === '--test-isolation=none'), '--test-isolation=none');
+  assert.equal(
+    resolveNodeTestIsolationNoneFlag((f) => f === '--experimental-test-isolation=none'),
+    '--experimental-test-isolation=none',
+  );
+  assert.equal(resolveNodeTestIsolationNoneFlag(() => false), '');
+
+  assert.deepEqual(
+    normalizeReadOnlyNodeVerifyArgs(['--test', '--test-isolation=none', 'tests/clean.test.mjs'], {
+      isoNoneFlag: '--test-isolation=none',
+    }),
+    ['--test', '--test-isolation=none', 'tests/clean.test.mjs'],
+  );
+  assert.deepEqual(
+    normalizeReadOnlyNodeVerifyArgs(['--test', '--test-isolation=none', 'tests/clean.test.mjs'], {
+      isoNoneFlag: '--experimental-test-isolation=none',
+    }),
+    ['--test', '--experimental-test-isolation=none', 'tests/clean.test.mjs'],
+  );
+  assert.deepEqual(
+    normalizeReadOnlyNodeVerifyArgs(['--test', 'tests/clean.test.mjs'], {
+      isoNoneFlag: '--test-isolation=none',
+    }),
+    ['--test', '--test-isolation=none', 'tests/clean.test.mjs'],
+  );
+  assert.deepEqual(
+    normalizeReadOnlyNodeVerifyArgs(['--test', '--test-isolation=none', 'tests/clean.test.mjs'], {
+      isoNoneFlag: '',
+    }),
+    ['tests/clean.test.mjs'],
+  );
+  assert.deepEqual(
+    normalizeReadOnlyNodeVerifyArgs(['--test', '--test-reporter=tap', 'tests/clean.test.mjs'], {
+      isoNoneFlag: '',
+    }),
+    ['--test-reporter=tap', 'tests/clean.test.mjs'],
+  );
+  assert.deepEqual(
+    normalizeReadOnlyNodeVerifyArgs(['-e', 'process.exit(0)'], { isoNoneFlag: '' }),
+    ['-e', 'process.exit(0)'],
+  );
+
+  const base = makeTempDir('studio-fix7-node20-ro-');
+  try {
+    writeText(
+      base,
+      'tests/direct.test.mjs',
+      "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('direct in-process node:test', () => assert.equal(2 + 2, 4));\n",
+    );
+    const directArgs = normalizeReadOnlyNodeVerifyArgs(['--test', '--test-isolation=none', 'tests/direct.test.mjs'], {
+      isoNoneFlag: '',
+    });
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.NODE_TEST_CONTEXT;
+    const run = spawnSync(
+      process.execPath,
+      [NODE_PERMISSION_FLAG, '--allow-fs-read=*', `--allow-fs-write=${base}`, ...directArgs],
+      { cwd: base, env: cleanEnv, encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(run.status, 0, `direct in-process run failed: ${run.stderr}`);
+    const parsed = parseTestRunnerOutput({
+      cmd: process.execPath,
+      args: ['--test', 'tests/direct.test.mjs'],
+      stdout: run.stdout,
+      stderr: run.stderr,
+      exitCode: run.status,
+    });
+    assert.equal(parsed.realPassedCount, 1, JSON.stringify(parsed));
+    assert.equal(parsed.failCount, 0);
+  } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });

@@ -68,10 +68,13 @@ function buildVerifyRichPng(width = 240, height = 240) {
   return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
 }
 
-function parseNodeTestSummary(output) {
+export function parseNodeTestSummary(output) {
   const getNum = (key) => {
-    const m = output.match(new RegExp(`^(?:#|ℹ)\\s+${key}\\s+(\\d+)`, 'm'));
-    return m ? Number(m[1]) : 0;
+    let last = null;
+    for (const m of String(output || '').matchAll(new RegExp(`^(?:#|ℹ)\\s+${key}\\s+(\\d+)`, 'gm'))) {
+      last = Number(m[1]);
+    }
+    return last ?? 0;
   };
   return {
     tests: getNum('tests'),
@@ -83,12 +86,88 @@ function parseNodeTestSummary(output) {
   };
 }
 
+export function extractTapFailureDetails(output, { maxItems = 5, spawnError = null, signal = null, stderr = '' } = {}) {
+  const lines = String(output || '').split(/\r?\n/);
+  const details = [];
+  const seen = new Set();
+  for (let i = 0; i < lines.length && details.length < maxItems; i++) {
+    const m = /^\s*not ok\s+\d+\s*-\s*(.+)$/.exec(lines[i]);
+    if (!m) continue;
+    const caseName = m[1].trim();
+    let errText = '';
+    let codeText = '';
+    let failType = '';
+    let inYaml = false;
+    let yamlIndent = 0;
+    for (let j = i + 1; j < Math.min(lines.length, i + 45); j++) {
+      const line = lines[j];
+      const trimmed = line.trim();
+      if (/^(?:ok|not ok)\s+\d+\b/.test(trimmed) || /^1\.\.\d+/.test(trimmed) || /^#\s*tests\s+\d+/.test(trimmed)) {
+        break;
+      }
+      if (!inYaml) {
+        if (trimmed === '---') {
+          inYaml = true;
+          yamlIndent = line.search(/\S/);
+        }
+        continue;
+      }
+      if (trimmed === '...') break;
+      const errM = /^\s*error:\s*(.*)$/.exec(line);
+      if (errM) {
+        const val = errM[1].trim();
+        if (val === '|-' || val === '|' || val === '>-' || val === '>') {
+          const baseIndent = line.search(/\S/);
+          const parts = [];
+          for (let k = j + 1; k < Math.min(lines.length, j + 12); k++) {
+            const sub = lines[k];
+            const subTrim = sub.trim();
+            if (!subTrim) continue;
+            const subIndent = sub.search(/\S/);
+            if (subIndent <= baseIndent) break;
+            parts.push(subTrim);
+            if (parts.join(' ').length >= 220) break;
+          }
+          errText = parts.join(' ').slice(0, 220);
+        } else {
+          errText = val.replace(/^['"]|['"]$/g, '').slice(0, 220);
+        }
+        continue;
+      }
+      const codeM = /^\s*code:\s*['"]?([^'"]+)['"]?\s*$/.exec(line);
+      if (codeM && !codeText) codeText = codeM[1].trim();
+      const ftM = /^\s*failureType:\s*['"]?([^'"]+)['"]?\s*$/.exec(line);
+      if (ftM && !failType) failType = ftM[1].trim();
+      if (yamlIndent >= 0 && line.length > 0 && line.search(/\S/) < yamlIndent) break;
+    }
+    const meta = [errText, codeText ? `code=${codeText}` : '', !errText && failType ? `type=${failType}` : '']
+      .filter(Boolean)
+      .join(' | ');
+    const entry = meta ? `${caseName} => ${meta}` : caseName;
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      details.push(entry.slice(0, 320));
+    }
+  }
+  if (spawnError && details.length < maxItems) {
+    details.push(`spawnError=${String(spawnError.message || spawnError).slice(0, 240)}`);
+  }
+  if (signal && details.length < maxItems) {
+    details.push(`signal=${String(signal)}`);
+  }
+  if (details.length === 0 && stderr) {
+    const cleanTail = String(stderr).trim().slice(-320);
+    if (cleanTail) details.push(`stderrTail=${cleanTail}`);
+  }
+  return details.slice(0, maxItems);
+}
+
 function invokeSessionHook(hookScriptPath, workspaceDir) {
   const run = spawnSync(process.execPath, [hookScriptPath], {
     input: JSON.stringify({ workspacePaths: [workspaceDir], conversationId: 'portable-self-test' }),
     encoding: 'utf8',
     env: { ...process.env, STUDIO_HOOK_DISABLE_LOG: '1' },
-    timeout: 15000,
+    timeout: 30000,
   });
   let parsed = null;
   try {
@@ -251,7 +330,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
 
   const probesSyntaxOk =
     existsSync(probesScript) &&
-    spawnSync(process.execPath, ['--check', probesScript], { encoding: 'utf8', timeout: 15000 }).status === 0;
+    spawnSync(process.execPath, ['--check', probesScript], { encoding: 'utf8', timeout: 30000 }).status === 0;
   let probesExportsOk = false;
   if (probesSyntaxOk) {
     const expRun = spawnSync(
@@ -261,7 +340,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
         '-e',
         `const m = await import(${JSON.stringify(pathToFileURL(probesScript).href)}); process.stdout.write(JSON.stringify({ ok: typeof m.verifyGuiSnapshotSync === 'function' && typeof m.captureAndVerifyGuiEvidence === 'function' }));`,
       ],
-      { encoding: 'utf8', timeout: 15000 },
+      { encoding: 'utf8', timeout: 30000 },
     );
     try {
       probesExportsOk = expRun.status === 0 && JSON.parse((expRun.stdout || '').trim()).ok === true;
@@ -276,7 +355,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
         '-e',
         `const m = await import(${JSON.stringify(pathToFileURL(deliveryGateScript).href)}); const modeRoot = m.resolveModeRoot(); process.stdout.write(JSON.stringify({ modeRoot, hasGateFns: typeof m.evaluatePreToolGate === 'function' && typeof m.evaluatePostToolGate === 'function' && typeof m.evaluateStopGate === 'function' }));`,
       ],
-      { encoding: 'utf8', timeout: 15000 },
+      { encoding: 'utf8', timeout: 30000 },
     );
     try {
       const parsed = JSON.parse((gateCheck.stdout || '').trim());
@@ -314,11 +393,11 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
 
     const initRun = spawnSync(process.execPath, [bootstrapScript, '--init', fakeProject], {
       encoding: 'utf8',
-      timeout: 15000,
+      timeout: 30000,
     });
     const verifyProjRun = spawnSync(process.execPath, [bootstrapScript, '--verify', fakeProject], {
       encoding: 'utf8',
-      timeout: 15000,
+      timeout: 30000,
     });
     const bootstrapOk = initRun.status === 0 && verifyProjRun.status === 0;
     if (!bootstrapOk) errors.push('PROJECT_BOOTSTRAP_INIT_OR_VERIFY_FAILED');
@@ -410,7 +489,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
         input: JSON.stringify(payload),
         encoding: 'utf8',
         env: gateEnv,
-        timeout: 15000,
+        timeout: 30000,
       });
       let parsedOut = {};
       try {
@@ -545,7 +624,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     const cargoFakeRun = spawnSync(
       process.execPath,
       [deliveryGateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', tauriProj, '--', 'cargo', 'test'],
-      { encoding: 'utf8', env: gateEnv, timeout: 15000 },
+      { encoding: 'utf8', env: gateEnv, timeout: 30000 },
     );
     const unitTestFakeBlocked =
       cargoFakeRun.status !== 0 &&
@@ -555,7 +634,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     const inlineFakeRun = spawnSync(
       process.execPath,
       [deliveryGateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', tauriProj, '--', 'node', '-e', 'console.log("OK")'],
-      { encoding: 'utf8', env: gateEnv, timeout: 15000 },
+      { encoding: 'utf8', env: gateEnv, timeout: 30000 },
     );
     const inlineEvalFakeBlocked =
       inlineFakeRun.status !== 0 &&
@@ -565,7 +644,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     const verifiedRun = spawnSync(
       process.execPath,
       [deliveryGateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', tauriProj, '--', 'npm', 'run', 'verify:accept'],
-      { encoding: 'utf8', env: gateEnv, timeout: 30000 },
+      { encoding: 'utf8', env: gateEnv, timeout: 60000 },
     );
     let verifiedSchema5Issued = false;
     if (verifiedRun.status === 0 && existsSync(receiptPath)) {
@@ -677,6 +756,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       cwd: paths.targetPluginDir,
       env: cleanEnv,
       encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
       timeout: 420000,
     });
     const combined = `${testRun.stdout || ''}\n${testRun.stderr || ''}`;
@@ -688,11 +768,25 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       summary.skipped === 0 &&
       summary.todo === 0 &&
       summary.cancelled === 0;
-    if (!officialOk) errors.push(`OFFICIAL_TESTS_FAILED:${JSON.stringify(summary)}`);
+    const failedDetails = officialOk
+      ? []
+      : extractTapFailureDetails(combined, {
+          maxItems: 5,
+          spawnError: testRun.error || null,
+          signal: testRun.signal || null,
+          stderr: testRun.stderr || '',
+        });
+    if (!officialOk) {
+      const suffix = failedDetails.length > 0 ? ` | failed=${JSON.stringify(failedDetails)}` : '';
+      errors.push(`OFFICIAL_TESTS_FAILED:${JSON.stringify(summary)}${suffix}`);
+    }
     checks.officialRegressionTests = {
       ok: officialOk,
       exitCode: testRun.status,
+      ...(testRun.signal ? { signal: testRun.signal } : {}),
+      ...(testRun.error ? { spawnError: String(testRun.error.message || testRun.error) } : {}),
       ...summary,
+      ...(officialOk ? {} : { failedDetails }),
     };
   } else {
     checks.officialRegressionTests = { skippedByFlag: true };

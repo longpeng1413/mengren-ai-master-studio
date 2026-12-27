@@ -161,6 +161,26 @@ function parseJsonSafe(raw) {
   }
 }
 
+function tailText(raw, maxChars = 1800) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  return s.length > maxChars ? s.slice(-maxChars) : s;
+}
+
+function parseTrailingJsonSafe(raw) {
+  const s = String(raw || '').trim();
+  if (!s.endsWith('}')) return null;
+  const direct = parseJsonSafe(s);
+  if (direct) return direct;
+  let pos = s.lastIndexOf('\n{');
+  while (pos >= 0) {
+    const cand = parseJsonSafe(s.slice(pos + 1));
+    if (cand) return cand;
+    pos = s.lastIndexOf('\n{', pos - 1);
+  }
+  return null;
+}
+
 function formatArgForReport(arg, kitRoot) {
   const s = String(arg ?? '');
   let display = s;
@@ -420,6 +440,7 @@ export function runCaseC3IsolatedInstallVerifyRollback({ kitRoot, execSubprocess
         { timeout: 480000, collector: subprocesses },
       );
       const installJson = parseJsonSafe(installRun.stdout);
+      const installErrJson = installRun.status === 0 ? null : parseTrailingJsonSafe(installRun.stderr);
       const installAndFullVerifyOk =
         installRun.status === 0 &&
         Boolean(installJson?.ok === true) &&
@@ -428,11 +449,29 @@ export function runCaseC3IsolatedInstallVerifyRollback({ kitRoot, execSubprocess
         Boolean(installJson?.verification?.checks?.preToolUseConsolidation?.ok === true) &&
         Boolean(installJson?.verification?.checks?.deliveryGateHooks?.ok === true) &&
         Boolean(installJson?.verification?.checks?.officialRegressionTests?.ok === true);
+      const installError = installJson?.error || installErrJson?.error || null;
+      const verificationErrors = installJson?.verification?.errors || null;
+      const stderrTail = tailText(installRun.stderr, 1800);
+      const stdoutTail = tailText(installRun.stdout, 1800);
       assertions.push({
         name: 'isolated_install_and_full_verification_ok',
         ok: installAndFullVerifyOk,
         exitCode: installRun.status,
-        error: installAndFullVerifyOk ? null : (installRun.stderr || installRun.stdout).slice(0, 260),
+        error: installAndFullVerifyOk
+          ? null
+          : installError ||
+            (Array.isArray(verificationErrors) && verificationErrors.length > 0 ? verificationErrors.join('; ') : null) ||
+            stderrTail ||
+            stdoutTail,
+        ...(installAndFullVerifyOk
+          ? {}
+          : {
+              installError,
+              verificationErrors,
+              stderrTail,
+              stdoutTail,
+              ...(installRun.error ? { spawnError: installRun.error } : {}),
+            }),
       });
 
       const rollbackRun = installRun.status === 0
@@ -2255,6 +2294,7 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
       input: opts.input,
       encoding: 'utf8',
       env: cleanEnv,
+      maxBuffer: opts.maxBuffer || 32 * 1024 * 1024,
       timeout: opts.timeout || 120000,
       windowsHide: true,
     });

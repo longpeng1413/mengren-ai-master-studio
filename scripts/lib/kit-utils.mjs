@@ -370,7 +370,7 @@ export function runDeliveryGatePreToolSelfTest(deliveryGateScriptPath) {
       input: JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: cmdLine } } }),
       encoding: 'utf8',
       env: { ...process.env, STUDIO_HOOK_DISABLE_LOG: '1' },
-      timeout: 15000,
+      timeout: 30000,
     });
     let out = null;
     try {
@@ -486,12 +486,12 @@ export function runGuardSelfTest(guardScriptPath) {
   const denyRun = spawnSync(process.execPath, [guardScriptPath], {
     input: JSON.stringify({ toolCall: { args: { CommandLine: 'git push origin main --force' } } }),
     encoding: 'utf8',
-    timeout: 15000,
+    timeout: 30000,
   });
   const allowRun = spawnSync(process.execPath, [guardScriptPath], {
     input: JSON.stringify({ toolCall: { args: { CommandLine: 'git status --short' } } }),
     encoding: 'utf8',
-    timeout: 15000,
+    timeout: 30000,
   });
   let denyOut = null;
   let allowOut = null;

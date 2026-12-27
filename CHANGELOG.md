@@ -2,14 +2,14 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
-## [v3.0.0] - 2026-12-27（五阶段系统级整改收口：P0 安全热修 + 分层信任根与服务端 CI 终审 + 通用内核零垂类词与 Profile 剥离 + 单进程 PreToolUse 与按事件动态加载/50MB 流式增量性能优化 + Prettier/gzip 字节预算、单源版本同步、机器人 C1~C8 拆分与 `.audit` GC 及无损首备回滚，核心基线 `58ea86fe9515`）
+## [v3.0.0] - 2026-12-27（五阶段系统级整改收口：P0 安全热修 + 分层信任根与服务端 CI 终审 + 通用内核零垂类词与 Profile 剥离 + 单进程 PreToolUse 与按事件动态加载/50MB 流式增量性能优化 + Prettier/gzip 字节预算、单源版本同步、机器人 C1~C8 拆分与 `.audit` GC 及无损首备回滚 + Node 20/24 跨版本只读兼容与全仓 LF 锁定，核心基线 `c946b1159a03`）
 
-### 核心插件基线重签（61 文件纯 LF · 官方回归 87/87 全绿 · 微内核 gzip 预算 `<= 320 KB`）
+### 核心插件基线重签（61 文件纯 LF · 官方回归 88/88 全绿 · 微内核 gzip 预算 `<= 320 KB`）
 - **核心目录标准化与单源版本同步**：将 `01-核心毕业插件-<shortId>/` 固定为 `01-核心毕业插件/`，新增 `scripts/sync-version-and-counts.mjs`（支持多前值自动嗅探，连续跨版同步零漂移）并集成至 `scripts/rebaseline.mjs`，仅改 `package.json` 版本号 1 处即可自动同步全部受管规则/文档/脚本/三端 HTML/网页导出（不改历史 CHANGELOG 记录）。
 - **核心插件基线**：
-  - 整树 SHA-256：`58ea86fe9515cbeb34b4957a5ba70172caf45ae482d94b8a8e3e20c8e2c49f3f`（短指纹 `58ea86fe9515`）
-  - 核心引擎 `studio-engine.mjs` SHA-256：`a928219dd7ae57e51c416b866b37bd8bea0481401945145de8d03775cb6d82ad`
-  - 新增 5 套端到端阶段测试套件（`stage1-p0-security` / `stage2-trust-root` / `stage3-low-false-positive-and-profiles` / `stage4-performance` / `stage5-simplification-and-gc`），全仓 159 项测试 0 skip 全绿。
+  - 整树 SHA-256：`c946b1159a033f6a6322b946ff34e3c59fb3552196e9ecf37b21f5631eb5f73e`（短指纹 `c946b1159a03`）
+  - 核心引擎 `studio-engine.mjs` SHA-256：`c26a69659b5200af79c6df3d1ac3a110e016bfb576412ac1e1e0fa9867f17344`
+  - 新增 5 套端到端阶段测试套件（`stage1-p0-security` / `stage2-trust-root` / `stage3-low-false-positive-and-profiles` / `stage4-performance` / `stage5-simplification-and-gc`），全仓 168 项测试 0 skip 全绿，Node 20 & Node 24 双版本及 GitHub Actions `windows-latest` 全绿通过。
 
 ### 阶段 1 · P0 安全加固与隐私零豁免
 - **P0-1 间接执行与多语言发布拦截**：新增统一 `parseGitInvocation`（支持 `-C`/`-c`/`--git-dir`/alias 展开）、cmd 单 `&` 分段、变量命令头展开、`Start-Process` 与 PowerShell `-EncodedCommand` UTF-16LE 解码；新增 `extractIndirectExecCommandsFromSegment` 扫描 `node -e`/`python -c` 与工作区包装脚本，补齐 `pnpm`/`yarn`/`bun`/`cargo`/`poetry`/`twine`/`gem`/`nuget`/`docker`/`helm` 发布命令拦截。

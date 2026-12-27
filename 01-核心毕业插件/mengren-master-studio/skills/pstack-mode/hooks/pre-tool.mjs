@@ -270,27 +270,33 @@ function hasNonEmptyVerifySkillDoc(doc) {
   return isPlainObject(doc?.verifySkill) && Object.values(doc.verifySkill).some((x) => typeof x === 'string' && x.trim().length > 0);
 }
 
-function hasNonEmptyProfilesDoc(doc) {
-  return Array.isArray(doc?.profiles) && doc.profiles.some((x) => typeof x === 'string' && x.trim().length > 0);
+const DOWNGRADED_VISUAL_POLICY_RE = /^(?:advisory|off|disabled|none|false|skip|optional)$/i;
+
+function normalizedProfileList(doc) {
+  if (!Array.isArray(doc?.profiles)) return [];
+  return [...new Set(doc.profiles.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean))];
+}
+
+function hasNonEmptyStringEntry(val) {
+  return (
+    (typeof val === 'string' && val.trim().length > 0) ||
+    (Array.isArray(val) && val.some((x) => typeof x === 'string' && x.trim().length > 0))
+  );
 }
 
 function hasNonEmptyRobotMap(doc) {
   const robot = doc?.commands?.robot;
   if (!isPlainObject(robot)) return false;
-  const hasStr = (v) =>
-    (typeof v === 'string' && v.trim().length > 0) ||
-    (Array.isArray(v) && v.some((x) => typeof x === 'string' && x.trim().length > 0));
-  return Object.values(robot).some(hasStr);
+  return Object.values(robot).some(hasNonEmptyStringEntry);
 }
 
 function hasNonEmptyFullAcceptList(doc) {
   const cmds = doc?.commands;
   if (!isPlainObject(cmds)) return false;
-  const hasStr = (v) =>
-    (typeof v === 'string' && v.trim().length > 0) ||
-    (Array.isArray(v) && v.some((x) => typeof x === 'string' && x.trim().length > 0));
-  if (hasStr(cmds.fullAccept) || hasStr(cmds.accept)) return true;
-  if (isPlainObject(cmds.fullAcceptByPlatform) && Object.values(cmds.fullAcceptByPlatform).some(hasStr)) return true;
+  if (hasNonEmptyStringEntry(cmds.fullAccept) || hasNonEmptyStringEntry(cmds.accept)) return true;
+  if (isPlainObject(cmds.fullAcceptByPlatform) && Object.values(cmds.fullAcceptByPlatform).some(hasNonEmptyStringEntry)) {
+    return true;
+  }
   return false;
 }
 
@@ -309,26 +315,50 @@ function checkStudioProjectDocTransition(prevDoc, nextDoc) {
       reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具启用 .agents/studio-project.json 的 trustModel.remoteCiEnforced=true！请由老板核验服务端分支保护后手动开启。',
     };
   }
-  if (String(nextDoc?.visualInspectionPolicy || '').trim().toLowerCase() === 'advisory') {
+  const nextVisPolicy = String(nextDoc?.visualInspectionPolicy ?? '').trim();
+  if (nextVisPolicy && DOWNGRADED_VISUAL_POLICY_RE.test(nextVisPolicy)) {
     return {
       blocked: true,
       rule: 'TAMPER_VISUAL_INSPECTION_POLICY',
-      reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具将 .agents/studio-project.json 的 visualInspectionPolicy 降级为 advisory！',
+      reason: `【大师工坊防篡改拦截】禁止通过普通写/改工具将 .agents/studio-project.json 的 visualInspectionPolicy 降级为 ${nextVisPolicy}！`,
     };
   }
-  if (prevDoc && hasNonEmptyProfilesDoc(prevDoc) && !hasNonEmptyProfilesDoc(nextDoc)) {
-    return {
-      blocked: true,
-      rule: 'STRIP_PROFILES',
-      reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 既有的 profiles 领域配置！',
-    };
+  if (prevDoc) {
+    const prevProfiles = normalizedProfileList(prevDoc);
+    const nextProfiles = new Set(normalizedProfileList(nextDoc));
+    if (prevProfiles.some((p) => !nextProfiles.has(p))) {
+      return {
+        blocked: true,
+        rule: 'STRIP_PROFILES',
+        reason: '【大师工坊防篡改拦截】禁止清空、替换或移除 .agents/studio-project.json 既有的 profiles 领域配置！',
+      };
+    }
   }
-  if (prevDoc && hasNonEmptyRobotMap(prevDoc) && !hasNonEmptyRobotMap(nextDoc)) {
-    return {
-      blocked: true,
-      rule: 'STRIP_ROBOT_CONFIG',
-      reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 既有的 commands.robot 配置！',
-    };
+  if (prevDoc && isPlainObject(prevDoc?.commands?.robot)) {
+    const prevRobot = prevDoc.commands.robot;
+    const nextRobot = isPlainObject(nextDoc?.commands?.robot) ? nextDoc.commands.robot : {};
+    for (const [k, v] of Object.entries(prevRobot)) {
+      if (hasNonEmptyStringEntry(v) && !hasNonEmptyStringEntry(nextRobot[k])) {
+        return {
+          blocked: true,
+          rule: 'STRIP_ROBOT_CONFIG',
+          reason: `【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 既有的 commands.robot.${k} 配置！`,
+        };
+      }
+    }
+  }
+  if (prevDoc && isPlainObject(prevDoc?.commands?.fullAcceptByPlatform)) {
+    const prevByPlat = prevDoc.commands.fullAcceptByPlatform;
+    const nextByPlat = isPlainObject(nextDoc?.commands?.fullAcceptByPlatform) ? nextDoc.commands.fullAcceptByPlatform : {};
+    for (const [k, v] of Object.entries(prevByPlat)) {
+      if (hasNonEmptyStringEntry(v) && !hasNonEmptyStringEntry(nextByPlat[k])) {
+        return {
+          blocked: true,
+          rule: 'STRIP_ROBOT_CONFIG',
+          reason: `【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 既有的 commands.fullAcceptByPlatform.${k} 配置！`,
+        };
+      }
+    }
   }
   if (
     prevDoc &&
@@ -386,18 +416,26 @@ function auditStudioProjectJsonMutation(args, targetInfo, ws) {
   for (const c of Array.isArray(args?.ReplacementChunks) ? args.ReplacementChunks : []) {
     pushPair(c?.TargetContent, c?.ReplacementContent ?? c?.Replacement);
   }
-  let editItems = [];
-  if (Array.isArray(args?.edits)) editItems = args.edits;
-  else if (typeof args?.edits === 'string' && args.edits.trim()) {
-    try {
-      const parsed = JSON.parse(args.edits);
-      if (Array.isArray(parsed)) editItems = parsed;
-    } catch {}
-  }
+  const collectEditList = (rawEdits) => {
+    if (Array.isArray(rawEdits)) return rawEdits;
+    if (typeof rawEdits === 'string' && rawEdits.trim()) {
+      try {
+        const parsed = JSON.parse(rawEdits);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+    return [];
+  };
+  const editItems = [...collectEditList(args?.edits), ...collectEditList(args?.Edits)];
   for (const e of editItems) {
     if (!isPlainObject(e)) continue;
-    if (typeof e.path === 'string' && e.path.trim() && targetInfo) {
-      const abs = isAbsolute(e.path.trim()) ? resolve(e.path.trim()) : resolve(ws || process.cwd(), e.path.trim());
+    const itemPath = typeof e.path === 'string' && e.path.trim()
+      ? e.path.trim()
+      : typeof e.Path === 'string' && e.Path.trim()
+        ? e.Path.trim()
+        : '';
+    if (itemPath && targetInfo) {
+      const abs = isAbsolute(itemPath) ? resolve(itemPath) : resolve(ws || process.cwd(), itemPath);
       if (normalizePathKey(abs) !== normalizePathKey(targetInfo.abs)) continue;
     }
     if (typeof e.create === 'string') {
@@ -406,8 +444,11 @@ function auditStudioProjectJsonMutation(args, targetInfo, ws) {
     }
     pushPair(e.old_string, e.new_string);
     pushPair(e.target, e.replacement);
-    for (const h of Array.isArray(e.hunks) ? e.hunks : []) {
+    pushPair(e.Target, e.Replacement);
+    pushPair(e.TargetContent, e.ReplacementContent ?? e.Replacement);
+    for (const h of [...(Array.isArray(e.hunks) ? e.hunks : []), ...(Array.isArray(e.Hunks) ? e.Hunks : [])]) {
       pushPair(h?.target, h?.replacement);
+      pushPair(h?.Target, h?.Replacement);
     }
   }
 
@@ -422,10 +463,22 @@ function auditStudioProjectJsonMutation(args, targetInfo, ws) {
       }
     }
     if (appliedAll) {
+      let simDoc;
       try {
-        const simDoc = JSON.parse(simulated);
+        simDoc = JSON.parse(simulated);
+      } catch {
+        if (prevDoc !== null) {
+          return {
+            blocked: true,
+            rule: 'CORRUPT_STUDIO_PROJECT_JSON',
+            reason: '【大师工坊防篡改拦截】禁止通过编辑破坏 .agents/studio-project.json 的合法 JSON 结构！',
+          };
+        }
+        simDoc = null;
+      }
+      if (simDoc !== null) {
         return checkStudioProjectDocTransition(prevDoc, simDoc);
-      } catch {}
+      }
     }
   }
 
@@ -457,11 +510,11 @@ function auditStudioProjectJsonMutation(args, targetInfo, ws) {
         reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具启用 .agents/studio-project.json 的 trustModel.remoteCiEnforced=true！',
       };
     }
-    if (/"?visualInspectionPolicy"?\s*:\s*["']advisory["']/i.test(n)) {
+    if (/"?visualInspectionPolicy"?\s*:\s*["']?(?:advisory|off|disabled|none|false|skip|optional)\b/i.test(n)) {
       return {
         blocked: true,
         rule: 'TAMPER_VISUAL_INSPECTION_POLICY',
-        reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具将 .agents/studio-project.json 的 visualInspectionPolicy 降级为 advisory！',
+        reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具降级 .agents/studio-project.json 的 visualInspectionPolicy！',
       };
     }
     if (
@@ -475,8 +528,8 @@ function auditStudioProjectJsonMutation(args, targetInfo, ws) {
       };
     }
     if (
-      (o.includes('"robot"') || o.includes('"fullAccept"')) &&
-      (/"?robot"?\s*:\s*(?:\{\s*\}|null|false)/i.test(n) || /"?fullAccept"?\s*:\s*(?:\[\s*\]|null|false)/i.test(n))
+      (o.includes('"robot"') && (!n.includes('"robot"') || /"?robot"?\s*:\s*(?:\{\s*\}|null|false)/i.test(n))) ||
+      (o.includes('"fullAccept"') && (!n.includes('"fullAccept"') || /"?fullAccept"?\s*:\s*(?:\[\s*\]|null|false)/i.test(n)))
     ) {
       return {
         blocked: true,
@@ -552,7 +605,7 @@ export function evaluatePreToolGate(payload) {
     cmds.every((cmd) => {
       const danger = evaluateDangerCommand(cmd, { workspaceDir: ws });
       if (danger.blocked) return false;
-      if (detectShellProtectedWriteTamper(cmd).tampered) return false;
+      if (detectShellProtectedWriteTamper(cmd, { workspaceDir: ws }).tampered) return false;
       return isReadOnlyQueryCommand(cmd) && !FAST_READONLY_DISQUALIFY_RE.test(cmd);
     });
   if (allSafeReadOnly) {
@@ -603,7 +656,7 @@ export function evaluatePreToolGate(payload) {
     const danger = evaluateDangerCommand(cmd, { workspaceDir: ws });
     if (danger.blocked) return deny(danger.reason, { rule: danger.rule });
 
-    const tamper = detectShellProtectedWriteTamper(cmd);
+    const tamper = detectShellProtectedWriteTamper(cmd, { workspaceDir: ws });
     if (tamper.tampered) {
       if (tamper.rule === 'SHELL_TAMPER_GATE_EVIDENCE')
         return deny(
@@ -615,6 +668,11 @@ export function evaluatePreToolGate(payload) {
           '【大师工坊自保护拦截】禁止通过 Shell 篡改或禁用全局监管钩子配置！请仅使用官方安装/升级脚本。',
           tamper,
         );
+      if (tamper.rule === 'SHELL_TAMPER_STUDIO_PROJECT')
+        return deny(
+          '【大师工坊防篡改拦截】禁止通过 Shell 直接覆写或篡改 .agents/studio-project.json 降级治理护栏！请通过正规 studio-project-bootstrap.mjs --upgrade 或受审编辑工具维护。',
+          tamper,
+        );
       return deny('【大师工坊防篡改拦截】禁止删除 .agents/studio-project.json 逃避项目研发治理门禁！', tamper);
     }
 
@@ -623,7 +681,7 @@ export function evaluatePreToolGate(payload) {
       for (const subCmd of indirect.commands) {
         const subDanger = evaluateDangerCommand(subCmd, { workspaceDir: ws });
         if (subDanger.blocked) return deny(subDanger.reason, { rule: subDanger.rule, via: 'indirect_script' });
-        const subTamper = detectShellProtectedWriteTamper(subCmd);
+        const subTamper = detectShellProtectedWriteTamper(subCmd, { workspaceDir: ws });
         if (subTamper.tampered)
           return deny('【大师工坊防篡改拦截】禁止通过脚本间接写入、伪造或删除受保护门禁文件！', {
             ...subTamper,

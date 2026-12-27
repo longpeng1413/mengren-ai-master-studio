@@ -136,6 +136,7 @@ test('S5-2: P1-5 指纹分类（src/automation、src/build、src/dist 归产品�
   assert.equal(fpMod.classifyFileLayer('skills/pstack-mode/SKILL.md').layer, 'product_code', 'SKILL.md 必须归行为层');
   assert.equal(fpMod.classifyFileLayer('rules/AGENTS.md').layer, 'product_code', '仓本体 rules/*.md 必须归行为层');
   assert.equal(fpMod.classifyFileLayer('.agents/skills/verify-demo/SKILL.md').layer, 'test_script', 'A2: 项目治理目录 .agents/skills/*.md 必须归 test_script 层，升级不作废已绿产品回执');
+  assert.equal(fpMod.classifyFileLayer('.Agents/skills/verify-demo/SKILL.md').layer, 'test_script', 'A2: Windows 大写 .Agents 目录同样必须归 test_script 层');
   assert.equal(fpMod.classifyFileLayer('.agents/rules/studio-governance.md').layer, 'test_script', 'A2: .agents/rules/*.md 必须归 test_script 层');
   assert.equal(fpMod.classifyFileLayer('.agents/studio-project.json').layer, 'test_script', 'A2: .agents/studio-project.json 必须归 test_script 层');
   assert.equal(fpMod.classifyFileLayer('README.md').layer, 'docs', '普通 README.md 仍归 docs');
@@ -619,6 +620,26 @@ test('S5-7: Major-1 单进程 PreToolUse 防空壳绕过 + Nit-2 HIGH_RISK_RAW_R
       { matcher: 'noop', hooks: [{ type: 'command', command: 'true' }] },
     ];
     writeFileSync(hooksPath, JSON.stringify(hooksObj, null, 2) + '\n', 'utf8');
+
+    const { hasValidGlobalDeliveryPreToolUse } = await import(pathToFileURL(join(KIT_ROOT, 'scripts', 'lib', 'kit-utils.mjs')).href);
+    assert.equal(
+      hasValidGlobalDeliveryPreToolUse({
+        'mengren-studio-delivery-gate': {
+          PreToolUse: [{ matcher: 'run_command', hooks: [{ command: 'echo studio-delivery-gate-hook.mjs --event pre-tool' }] }],
+        },
+      }),
+      false,
+      'Major-1: 伪造 echo 命令包含脚本关键字时必须拒绝判定为有效 PreToolUse',
+    );
+    assert.equal(
+      hasValidGlobalDeliveryPreToolUse({
+        'mengren-studio-delivery-gate': {
+          PreToolUse: [{ matcher: '^(run_command|edit_file)$', hooks: [{ command: 'node "./tools/studio-delivery-gate-hook.mjs" --event pre-tool' }] }],
+        },
+      }),
+      true,
+      'Major-1: 正则锚点 matcher ^(run_command|edit_file)$ 应正确识别覆盖 run_command',
+    );
 
     const verFail = spawnSync(process.execPath, [verifyScript, '--skip-tests', '--target-home', fakeHome], {
       cwd: KIT_ROOT,

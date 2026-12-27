@@ -130,17 +130,23 @@ export function extractEditedPaths(args, effectiveCwdOrWs, baseWs = null) {
   const raw = ['Path', 'path', 'TargetFile', 'file_path']
     .map((k) => args?.[k])
     .filter((v) => typeof v === 'string' && v.trim());
-  let editItems = [];
-  if (Array.isArray(args?.edits)) {
-    editItems = args.edits;
-  } else if (typeof args?.edits === 'string' && args.edits.trim()) {
-    try {
-      const parsedEdits = JSON.parse(args.edits);
-      if (Array.isArray(parsedEdits)) editItems = parsedEdits;
-    } catch {}
-  }
-  for (const e of editItems) {
-    if (typeof e?.path === 'string' && e.path.trim()) raw.push(e.path.trim());
+  const collectEdits = (val) => {
+    if (Array.isArray(val)) return val;
+    if (typeof val === 'string' && val.trim()) {
+      try {
+        const parsed = JSON.parse(val);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+    return [];
+  };
+  for (const e of [...collectEdits(args?.edits), ...collectEdits(args?.Edits)]) {
+    const ep = typeof e?.path === 'string' && e.path.trim()
+      ? e.path.trim()
+      : typeof e?.Path === 'string' && e.Path.trim()
+        ? e.Path.trim()
+        : '';
+    if (ep) raw.push(ep);
   }
   return raw.map((p) => {
     const abs = isAbsolute(p) ? resolve(p) : resolve(baseForResolve, p);

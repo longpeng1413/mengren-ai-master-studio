@@ -238,10 +238,22 @@ function resolveDesktopDir() {
   return join(homedir(), 'Desktop');
 }
 
+function hasActiveDesktopWindow(state) {
+  return [
+    state?.cycleStartAt,
+    state?.firstCodeMutatedAt,
+    state?.codeMutatedAt,
+    state?.deliveredToDesktopAt,
+    state?.lastCandidateBuildAt,
+    state?.lastBuildAt,
+  ].some((t) => Number.isFinite(Number(t)) && Number(t) > 0);
+}
+
 function computeDesktopSessionFloorMs(state) {
   const cands = [
     Number(state?.cycleStartAt || 0),
     Number(state?.firstCodeMutatedAt || 0),
+    Number(state?.codeMutatedAt || 0),
     Number(state?.deliveredToDesktopAt || 0),
     Number(state?.lastCandidateBuildAt || 0),
     Number(state?.lastBuildAt || 0),
@@ -313,13 +325,7 @@ export function ensureDesktopBaseline(state, desktopDir = resolveDesktopDir()) {
   }
   const current = captureDesktopExecutablesMap(desktopDir);
   const hasExistingMap = isPlainObject(state.desktopBaselineExecutables);
-  const hasActiveWindow = [
-    state.cycleStartAt,
-    state.firstCodeMutatedAt,
-    state.deliveredToDesktopAt,
-    state.lastCandidateBuildAt,
-    state.lastBuildAt,
-  ].some((t) => Number.isFinite(Number(t)) && Number(t) > 0);
+  const hasActiveWindow = hasActiveDesktopWindow(state);
 
   if (!hasExistingMap && !hasActiveWindow) {
     state.desktopBaselineExecutables = current;
@@ -348,10 +354,15 @@ export function ensureDesktopBaseline(state, desktopDir = resolveDesktopDir()) {
 }
 
 export function verifyDesktopDeliveryWhitelist(state, validReceipts = [], desktopDir = resolveDesktopDir()) {
-  if (!isPlainObject(state) || !isPlainObject(state.desktopBaselineExecutables)) {
+  if (!isPlainObject(state)) {
     return { ok: true, checked: false, unexpectedFiles: [] };
   }
-  if (Number(state.desktopBaselineSchema || 0) < DESKTOP_SCANNER_VERSION) {
+  if (!isPlainObject(state.desktopBaselineExecutables)) {
+    if (!hasActiveDesktopWindow(state)) {
+      return { ok: true, checked: false, unexpectedFiles: [] };
+    }
+    ensureDesktopBaseline(state, desktopDir);
+  } else if (Number(state.desktopBaselineSchema || 0) < DESKTOP_SCANNER_VERSION) {
     ensureDesktopBaseline(state, desktopDir);
   }
   const base = state.desktopBaselineExecutables;

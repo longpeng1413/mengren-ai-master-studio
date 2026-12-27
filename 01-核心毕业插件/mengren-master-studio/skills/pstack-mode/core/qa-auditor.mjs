@@ -527,6 +527,16 @@ function findTraceArrayOnNode(node) {
   return null;
 }
 
+function resolveEffectiveMinBaseline(node, cfg) {
+  if (cfg.activeProfiles.enabled) {
+    return cfg.activeProfiles.resolveNodeMinBaseline(node);
+  }
+  if (typeof node?.minItemsBaseline === 'number' && Number.isFinite(node.minItemsBaseline)) {
+    return node.minItemsBaseline;
+  }
+  return Number.isFinite(cfg.minItemsBaseline) ? cfg.minItemsBaseline : 0;
+}
+
 function auditTraceSequence({ arr, parentNode, source, location, cfg, pushViolation }) {
   if (!Array.isArray(arr) || arr.length === 0) return;
   if (!arr.every((it) => isPlainObject(it))) return;
@@ -534,7 +544,7 @@ function auditTraceSequence({ arr, parentNode, source, location, cfg, pushViolat
   const snapKeys = [...QA_SNAP_DIFF_KEYS, ...cfg.activeProfiles.snapDiffKeys];
   const deltaKeys = [...QA_DELTA_KEYS, ...cfg.activeProfiles.deltaKeys];
   const loadedKeys = [...cfg.activeProfiles.loadedCountKeys, 'loadedCount', 'count', 'itemsCount', 'fetchedCount'];
-  const minBaseline = cfg.activeProfiles.resolveNodeMinBaseline(parentNode);
+  const minBaseline = resolveEffectiveMinBaseline(parentNode, cfg);
   const planned = pickFirstFiniteNumber(parentNode, ['plannedPans', 'expectedSteps', 'totalPans', 'dragCount', 'scrollCount']);
   const allowShortHistory = parentNode?.expectedShortHistory === true;
 
@@ -868,6 +878,7 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
     minProgressRatio: Number.isFinite(options?.minProgressRatio) ? options.minProgressRatio : 0.50,
     maxConsecutiveStalls: Number.isFinite(options?.maxConsecutiveStalls) ? options.maxConsecutiveStalls : 3,
     tailDeadWindow: Number.isFinite(options?.tailDeadWindow) ? options.tailDeadWindow : 3,
+    minItemsBaseline: Number.isFinite(options?.minItemsBaseline) ? options.minItemsBaseline : 0,
     activeProfiles,
     targetPlatform: typeof options?.targetPlatform === 'string' ? options.targetPlatform.trim() : '',
     allowHeadlessCi: options?.allowHeadlessCi === true,
@@ -1501,7 +1512,7 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
           const expectedLen = explicitMultiStepCount ?? (genericMultiStepCount !== null && genericMultiStepCount > 1 ? genericMultiStepCount : null);
           if (expectedLen !== null && traceRef.arr.length < expectedLen) {
             const lastItem = traceRef.arr[traceRef.arr.length - 1];
-            const minBaseline = cfg.activeProfiles.resolveNodeMinBaseline(node);
+            const minBaseline = resolveEffectiveMinBaseline(node, cfg);
             const loadedKeys = [...cfg.activeProfiles.loadedCountKeys, 'loadedCount', 'count', 'itemsCount', 'fetchedCount'];
             const lastLoaded = isPlainObject(lastItem)
               ? pickFirstFiniteNumber(lastItem, loadedKeys)

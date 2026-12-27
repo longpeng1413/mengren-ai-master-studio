@@ -322,8 +322,7 @@ function isStrictZeroSideEffectReadOnlySegment(seg) {
 
 const THIS_HOOK_DIR = dirname(fileURLToPath(import.meta.url));
 const NODE_OPTIONS_INJECTION_RE = /(?:^|[\s;|&"'`$:(\[])NODE_OPTIONS(?:\s*=|[\s;|&"'\])]|$)/i;
-const FORBIDDEN_NODE_PRELOAD_FLAG_RE =
-  /^(?:-e|--eval|-p|--print|-r|--require|--import|--loader|--experimental-loader|--inspect|--inspect-brk|--inspect-wait|--test-reporter)(?:=|$)/i;
+const ALLOWED_TRUSTED_NODE_FLAGS = new Set(['--no-warnings']);
 
 function isPathInsideTrustedDir(fileReal, dirAbs) {
   if (!fileReal || !dirAbs || !existsSync(dirAbs)) return false;
@@ -404,9 +403,8 @@ export function isStrictlyTrustedGovernanceCommand(cmdStr, workspaceDir = '') {
       for (let i = 0; i < toks.length; i++) {
         const t = toks[i];
         if (!t) continue;
-        if (t === '--') break;
         if (t.startsWith('-')) {
-          if (FORBIDDEN_NODE_PRELOAD_FLAG_RE.test(t)) return false;
+          if (!ALLOWED_TRUSTED_NODE_FLAGS.has(t)) return false;
           continue;
         }
         scriptIdx = i;
@@ -417,7 +415,7 @@ export function isStrictlyTrustedGovernanceCommand(cmdStr, workspaceDir = '') {
       const scriptArgs = toks.slice(scriptIdx + 1);
       if (!isTrustedGovernanceScriptPath(scriptTok, workspaceDir)) return false;
       const scriptBase = basename(scriptTok.replace(/\\/g, '/')).toLowerCase();
-      if (scriptBase === 'studio-engine.mjs') {
+      if (scriptBase === 'studio-engine.mjs' || scriptBase === 'studio-session-start-hook.mjs') {
         sawTrusted = true;
         continue;
       }

@@ -675,7 +675,9 @@ export function evaluateStopGate(payload, opts = {}) {
   const validProofsForDesk = [...platProofs.map((r) => r.diskProof), ...robotProofs.map((r) => r.fullProof)].filter(
     (p) => p?.ok === true && p?.doc,
   );
+  const prevDeskSchema = Number(state.desktopBaselineSchema || 0);
   const deskWl = verifyDesktopDeliveryWhitelist(state, validProofsForDesk);
+  const deskMigrated = Number(state.desktopBaselineSchema || 0) !== prevDeskSchema;
   if (!deskWl.ok) {
     const names = deskWl.unexpectedFiles.map((f) => f.name).join(', ');
     blockers.push(
@@ -759,7 +761,10 @@ export function evaluateStopGate(payload, opts = {}) {
     deskWl.ok
   ) {
     const cp = safeReadJson(cpPath, null);
-    if (cp?.blockedByHuman === true && statSync(cpPath).mtimeMs >= reqFresh - 1500) return {};
+    if (cp?.blockedByHuman === true && statSync(cpPath).mtimeMs >= reqFresh - 1500) {
+      if (deskMigrated) saveGateState(sp, state);
+      return {};
+    }
   }
 
   const affectedPlats = computeRequiredPlatforms(ws, profile, state, fp, contractInfo?.contract || null);

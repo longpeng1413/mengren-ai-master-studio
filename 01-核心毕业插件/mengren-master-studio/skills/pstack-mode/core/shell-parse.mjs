@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const NODE_VALUED_FLAGS = new Set([
   '-r',
@@ -858,33 +860,146 @@ export function unwrapSubshellCommands(cmd, depth = 0, opts = {}) {
   return out;
 }
 
-export function isTrustedNodeToolSegment(head, unquotedSeg) {
-  if (head.firstWord !== 'node' || SHELL_REDIRECT_RE.test(unquotedSeg) || UNQUOTED_SHELL_META_RE.test(unquotedSeg)) {
+const THIS_SHELL_PARSE_DIR = dirname(fileURLToPath(import.meta.url));
+const ALLOWED_TRUSTED_NODE_FLAGS = new Set(['--no-warnings']);
+const SHELL_NODE_OPTIONS_RE = /(?:^|[\s;|&"'`$:(\[])NODE_OPTIONS(?:\s*=|[\s;|&"'\])]|$)/i;
+const TRUSTED_SYNTHETIC_PATH_RE =
+  /(?:^|[\\/])(?:\.gemini[\\/]config[\\/](?:plugins[\\/]mengren-master-studio|tools)|\.claude[\\/]tools|\.cursor[\\/]tools|mengren-master-studio|01-核心毕业插件|02-全局自动化配套层)[\\/]/i;
+
+function realpathSafeLocal(p) {
+  try {
+    return realpathSync.native ? realpathSync.native(p) : realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+function isInsideTrustedGovernanceDir(fileReal, dirAbs) {
+  if (!fileReal || !dirAbs || !existsSync(dirAbs)) return false;
+  const dirReal = realpathSafeLocal(dirAbs);
+  const fNorm = fileReal.replace(/\\/g, '/');
+  const dNorm = dirReal.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (process.platform === 'win32') {
+    const fl = fNorm.toLowerCase();
+    const dl = dNorm.toLowerCase();
+    return fl === dl || fl.startsWith(`${dl}/`);
+  }
+  return fNorm === dNorm || fNorm.startsWith(`${dNorm}/`);
+}
+
+function collectTrustedNodeDirs() {
+  const geminiDir = process.env.STUDIO_GEMINI_DIR || join(homedir(), '.gemini');
+  const geminiCfg = process.env.STUDIO_GEMINI_CONFIG_DIR || join(geminiDir, 'config');
+  const dirs = [
+    join(geminiCfg, 'plugins', 'mengren-master-studio'),
+    join(geminiCfg, 'tools'),
+    join(homedir(), '.claude', 'tools'),
+    join(homedir(), '.cursor', 'tools'),
+    resolve(THIS_SHELL_PARSE_DIR, '..'),
+  ];
+  let cur = resolve(THIS_SHELL_PARSE_DIR, '..');
+  for (let depth = 0; depth < 6; depth++) {
+    const srcPlugin = join(cur, '01-核心毕业插件', 'mengren-master-studio');
+    const srcTools = join(cur, '02-全局自动化配套层', 'tools');
+    if (existsSync(srcPlugin) && existsSync(srcTools)) {
+      dirs.push(srcPlugin, srcTools);
+      break;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  const extra = String(process.env.STUDIO_TRUSTED_GOVERNANCE_DIRS || '').trim();
+  if (extra) {
+    for (const part of extra.split(process.platform === 'win32' ? ';' : ':')) {
+      if (part.trim()) dirs.push(resolve(part.trim()));
+    }
+  }
+  return [...new Set(dirs.map((d) => resolve(d)))];
+}
+
+function verifyTrustedNodeScriptPath(scriptTok, workspaceDir = '') {
+  if (!scriptTok || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(scriptTok)) return false;
+  if (/(?:^|[\\/])(?:tmp|temp|sandbox|scratch)[\\/]/i.test(scriptTok)) return false;
+  const baseDir = workspaceDir ? resolve(workspaceDir) : process.cwd();
+  const abs = isAbsolute(scriptTok) ? resolve(scriptTok) : resolve(baseDir, scriptTok);
+  if (existsSync(abs)) {
+    const realScript = realpathSafeLocal(abs);
+    const envEngine = String(process.env.STUDIO_ENGINE_SCRIPT || '').trim();
+    if (envEngine && existsSync(envEngine)) {
+      const envReal = realpathSafeLocal(resolve(envEngine));
+      if (
+        process.platform === 'win32'
+          ? realScript.toLowerCase() === envReal.toLowerCase()
+          : realScript === envReal
+      ) {
+        return true;
+      }
+    }
+    return collectTrustedNodeDirs().some((dir) => isInsideTrustedGovernanceDir(realScript, dir));
+  }
+  return TRUSTED_SYNTHETIC_PATH_RE.test(scriptTok);
+}
+
+export function isTrustedNodeToolSegment(head, unquotedSeg, workspaceDir = '') {
+  if (
+    (head.firstWord !== 'node' && head.firstWord !== 'nodejs') ||
+    SHELL_REDIRECT_RE.test(unquotedSeg) ||
+    UNQUOTED_SHELL_META_RE.test(unquotedSeg) ||
+    SHELL_NODE_OPTIONS_RE.test(head.envPart || '') ||
+    SHELL_NODE_OPTIONS_RE.test(unquotedSeg || '')
+  ) {
     return false;
   }
-  const tokens = head.argsRest.trim().match(/"[^"]*"|'[^']*'|\S+/g) || [];
-  for (const rawTok of tokens) {
-    const tok = rawTok.replace(/^["']|["']$/g, '');
-    if (tok === '-e' || tok === '--eval' || tok === '-p' || tok === '--print') return false;
-    if (tok.startsWith('-')) continue;
-    return /(?:^|[\\/])(?:studio-engine|studio-delivery-gate-hook)\.mjs$/i.test(tok);
+  const tokens = tokenizeShellWords(head.argsRest);
+  let scriptIdx = -1;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    if (tok.startsWith('-')) {
+      if (!ALLOWED_TRUSTED_NODE_FLAGS.has(tok)) return false;
+      continue;
+    }
+    scriptIdx = i;
+    break;
+  }
+  if (scriptIdx === -1) return false;
+  const scriptTok = tokens[scriptIdx];
+  const scriptArgs = tokens.slice(scriptIdx + 1);
+  const scriptBase = basename(scriptTok.replace(/\\/g, '/')).toLowerCase();
+  if (!verifyTrustedNodeScriptPath(scriptTok, workspaceDir)) return false;
+  if (scriptBase === 'studio-engine.mjs' || scriptBase === 'studio-session-start-hook.mjs') return true;
+  if (scriptBase === 'studio-delivery-gate-hook.mjs') {
+    return scriptArgs.includes('--run-verified') || scriptArgs.some((a) => a === '--event' || a.startsWith('--event='));
+  }
+  if (scriptBase === 'studio-project-bootstrap.mjs') {
+    return scriptArgs.includes('--init') || scriptArgs.includes('--upgrade');
   }
   return false;
 }
 
 export function isTrustedInstallerSegment(head, unquotedSeg) {
-  if (SHELL_REDIRECT_RE.test(unquotedSeg) || UNQUOTED_SHELL_META_RE.test(unquotedSeg)) return false;
+  if (
+    SHELL_REDIRECT_RE.test(unquotedSeg) ||
+    UNQUOTED_SHELL_META_RE.test(unquotedSeg) ||
+    SHELL_NODE_OPTIONS_RE.test(head.envPart || '') ||
+    SHELL_NODE_OPTIONS_RE.test(unquotedSeg || '')
+  ) {
+    return false;
+  }
   if (head.firstWord === 'npm' || head.firstWord === 'pnpm' || head.firstWord === 'yarn') {
     return /^(?:run\s+)?(?:install:studio|install:core|install:multi(?::all)?|update|uninstall:studio|uninstall:multi|rollback)(?:\s|$)/i.test(
       head.argsRest.trim(),
     );
   }
-  if (head.firstWord === 'node') {
-    const tokens = head.argsRest.trim().match(/"[^"]*"|'[^']*'|\S+/g) || [];
-    for (const rawTok of tokens) {
-      const tok = rawTok.replace(/^["']|["']$/g, '');
-      if (tok === '-e' || tok === '--eval' || tok === '-p' || tok === '--print') return false;
-      if (tok.startsWith('-')) continue;
+  if (head.firstWord === 'node' || head.firstWord === 'nodejs') {
+    const tokens = tokenizeShellWords(head.argsRest);
+    for (const tok of tokens) {
+      if (!tok) continue;
+      if (tok.startsWith('-')) {
+        if (!ALLOWED_TRUSTED_NODE_FLAGS.has(tok)) return false;
+        continue;
+      }
       return /(?:^|[\\/])scripts[\\/](?:install|install-universal|update|uninstall)\.mjs$/i.test(tok);
     }
   }
@@ -902,7 +1017,9 @@ function classifyProtectedTarget(rawTarget, { allowDirDelete = false } = {}) {
     return 'SHELL_TAMPER_GATE_EVIDENCE';
   }
   if (GLOBAL_HOOK_SHELL_RE.test(val)) return 'SHELL_TAMPER_GLOBAL_HOOKS';
-  if (allowDirDelete && STUDIO_PROJECT_PATH_RE.test(val)) return 'SHELL_DELETE_STUDIO_PROJECT';
+  if (STUDIO_PROJECT_PATH_RE.test(val)) {
+    return allowDirDelete ? 'SHELL_DELETE_STUDIO_PROJECT' : 'SHELL_TAMPER_STUDIO_PROJECT';
+  }
   return null;
 }
 
@@ -1592,9 +1709,10 @@ function extractShellWriteCommandTargets(head, segWithoutRedir, vars) {
   return positionals;
 }
 
-export function detectShellProtectedWriteTamper(cmdStr) {
+export function detectShellProtectedWriteTamper(cmdStr, opts = {}) {
   const raw = String(cmdStr || '').trim();
   if (!raw) return { tampered: false };
+  const workspaceDir = typeof opts?.workspaceDir === 'string' ? opts.workspaceDir : '';
 
   const leafSegments = unwrapSubshellCommands(raw, 0, { leafOnly: true });
   const vars = collectShellAssignments(leafSegments);
@@ -1605,7 +1723,7 @@ export function detectShellProtectedWriteTamper(cmdStr) {
       ? `${head.firstWord} ${stripQuotedText(head.argsRest)}`.trim()
       : stripQuotedText(seg);
 
-    if (isTrustedNodeToolSegment(head, unquotedSeg)) continue;
+    if (isTrustedNodeToolSegment(head, unquotedSeg, workspaceDir)) continue;
 
     const expandedSeg = resolveShellVars(seg, vars);
     const isTrustedInst = isTrustedInstallerSegment(head, unquotedSeg);

@@ -344,18 +344,22 @@ export function hasValidGlobalDeliveryPreToolUse(hooksDoc) {
   if (!Array.isArray(entries) || entries.length === 0) return false;
   return entries.some((entry) => {
     const matcher = typeof entry?.matcher === 'string' ? entry.matcher.trim() : '';
+    const stripped = matcher.replace(/^\^+/, '').replace(/\$+$/, '').replace(/^\(([\s\S]*)\)$/, '$1');
     const coversRunCommand =
       matcher === '*' ||
       matcher === '.*' ||
-      matcher
+      stripped === '.*' ||
+      stripped
         .split('|')
-        .map((s) => s.trim())
+        .map((s) => s.trim().replace(/^[\^(]+/, '').replace(/[\$)]+$/, ''))
         .includes('run_command');
     if (!coversRunCommand) return false;
     const hookItems = Array.isArray(entry?.hooks) ? entry.hooks : [entry];
     return hookItems.some((h) => {
       const cmd = typeof h?.command === 'string' ? h.command.trim() : '';
-      return /studio-delivery-gate-hook\.mjs/i.test(cmd) && /--event(?:=|\s+)pre-tool(?:\s|$|["'])/i.test(cmd);
+      if (!cmd || /[|&;><`#\r\n]|\$\(/.test(cmd)) return false;
+      const isNodeInvoke = /^(?:"[^"]*node(?:\.exe)?"|'[^']*node(?:\.exe)?'|node(?:\.exe)?)\s+/i.test(cmd);
+      return isNodeInvoke && /studio-delivery-gate-hook\.mjs(?:\s|["'])/i.test(cmd) && /--event(?:=|\s+)pre-tool(?:\s|$|["'])/i.test(cmd);
     });
   });
 }

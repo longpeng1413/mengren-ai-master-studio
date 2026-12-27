@@ -6,6 +6,19 @@ import { resolveSnapshotBaseDir } from './audit-snapshot.mjs';
 
 const TOKEN_CHECK_CACHE = new Map();
 const TOKEN_CACHE_TTL_MS = 10 * 60 * 1000;
+const NEGATIVE_CACHE_TTL_MS = 60 * 1000;
+
+function isCacheEntryFresh(entry, now = Date.now()) {
+  if (!isPlainObject(entry) || !isPlainObject(entry.result)) return false;
+  const at = Number(entry.at || 0);
+  if (at <= 0) return false;
+  const ttl = Number.isFinite(Number(entry.ttlMs)) && Number(entry.ttlMs) > 0
+    ? Number(entry.ttlMs)
+    : entry.result.checked === false
+      ? NEGATIVE_CACHE_TTL_MS
+      : TOKEN_CACHE_TTL_MS;
+  return now - at < ttl;
+}
 
 function resolveRemoteTrustCachePath() {
   const baseDir = resolveSnapshotBaseDir();
@@ -19,9 +32,7 @@ function readDiskRemoteTrustCacheEntry(cacheKey) {
     const doc = safeReadJson(cachePath, null);
     if (!isPlainObject(doc)) return null;
     const entry = doc[cacheKey];
-    if (!isPlainObject(entry) || !isPlainObject(entry.result)) return null;
-    const at = Number(entry.at || 0);
-    if (at <= 0 || Date.now() - at >= TOKEN_CACHE_TTL_MS) return null;
+    if (!isCacheEntryFresh(entry)) return null;
     return entry;
   } catch {
     return null;
@@ -35,13 +46,21 @@ function writeDiskRemoteTrustCacheEntry(cacheKey, result) {
     const next = isPlainObject(doc) ? { ...doc } : {};
     const now = Date.now();
     for (const [k, v] of Object.entries(next)) {
-      if (!isPlainObject(v) || now - Number(v.at || 0) >= TOKEN_CACHE_TTL_MS) {
+      if (!isCacheEntryFresh(v, now)) {
         delete next[k];
       }
     }
-    next[cacheKey] = { at: now, result };
+    const existing = next[cacheKey];
+    if (result?.checked === false && isCacheEntryFresh(existing, now) && existing.result?.checked === true) {
+      return existing;
+    }
+    const ttlMs = result?.checked === false ? NEGATIVE_CACHE_TTL_MS : TOKEN_CACHE_TTL_MS;
+    next[cacheKey] = { at: now, ttlMs, result };
     atomicWriteJson(cachePath, next);
-  } catch {}
+    return next[cacheKey];
+  } catch {
+    return null;
+  }
 }
 
 function evaluateMockTokenInfo(rawMock) {
@@ -143,7 +162,7 @@ export function readCachedRemoteTokenTrust(workspaceDir, remoteInfo = null) {
   }
   const cacheKey = `${info.owner}/${info.repo}`.toLowerCase();
   const mem = TOKEN_CHECK_CACHE.get(cacheKey);
-  if (mem && Date.now() - mem.at < TOKEN_CACHE_TTL_MS) return mem.result;
+  if (isCacheEntryFresh(mem)) return mem.result;
   const disk = readDiskRemoteTrustCacheEntry(cacheKey);
   if (disk) {
     TOKEN_CHECK_CACHE.set(cacheKey, disk);
@@ -171,7 +190,7 @@ export function inspectRemoteTokenPermissions(workspaceDir, remoteInfo = null) {
 
   const cacheKey = `${info.owner}/${info.repo}`.toLowerCase();
   const cached = TOKEN_CHECK_CACHE.get(cacheKey);
-  if (cached && Date.now() - cached.at < TOKEN_CACHE_TTL_MS) return cached.result;
+  if (isCacheEntryFresh(cached)) return cached.result;
   const diskCached = readDiskRemoteTrustCacheEntry(cacheKey);
   if (diskCached) {
     TOKEN_CHECK_CACHE.set(cacheKey, diskCached);
@@ -209,6 +228,20 @@ export function inspectRemoteTokenPermissions(workspaceDir, remoteInfo = null) {
         try {
           enforceAdmins = JSON.parse(bpRes.stdout.trim()).enforceAdmins === true;
         } catch {}
+      } else if (!isAdmin) {
+        const brRes = spawnSync(
+          'gh',
+          ['api', `repos/${info.owner}/${info.repo}/branches/${branch}`, '--jq', '.protected'],
+          {
+            encoding: 'utf8',
+            timeout: 1500,
+            windowsHide: true,
+          },
+        );
+        if (brRes.status === 0 && String(brRes.stdout || '').trim() === 'true') {
+          protectedBranch = true;
+          enforceAdmins = true;
+        }
       }
       const issues = [];
       if (isAdmin) issues.push('当前 gh 令牌具备仓库管理员权限(admin=true)');
@@ -229,9 +262,10 @@ export function inspectRemoteTokenPermissions(workspaceDir, remoteInfo = null) {
     }
   } catch {}
 
-  TOKEN_CHECK_CACHE.set(cacheKey, { at: Date.now(), result });
-  writeDiskRemoteTrustCacheEntry(cacheKey, result);
-  return result;
+  const persisted = writeDiskRemoteTrustCacheEntry(cacheKey, result);
+  const ttlMs = result.checked === false ? NEGATIVE_CACHE_TTL_MS : TOKEN_CACHE_TTL_MS;
+  TOKEN_CHECK_CACHE.set(cacheKey, persisted || { at: Date.now(), ttlMs, result });
+  return persisted?.result || result;
 }
 
 function formatYamlStepCommand(labelPrefix, rawCmd) {

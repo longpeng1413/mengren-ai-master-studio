@@ -22,7 +22,7 @@ import {
   sha256Text,
 } from './fs-safety.mjs';
 import { CANONICAL_SUBAGENT_ROLES, recordGateDecisionEvent } from './collab-ledger.mjs';
-import { extractEarlyStopIdentity, spawnCommandCrossPlatform } from './shell-parse.mjs';
+import { extractEarlyStopIdentity, spawnCommandCrossPlatform, tokenizeShellWords } from './shell-parse.mjs';
 import { isBuildGeneratedPath } from './fingerprint.mjs';
 import { detectProjectRealPlatforms, detectRealPlatformFromPath } from './surface.mjs';
 import {
@@ -2248,6 +2248,7 @@ export function updateSessionHealthAndMaybeWriteHandoff({
 }
 
 const WEAK_RECOVER_BIN_RE = /^(?:true|:|echo|printf|write-output|rem|exit)$/i;
+const UNSAFE_RECOVER_META_RE = /[|&;><`\r\n\0]|\$\(/;
 
 export function recoverCorruptStudioState({ workspaceDir, confirmOwner = '', verifyCmd = '', verifyArgs = [] } = {}) {
   const root = resolve(workspaceDir || process.cwd());
@@ -2261,7 +2262,6 @@ export function recoverCorruptStudioState({ workspaceDir, confirmOwner = '', ver
   }
 
   const trimmedCmd = String(verifyCmd || '').trim();
-  const cmdBase = basename(trimmedCmd.replace(/^["']|["']$/g, '')).replace(/\.(?:exe|cmd|bat)$/i, '');
   if (!trimmedCmd) {
     return {
       ok: false,
@@ -2269,15 +2269,37 @@ export function recoverCorruptStudioState({ workspaceDir, confirmOwner = '', ver
       reason: 'recover-state 必须通过 --cmd 指定并真实跑通项目验收/测试命令后才允许重置受损或篡改状态',
     };
   }
+  let execBin = trimmedCmd;
+  let execArgs = Array.isArray(verifyArgs) ? [...verifyArgs] : [];
+  if (execArgs.length === 0 && /\s/.test(trimmedCmd) && !existsSync(trimmedCmd)) {
+    if (UNSAFE_RECOVER_META_RE.test(trimmedCmd)) {
+      return {
+        ok: false,
+        code: 'RECOVER_UNSAFE_SHELL_CMD',
+        reason: 'recover-state 拒绝包含 Shell 管道/连接符/重定向/命令替换的 --cmd，请传入单一可执行命令与参数',
+      };
+    }
+    const toks = tokenizeShellWords(trimmedCmd);
+    if (toks.length === 0) {
+      return {
+        ok: false,
+        code: 'RECOVER_VERIFY_CMD_REQUIRED',
+        reason: 'recover-state 必须通过 --cmd 指定并真实跑通项目验收/测试命令后才允许重置受损或篡改状态',
+      };
+    }
+    execBin = toks[0];
+    execArgs = toks.slice(1);
+  }
+  const cmdBase = basename(execBin.replace(/^["']|["']$/g, '')).replace(/\.(?:exe|cmd|bat)$/i, '');
   if (WEAK_RECOVER_BIN_RE.test(cmdBase)) {
     return {
       ok: false,
       code: 'RECOVER_WEAK_VERIFY_CMD',
-      reason: `recover-state 拒绝空壳命令 (${trimmedCmd})，必须执行真实测试或全功能验收机器人`,
+      reason: `recover-state 拒绝空壳命令 (${execBin})，必须执行真实测试或全功能验收机器人`,
     };
   }
 
-  const run = spawnCommandCrossPlatform(trimmedCmd, Array.isArray(verifyArgs) ? verifyArgs : [], {
+  const run = spawnCommandCrossPlatform(execBin, execArgs, {
     cwd: root,
     encoding: 'utf8',
     windowsHide: true,
@@ -2360,7 +2382,7 @@ export function recoverCorruptStudioState({ workspaceDir, confirmOwner = '', ver
       message: `老板确认说明: ${scrubText(reason)}\n归档文件: ${archived.join(', ') || '(无)'}`,
       decision: `recover-state 恢复完成 (${scrubText(reason)})`,
       diff: archived.join(', ') || '-',
-      verificationCmd: [trimmedCmd, ...(Array.isArray(verifyArgs) ? verifyArgs : [])].join(' '),
+      verificationCmd: [execBin, ...execArgs].join(' '),
       result: 'RECOVERED',
       conclusion: 'RECOVERED',
     });

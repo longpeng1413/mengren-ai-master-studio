@@ -684,6 +684,27 @@ test('S2-9: A1 桌面基线热升级迁移 0 误杀既有 .lnk，同时拦截本
     const wlSameVerBackdated = snapMod.verifyDesktopDeliveryWhitelist(legacyState, [], deskDir);
     assert.equal(wlSameVerBackdated.ok, false, '同版本基线(schema=2)必须严格按哈希差分拦截 cp -p/Copy-Item 保留旧时间戳的偷放文件');
     assert.ok(wlSameVerBackdated.unexpectedFiles.some((f) => f.name === 'cp-p-backdated.exe'));
+    rmSync(backdatedPath, { force: true });
+
+    const missingBaselineRogue = join(deskDir, 'missing-base-new.exe');
+    writeFileSync(missingBaselineRogue, 'NEW_WHEN_BASELINE_NULL');
+    utimesSync(missingBaselineRogue, rogueTs, rogueTs);
+    const nullBaseState = {
+      cycleStartAt: sessionStart,
+      codeMutatedAt: sessionStart + 100,
+      desktopBaselineSchema: 0,
+      desktopBaselineExecutables: null,
+    };
+    const wlNullBase = snapMod.verifyDesktopDeliveryWhitelist(nullBaseState, [], deskDir);
+    assert.equal(wlNullBase.checked, true, '活跃改码窗口内缺失桌面基线时仍必须执行基于 sessionFloorMs 的白名单核验');
+    assert.equal(wlNullBase.ok, false, '活跃改码窗口缺失基线时必须拦截本轮新增未验证产物');
+    assert.deepEqual(
+      wlNullBase.unexpectedFiles.map((f) => f.name),
+      ['missing-base-new.exe'],
+      '缺失基线迁移仅拦截新产物，不得误杀既有老 .lnk',
+    );
+    assert.equal(nullBaseState.desktopBaselineSchema, 2);
+    rmSync(missingBaselineRogue, { force: true });
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }
@@ -740,6 +761,40 @@ test('S2-10: Blocker-1 SNAPSHOT_TAMPER 独立枚举禁止自动解锁 + patch �
     assert.equal(rv2.ok, true, JSON.stringify(rv2));
     assert.equal(receiptMod.readCircuitBreakerStatus(ws).tripped, true, 'SNAPSHOT_TAMPER 熔断禁止借重跑 --run-verified 自动解锁');
 
+    const recUnsafe = spawnSync(
+      process.execPath,
+      [
+        ENGINE_SCRIPT,
+        'recover-state',
+        '--project',
+        ws,
+        '--confirm-owner',
+        '老板授权测试拒绝含管道与命令连接的恢复指令',
+        '--cmd',
+        'node scripts/full-accept-robot.mjs && echo evil',
+      ],
+      { encoding: 'utf8', env: { ...process.env, STUDIO_GATE_STATE_DIR: stateDir } },
+    );
+    assert.notEqual(recUnsafe.status, 0, 'recover-state 必须拒绝带 && 注入的单串 --cmd');
+    assert.ok(recUnsafe.stdout.includes('RECOVER_UNSAFE_SHELL_CMD'));
+
+    const recWeak = spawnSync(
+      process.execPath,
+      [
+        ENGINE_SCRIPT,
+        'recover-state',
+        '--project',
+        ws,
+        '--confirm-owner',
+        '老板授权测试拒绝空壳恢复命令',
+        '--cmd',
+        'echo ok',
+      ],
+      { encoding: 'utf8', env: { ...process.env, STUDIO_GATE_STATE_DIR: stateDir } },
+    );
+    assert.notEqual(recWeak.status, 0, 'recover-state 必须拒绝空壳单串 --cmd "echo ok"');
+    assert.ok(recWeak.stdout.includes('RECOVER_WEAK_VERIFY_CMD'));
+
     const recOk = spawnSync(
       process.execPath,
       [
@@ -750,13 +805,11 @@ test('S2-10: Blocker-1 SNAPSHOT_TAMPER 独立枚举禁止自动解锁 + patch �
         '--confirm-owner',
         '老板授权清理已核实的快照误熔断并重建信任基线',
         '--cmd',
-        process.execPath,
-        '--arg',
-        'scripts/full-accept-robot.mjs',
+        `"${process.execPath}" scripts/full-accept-robot.mjs`,
       ],
       { encoding: 'utf8', env: { ...process.env, STUDIO_GATE_STATE_DIR: stateDir } },
     );
-    assert.equal(recOk.status, 0, `recover-state 必须成功清理有效签名 SNAPSHOT_TAMPER 熔断: ${recOk.stdout}\n${recOk.stderr}`);
+    assert.equal(recOk.status, 0, `recover-state 必须支持安全单串 --cmd 并清理有效签名 SNAPSHOT_TAMPER 熔断: ${recOk.stdout}\n${recOk.stderr}`);
     assert.equal(receiptMod.readCircuitBreakerStatus(ws).tripped, false, 'recover-state 必须归档有效签名的 gate-circuit-breaker.json');
     assert.equal(snapMod.verifyGovernanceCoreSnapshot(ws).ok, true, 'recover-state 后信任快照必须重建为一致状态');
     const stAfterRec = blockerCircuit.loadGateState(sp, ws);
@@ -799,10 +852,16 @@ test('S2-11: Blocker-2 治理写路径统一刷新快照 + Major-3 isStrictlyTru
     writeFileSync(join(ws, 'tmp', 'studio-engine.mjs'), 'console.log("fake");\n');
     writeFileSync(join(ws, 'tmp', 'evil.mjs'), 'console.log("evil");\n');
 
+    const sessionHookScript = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-session-start-hook.mjs');
     assert.equal(
       postTool.isStrictlyTrustedGovernanceCommand(`node "${BOOTSTRAP}" --upgrade "${ws}"`, ws),
       true,
       '真实可信路径下的 studio-project-bootstrap.mjs --upgrade 必须被信任',
+    );
+    assert.equal(
+      postTool.isStrictlyTrustedGovernanceCommand(`node "${ENGINE_SCRIPT}" gc --project "${ws}" ; node "${sessionHookScript}"`, ws),
+      true,
+      '可信 studio-engine.mjs gc 串联可信只读 studio-session-start-hook.mjs 不得误判非受信任触发 SNAPSHOT_TAMPER',
     );
     for (const bypassCmd of [
       `node ./tmp/studio-engine.mjs gc --project "${ws}"`,
@@ -812,6 +871,9 @@ test('S2-11: Blocker-2 治理写路径统一刷新快照 + Major-3 isStrictlyTru
       `node --require=./tmp/evil.mjs "${ENGINE_SCRIPT}" gc --project "${ws}"`,
       `node --loader ./tmp/evil.mjs "${ENGINE_SCRIPT}" gc --project "${ws}"`,
       `node --experimental-loader=./tmp/evil.mjs "${ENGINE_SCRIPT}" gc --project "${ws}"`,
+      `node --run=evil "${ENGINE_SCRIPT}" gc --project "${ws}"`,
+      `node --env-file=./tmp/evil.env "${ENGINE_SCRIPT}" gc --project "${ws}"`,
+      `node --conditions=evil "${ENGINE_SCRIPT}" gc --project "${ws}"`,
       `NODE_OPTIONS="--require ./tmp/evil.mjs" node "${ENGINE_SCRIPT}" gc --project "${ws}"`,
       `$env:NODE_OPTIONS="--import ./tmp/evil.mjs"; node "${ENGINE_SCRIPT}" gc --project "${ws}"`,
       `node "${BOOTSTRAP}" --verify "${ws}"`,
@@ -821,6 +883,18 @@ test('S2-11: Blocker-2 治理写路径统一刷新快照 + Major-3 isStrictlyTru
         false,
         `绕过变体绝不可被信任: ${bypassCmd}`,
       );
+    }
+
+    const shellParseMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'shell-parse.mjs')).href);
+    for (const shellBypass of [
+      `node --import=./tmp/evil.mjs "${ENGINE_SCRIPT}" --arg "writeFileSync('.audit/gate-circuit-breaker.json')"`,
+      `node --run=evil "${ENGINE_SCRIPT}" --arg "writeFileSync('.audit/gate-circuit-breaker.json')"`,
+      `node ./tmp/studio-engine.mjs --arg "writeFileSync('.audit/gate-circuit-breaker.json')"`,
+      `Set-Content .agents/studio-project.json '{"trustModel":{"remoteCiEnforced":true}}'`,
+      `echo '{}' > .agents/studio-project.json`,
+    ]) {
+      const t = shellParseMod.detectShellProtectedWriteTamper(shellBypass, { workspaceDir: ws });
+      assert.equal(t.tampered, true, `shell-parse 必须拦截预加载/伪路径/Shell覆写 studio-project.json 绕过: ${shellBypass}`);
     }
   } finally {
     if (prevState === undefined) delete process.env.STUDIO_GATE_STATE_DIR;
@@ -863,6 +937,22 @@ test('S2-12: Major-2 磁盘缓存 + Nit-1 mock/YAML 转义 + Major-4 并发保�
     assert.equal(fromDiskCache.ok, false);
     assert.equal(fromDiskCache.protectedBranch, false);
 
+    // Verify transient failure (checked: false) cannot overwrite an unexpired checked: true cache entry
+    const wsUnreach = makeCliProject(sb, 'cache-preserve');
+    spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/example-org/preserve-repo.git'], { cwd: wsUnreach });
+    const cacheFile = join(stateDir, 'remote-trust-cache.json');
+    const curCache = JSON.parse(readFileSync(cacheFile, 'utf8'));
+    curCache['example-org/preserve-repo'] = {
+      at: Date.now(),
+      ttlMs: 10 * 60 * 1000,
+      result: { checked: true, ok: false, admin: true, protectedBranch: false, enforceAdmins: false, warning: '🔴 admin cached' },
+    };
+    writeFileSync(cacheFile, JSON.stringify(curCache));
+    const preserved = trustMod.readCachedRemoteTokenTrust(wsUnreach);
+    assert.equal(preserved?.checked, true);
+    assert.equal(preserved?.ok, false);
+    assert.equal(preserved?.admin, true);
+
     const yamlOut = trustMod.generateCiWorkflowYaml(
       { commands: { test: ['npm run test:unit -- "a:b"'], fullAccept: ['npm run verify:accept'] } },
       ws,
@@ -888,6 +978,13 @@ test('S2-12: Major-2 磁盘缓存 + Nit-1 mock/YAML 转义 + Major-4 并发保�
     const profPath = join(ws, '.agents', 'studio-project.json');
     const origProf = JSON.parse(readFileSync(profPath, 'utf8'));
     origProf.profiles = ['chart-kline'];
+    origProf.commands = {
+      ...(origProf.commands || {}),
+      robot: {
+        all: ['node scripts/full-accept-robot.mjs'],
+        desktop: ['node scripts/full-accept-robot.mjs'],
+      },
+    };
     origProf.trustModel = { mode: 'remote_ci', hasRemote: true, remoteHost: 'github', remoteCiEnforced: false };
     writeFileSync(profPath, JSON.stringify(origProf, null, 2) + '\n');
 
@@ -917,8 +1014,23 @@ test('S2-12: Major-2 磁盘缓存 + Nit-1 mock/YAML 转义 + Major-4 并发保�
         tool: 'edit_file',
       },
       {
+        label: 'enable remoteCiEnforced via Antigravity capital Edits/Target/Replacement',
+        args: { Path: profPath, Edits: [{ Target: '"remoteCiEnforced": false', Replacement: '"remoteCiEnforced": true' }] },
+        tool: 'edit_file',
+      },
+      {
+        label: 'corrupt JSON via edit_file',
+        args: { Path: profPath, Target: '"schema": 1', Replacement: '"schema": BROKEN_JSON' },
+        tool: 'edit_file',
+      },
+      {
         label: 'set visualInspectionPolicy advisory',
         args: { Path: profPath, Content: JSON.stringify({ ...origProf, visualInspectionPolicy: 'advisory' }) },
+        tool: 'write_file',
+      },
+      {
+        label: 'set visualInspectionPolicy disabled',
+        args: { Path: profPath, Content: JSON.stringify({ ...origProf, visualInspectionPolicy: 'disabled' }) },
         tool: 'write_file',
       },
       {
@@ -927,9 +1039,30 @@ test('S2-12: Major-2 磁盘缓存 + Nit-1 mock/YAML 转义 + Major-4 并发保�
         tool: 'write_file',
       },
       {
+        label: 'swap existing chart-kline profile with dummy',
+        args: { Path: profPath, Content: JSON.stringify({ ...origProf, profiles: ['dummy'] }) },
+        tool: 'write_file',
+      },
+      {
         label: 'strip existing commands.robot',
         args: { Path: profPath, Content: JSON.stringify({ ...origProf, commands: { ...origProf.commands, robot: {}, fullAccept: [] } }) },
         tool: 'write_file',
+      },
+      {
+        label: 'strip single platform robot entry while keeping all',
+        args: {
+          Path: profPath,
+          Content: JSON.stringify({
+            ...origProf,
+            commands: { ...origProf.commands, robot: { ...(origProf.commands?.robot || {}), desktop: [] } },
+          }),
+        },
+        tool: 'write_file',
+      },
+      {
+        label: 'overwrite studio-project.json via PowerShell Set-Content',
+        args: { CommandLine: 'Set-Content .agents/studio-project.json "{\\"trustModel\\":{\\"remoteCiEnforced\\":true}}"' },
+        tool: 'run_command',
       },
     ];
     for (const mut of denyMutations) {

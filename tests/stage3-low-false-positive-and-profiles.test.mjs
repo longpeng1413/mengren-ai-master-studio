@@ -743,6 +743,33 @@ test('S3-8: Blocker-3 动态多 Profile 注册表 + 3 处退化回归（deltaBar
     );
     assert.equal(cliRun.status, 1, 'Nit-4: studio-engine audit-qa-report 必须支持 --profile 与 --min-items-baseline');
 
+    const genericMinBaselineAud = qaAuditor.auditQaReport({
+      reports: [
+        {
+          ok: true,
+          verdict: 'PASS',
+          platform: 'cli',
+          runtimeEvidence: { processLaunched: true },
+          scenarios: [
+            {
+              name: 'generic paginated table',
+              ok: true,
+              plannedPans: 2,
+              trace: [
+                { loadedCount: 10, delta: 10, offset: 1, atStart: false },
+                { loadedCount: 10, delta: 0, offset: 1, reachedStart: true },
+              ],
+            },
+          ],
+        },
+      ],
+      options: { minItemsBaseline: 50 },
+    });
+    assert.equal(genericMinBaselineAud.ok, false, 'Nit-4: 未启用领域 Profile 的通用项目也必须生效 --min-items-baseline');
+    assert.ok(
+      genericMinBaselineAud.violations.some((v) => v.code === 'STALLED_OR_TAIL_DEAD' && v.subcode === 'EARLY_UNDERFILL_BOUNDARY'),
+    );
+
     const bundle = profilesMod.resolveActiveProfiles({
       options: { profiles: ['chart-kline', 'custom-test-prof'] },
       extraProfiles: [

@@ -97,7 +97,7 @@ export function classifyFileLayer(relPosix, profile = null) {
     return { layer: 'ignored', platform: null };
   }
 
-  if (rel.startsWith('.agents/')) {
+  if (segs[0] === '.agents') {
     return { layer: 'test_script', platform: classifyTestScriptPlatform(rel) };
   }
 

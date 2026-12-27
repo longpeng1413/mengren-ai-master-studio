@@ -1,3 +1,4 @@
+* text=auto eol=lf
 01-核心毕业插件/** text eol=lf
 *.mjs text eol=lf
 *.json text eol=lf
@@ -5,4 +6,6 @@
 *.html text eol=lf
 *.svg text eol=lf
 *.txt text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
 *.bat text eol=crlf

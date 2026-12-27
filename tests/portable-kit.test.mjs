@@ -761,3 +761,25 @@ test('14. 语音脑暴对齐 + 全自动群聊直播/常驻决策账本 + 宿主
     assert.ok(!/C:\\Users\\Administrator/i.test(content), `${label} 不得含本机绝对路径`);
   }
 });
+
+test('13. 跨平台行尾锁定：.gitattributes 兜底 * text=auto eol=lf + *.bat crlf，确保全新 Windows/Linux 克隆 SHA-256 零漂移', () => {
+  const gitattrs = readFileSync(join(KIT_ROOT, '.gitattributes'), 'utf8');
+  assert.match(gitattrs, /^\*\s+text=auto\s+eol=lf\s*$/m, '.gitattributes 必须以 * text=auto eol=lf 兜底全部非批处理文本文件');
+  assert.match(gitattrs, /^\*\.bat\s+text\s+eol=crlf\s*$/m, '.gitattributes 必须锁定 *.bat 为 CRLF');
+
+  const lsRes = spawnSync('git', ['-c', 'core.quotepath=false', 'ls-files'], {
+    cwd: KIT_ROOT,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(lsRes.status, 0, lsRes.stderr);
+  const tracked = lsRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const badCrlf = [];
+  for (const rel of tracked) {
+    if (/\.bat$/i.test(rel)) continue;
+    const abs = join(KIT_ROOT, ...rel.split('/'));
+    if (!existsSync(abs)) continue;
+    if (readFileSync(abs).includes(13)) badCrlf.push(rel);
+  }
+  assert.deepEqual(badCrlf, [], `非 .bat 受跟踪文件不得包含 CRLF（否则跨机 autocrlf 克隆必炸 PACKAGE-SHA256SUMS）: ${badCrlf.join(', ')}`);
+});

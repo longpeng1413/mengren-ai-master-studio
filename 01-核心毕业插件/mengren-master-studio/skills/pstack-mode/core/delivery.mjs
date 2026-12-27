@@ -29,6 +29,7 @@ import {
 } from './fs-safety.mjs';
 import { appendManualLessonCard } from './lessons.mjs';
 import { writeProtectedAuditFile } from './audit-snapshot.mjs';
+import { verifyReceiptSignature } from './receipt.mjs';
 import {
   auditQaReport,
   classifyAcceptanceCommand,
@@ -82,11 +83,7 @@ const APP_PLAT_ALIAS = {
   server: 'server',
   backend: 'server',
 };
-const PRIVATE_BUNDLE_RES = [
-  /(?:^|\/)mengren\/private(?:\/|$)/i,
-  /(?:^|\/)private-signing(?:\/|$)/i,
-  /(?:^|\/)(?:\.ssh|\.gnupg)(?:\/|$)/i,
-];
+const PRIVATE_BUNDLE_RES = [/(?:^|\/)private-signing(?:\/|$)/i, /(?:^|\/)(?:\.ssh|\.gnupg)(?:\/|$)/i];
 const NOOP_CMD_RE = /^(?:(?:cmd|powershell|pwsh|bash|sh)(?:\.exe)?\s+.*?)?(?:echo|printf|true|:)\b|^\s*exit\s+0\s*$/i;
 const REAL_ROBOT_SIGNAL_RE =
   /\b(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?|fork|fetch|http|https|net\.|assert|expect|playwright|puppeteer|chromium|cdp|adb|uiautomator|readFile|writeFile|readdir|statSync|existsSync|webdriver|tauri|electron|Invoke-RestMethod|Start-Process|pytest|flutter)\b/i;
@@ -371,9 +368,9 @@ export function auditOrBootstrapVerifySkill({
       robotReadiness,
     });
   }
-  const skillText = readFileSync(skillMdPath, 'utf8');
-  const recEntry = /Entry:\s*`([^`]+)`/.exec(skillText)?.[1]?.trim() || '';
-  const recSub = /ActiveSubcommand:\s*`([^`]+)`/.exec(skillText)?.[1]?.trim() || '';
+  const raw = readFileSync(skillMdPath, 'utf8');
+  const recEntry = /Entry:\s*`([^`]+)`/.exec(raw)?.[1]?.trim() || '';
+  const recSub = /ActiveSubcommand:\s*`([^`]+)`/.exec(raw)?.[1]?.trim() || '';
   const drifts = [
     recEntry && recEntry !== 'node --test' && !existsSync(join(root, recEntry)) && `ENTRY_PATH_MISSING:${recEntry}`,
     entry && recEntry && recEntry !== 'node --test' && recEntry !== entry && `ENTRY_CHANGED:${recEntry}->${entry}`,
@@ -392,29 +389,24 @@ export function auditOrBootstrapVerifySkill({
   if (updated) {
     const ne = entry || recEntry;
     const ns = expectedSubcommand || recSub || '--help';
-    writeFileSync(
-      skillMdPath,
-      skillText
-        .replace(/Entry:\s*`[^`]+`/, `Entry: \`${ne}\``)
-        .replace(/ActiveSubcommand:\s*`[^`]+`/, `ActiveSubcommand: \`${ns}\``),
-      'utf8',
-    );
-    if (existsSync(featureMapPath))
-      writeFileSync(
-        featureMapPath,
-        readFileSync(featureMapPath, 'utf8')
-          .replace(/核心入口文件:\s*`[^`]+`/, `核心入口文件: \`${ne}\``)
-          .replace(/当前验证子命令:\s*`[^`]+`/, `当前验证子命令: \`${ns}\``),
-        'utf8',
-      );
-    if (existsSync(helperScriptAbs))
-      writeFileSync(
-        helperScriptAbs,
-        readFileSync(helperScriptAbs, 'utf8')
-          .replace(/const entry = .*?;/, `const entry = ${JSON.stringify(ne)};`)
-          .replace(/const sub = .*?;/, `const sub = ${JSON.stringify(ns)};`),
-        'utf8',
-      );
+    const patch = (p, reps) => {
+      if (!existsSync(p)) return;
+      let t = readFileSync(p, 'utf8');
+      for (const [re, rep] of reps) t = t.replace(re, rep);
+      writeFileSync(p, t, 'utf8');
+    };
+    patch(skillMdPath, [
+      [/Entry:\s*`[^`]+`/, `Entry: \`${ne}\``],
+      [/ActiveSubcommand:\s*`[^`]+`/, `ActiveSubcommand: \`${ns}\``],
+    ]);
+    patch(featureMapPath, [
+      [/核心入口文件:\s*`[^`]+`/, `核心入口文件: \`${ne}\``],
+      [/当前验证子命令:\s*`[^`]+`/, `当前验证子命令: \`${ns}\``],
+    ]);
+    patch(helperScriptAbs, [
+      [/const entry = .*?;/, `const entry = ${JSON.stringify(ne)};`],
+      [/const sub = .*?;/, `const sub = ${JSON.stringify(ns)};`],
+    ]);
   }
   const sa = scanFakeGreenScripts ? scanVerifyScriptsForFakeGreen({ projectDir: root, scriptPaths }) : null;
   const base = {
@@ -1040,7 +1032,18 @@ export function verifyDeclaredEntrypoints({
       });
       continue;
     }
-    if (e.scriptRelPath && (testBlob.includes(e.scriptRelPath) || testBlob.includes(basename(e.scriptRelPath)))) {
+    const cleanTestBody = stripTestNoise(testBlob);
+    const epRelEsc = e.scriptRelPath ? e.scriptRelPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+    const epBaseEsc = e.scriptRelPath ? basename(e.scriptRelPath).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+    const epInvokedInTest = Boolean(
+      e.scriptRelPath &&
+      new RegExp(
+        `(?:\\b(?:import|require|spawn(?:Sync)?|execFile(?:Sync)?|exec(?:Sync)?|fork)\\b[^\\n;]{0,160}${epBaseEsc}|['"\`](?:[^'"\`\\r\\n]*[\\\\/])?${epRelEsc}['"\`])`,
+        'i',
+      ).test(cleanTestBody) &&
+      /\b(?:import|require|spawn(?:Sync)?|execFile(?:Sync)?|exec(?:Sync)?|fork)\b/.test(cleanTestBody),
+    );
+    if (epInvokedInTest) {
       rec(null, {
         entryId: e.id,
         rawSpec: e.rawSpec,
@@ -1533,6 +1536,27 @@ function clauseRelatesToEntrypoint(req, declaredEps) {
   return /(?:入口|命令行|\bcli\b|正常退出|执行命令|运行脚本|entrypoint)/i.test(cl);
 }
 
+function hasNonTrivialBusinessAssertion(blob) {
+  const importsLocalOrRuns =
+    /(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"`]\.\.?\/|\b(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?|fork)\s*\(/.test(
+      blob,
+    );
+  if (!importsLocalOrRuns) return false;
+  const cleaned = blob
+    .replace(
+      /\bassert\.(?:deep(?:Strict)?Equal|equal|strictEqual)\s*\(\s*(?:\d+|true|false|null|undefined|['"`][^'"`]*['"`])\s*,\s*(?:\d+|true|false|null|undefined|['"`][^'"`]*['"`])\s*\)/g,
+      '',
+    )
+    .replace(/\bassert\.ok\s*\(\s*(?:true|1|['"`][^'"`]+['"`])\s*\)/g, '')
+    .replace(
+      /\bexpect\s*\(\s*(?:\d+|true|false|null|undefined|['"`][^'"`]*['"`])\s*\)\.to(?:Be|Equal|StrictEqual)\s*\(\s*(?:\d+|true|false|null|undefined|['"`][^'"`]*['"`])\s*\)/g,
+      '',
+    );
+  return /\bassert\.(?:deep(?:Strict)?Equal|equal|strictEqual|throws|rejects|ok|match|notEqual|notStrictEqual)\s*\(|\bexpect\s*\(/.test(
+    cleaned,
+  );
+}
+
 function checkNodeClause(req, passedCases, testSources) {
   if (!passedCases.length) return false;
   const blob = testSources.map(stripTestNoise).join('\n');
@@ -1561,7 +1585,7 @@ function checkNodeClause(req, passedCases, testSources) {
         return it.length >= 2 && new Set(it).size < it.length;
       }) || (blob.match(/\bassert\.(?:deep(?:Strict)?Equal|equal|strictEqual)\s*\(/g) || []).length >= 2
     );
-  return /\bassert\.(?:deep(?:Strict)?Equal|equal|strictEqual|throws|rejects|ok|match)\s*\(|\bexpect\s*\(/.test(blob);
+  return hasNonTrivialBusinessAssertion(blob);
 }
 
 function checkPlatCovered(plat, passDoc, testSources, artifacts, expProof) {
@@ -1707,6 +1731,11 @@ export function evaluateTaskDelivery({
   if (!existsSync(passPath))
     return fail('DELIVERY_MISSING_VERIFY_PASS', `缺少冻结验证通过记录 (.audit/verify-pass-${taskId}.json)`);
   const passDoc = JSON.parse(readFileSync(passPath, 'utf8'));
+  if (!verifyReceiptSignature(passDoc, root))
+    return fail(
+      'DELIVERY_VERIFY_PASS_SIGNATURE_INVALID',
+      `冻结验证通过记录 (.audit/verify-pass-${taskId}.json) 缺少有效签名或已被篡改`,
+    );
   if (passDoc.invalidatedByLaterFailure || passDoc.ok !== true)
     return fail('DELIVERY_INVALIDATED_BY_LATEST_FAILURE', '最新验证未通过，旧合格废止', {
       latestFailureCode: passDoc.invalidatedCode || 'VERIFY_FAILED',
@@ -1750,9 +1779,9 @@ export function evaluateTaskDelivery({
       actualRevision: passDoc.contractRevision || 1,
     });
   const curContractSha = ci.jsonPath ? sha256File(ci.jsonPath) : null;
-  if (passDoc.contractSha256 && curContractSha && passDoc.contractSha256 !== curContractSha)
-    return fail('DELIVERY_CONTRACT_TAMPERED_OR_DRIFTED', '合同文件在冻结验证后被篡改或发生未登记漂移', {
-      expectedContractSha256: passDoc.contractSha256,
+  if (!curContractSha || !passDoc.contractSha256 || passDoc.contractSha256 !== curContractSha)
+    return fail('DELIVERY_CONTRACT_TAMPERED_OR_DRIFTED', '合同文件缺少 SHA-256 绑定或在冻结验证后被篡改/漂移', {
+      expectedContractSha256: passDoc.contractSha256 || null,
       actualContractSha256: curContractSha,
     });
   const mScan = collectMandatoryRegressionEntries(root, auditDir, curHashes);

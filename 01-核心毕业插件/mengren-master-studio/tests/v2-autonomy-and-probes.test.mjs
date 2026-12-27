@@ -33,7 +33,6 @@ import {
 } from '../skills/pstack-mode/core/blocker-circuit.mjs';
 import {
   inspectValidRuntimeProofOnDisk,
-  writeVerifiedRuntimeReceipt,
 } from '../skills/pstack-mode/core/receipt.mjs';
 import {
   evaluatePostToolGate,

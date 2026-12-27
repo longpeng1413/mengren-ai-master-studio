@@ -5,7 +5,8 @@ import { realpathSafe, resolveModeRoot as resolveModeRootShared } from './studio
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const guardMod = await import(
-  pathToFileURL(join(resolveModeRootShared(THIS_DIR, join('core', 'danger-guard.mjs')), 'core', 'danger-guard.mjs')).href
+  pathToFileURL(join(resolveModeRootShared(THIS_DIR, join('core', 'danger-guard.mjs')), 'core', 'danger-guard.mjs'))
+    .href
 );
 
 export const { SHELL_EXPLICIT_WRITE_RE, evaluateDangerCommand, evaluateStudioGuard, formatHostGuardOutput } = guardMod;
@@ -31,9 +32,13 @@ if (isMainEntry(import.meta.url)) {
     process.exit(2);
   }
   let raw = '';
-  try { raw = readFileSync(0, 'utf8'); } catch {}
+  try {
+    raw = readFileSync(0, 'utf8');
+  } catch {}
   let parsed = {};
-  try { parsed = raw.trim() ? JSON.parse(raw) : {}; } catch {}
+  try {
+    parsed = raw.trim() ? JSON.parse(raw) : {};
+  } catch {}
   const host = parseHostArg(process.argv.slice(2));
   const out = formatHostGuardOutput(evaluateStudioGuard(parsed), host);
   process.stdout.write(JSON.stringify(out) + '\n');

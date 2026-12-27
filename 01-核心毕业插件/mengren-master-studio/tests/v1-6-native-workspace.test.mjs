@@ -19,10 +19,24 @@ import {
   loadAllowedIgnoredTestRules,
   loadAndVerifyRequirementBindingManifest,
   matchesAllowedIgnoredTest,
+  parseTestRunnerOutput,
   scanTestFileSourceMarkers,
-  selectSandboxCopyFileSet,
   splitClausesRespectingBrackets,
 } from '../skills/pstack-mode/scripts/studio-engine.mjs';
+
+function detectRealCargoBin() {
+  const candidates = [
+    'cargo',
+    join(
+      process.env.USERPROFILE || process.env.HOME || '',
+      '.cargo',
+      'bin',
+      process.platform === 'win32' ? 'cargo.exe' : 'cargo',
+    ),
+  ].filter(Boolean);
+  return candidates.find((b) => spawnSync(b, ['--version'], { encoding: 'utf8', windowsHide: true }).status === 0) || null;
+}
+const REAL_CARGO_BIN = detectRealCargoBin();
 
 const PLUGIN_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const ENGINE_SCRIPT = join(PLUGIN_ROOT, 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs');
@@ -259,6 +273,16 @@ describe('v1.6.0 Native Multi-End & Cargo Workspace Governance Gates (1A~1F)', (
 
       const rsTestPath = join(sb, 'crates', 'voice_offline', 'tests', 'voice_test.rs');
       writeFileSync(
+        join(sb, 'Cargo.toml'),
+        '[workspace]\nmembers = ["crates/voice_offline"]\nresolver = "2"\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(sb, 'crates', 'voice_offline', 'Cargo.toml'),
+        '[package]\nname = "voice_offline"\nversion = "0.1.0"\nedition = "2021"\n',
+        'utf8',
+      );
+      writeFileSync(
         join(sb, 'crates', 'voice_offline', 'src', 'lib.rs'),
         'pub fn decode_audio(ms: i32) -> i32 { ms * 2 }\n',
         'utf8',
@@ -266,6 +290,7 @@ describe('v1.6.0 Native Multi-End & Cargo Workspace Governance Gates (1A~1F)', (
       writeFileSync(
         rsTestPath,
         [
+          'use voice_offline::decode_audio;',
           '#[test]',
           'fn decode_audio_returns_double() {',
           '    assert_eq!(decode_audio(10), 20);',
@@ -284,87 +309,73 @@ describe('v1.6.0 Native Multi-End & Cargo Workspace Governance Gates (1A~1F)', (
       assert.deepEqual(scanned.ignoredCases, ['bench_heavy_model_decode']);
       assert.equal(scanned.unattributedIgnoreCount, 0);
 
-      const mockCargoRunner = join(sb, 'mock-cargo.mjs');
-      writeFileSync(
-        mockCargoRunner,
-        [
-          'const mode = process.argv[2] || "ok";',
-          'if (mode === "ok") {',
-          '  console.log("running 2 tests");',
-          '  console.log("test voice_offline::decode_audio_returns_double ... ok");',
-          '  console.log("test voice_offline::bench_heavy_model_decode ... ignored");',
-          '  console.log("test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s");',
-          '} else if (mode === "hidden") {',
-          '  console.log("running 3 tests");',
-          '  console.log("test voice_offline::decode_audio_returns_double ... ok");',
-          '  console.log("test voice_offline::bench_heavy_model_decode ... ignored");',
-          '  console.log("test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.01s");',
-          '} else if (mode === "rogue") {',
-          '  console.log("running 2 tests");',
-          '  console.log("test voice_offline::decode_audio_returns_double ... ok");',
-          '  console.log("test voice_offline::rogue_skipped_case ... ignored");',
-          '  console.log("test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s");',
-          '}',
-          '',
-        ].join('\n'),
-        'utf8',
-      );
-
-      const taskId = 'v16-ignore-ok';
-      generateOnePageContract({
-        projectDir: sb,
-        taskId,
-        plainRequest: '修复 decode_audio 输入 10 返回 20',
+      // N7: ordinary node script printing fake cargo stdout must NOT be classified as cargo runner
+      const fakeParsed = parseTestRunnerOutput({
+        cmd: process.execPath,
+        args: ['mock-cargo.mjs', 'ok'],
+        stdout: 'running 2 tests\ntest voice_offline::decode_audio_returns_double ... ok\ntest result: ok. 1 passed; 0 failed; 1 ignored;\n',
+        exitCode: 0,
       });
+      assert.equal(fakeParsed.runnerKind, 'none');
 
-      const hiddenRes = freezeAndVerifyCandidate({
-        projectDir: sb,
-        taskId,
-        verifyCmd: process.execPath,
-        verifyArgs: [mockCargoRunner, 'hidden', 'crates/voice_offline/tests/voice_test.rs'],
+      // Pure cargo parser tests for hidden & rogue ignores
+      const hiddenParsed = parseTestRunnerOutput({
+        cmd: 'cargo',
+        args: ['test'],
+        stdout: 'running 3 tests\ntest voice_offline::decode_audio_returns_double ... ok\ntest voice_offline::bench_heavy_model_decode ... ignored\ntest result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.01s\n',
+        exitCode: 0,
       });
-      assert.equal(hiddenRes.ok, false);
-      assert.equal(hiddenRes.code, 'VERIFY_SKIPPED_OR_TODO_REJECTED');
-      assert.equal(hiddenRes.hiddenRuntimeSkipCount, 1);
+      assert.equal(hiddenParsed.runnerKind, 'cargo');
+      assert.equal(hiddenParsed.skipCount, 2);
+      assert.equal(hiddenParsed.skippedCases.length, 1);
 
-      const rogueRes = freezeAndVerifyCandidate({
-        projectDir: sb,
-        taskId,
-        verifyCmd: process.execPath,
-        verifyArgs: [mockCargoRunner, 'rogue', 'crates/voice_offline/tests/voice_test.rs'],
+      const rogueParsed = parseTestRunnerOutput({
+        cmd: 'cargo',
+        args: ['test'],
+        stdout: 'running 2 tests\ntest voice_offline::decode_audio_returns_double ... ok\ntest voice_offline::rogue_skipped_case ... ignored\ntest result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s\n',
+        exitCode: 0,
       });
-      assert.equal(rogueRes.ok, false);
-      assert.equal(rogueRes.code, 'VERIFY_SKIPPED_OR_TODO_REJECTED');
-      assert.deepEqual(rogueRes.unexpectedRuntimeSkips, ['voice_offline::rogue_skipped_case']);
+      assert.deepEqual(rogueParsed.skippedCases, ['voice_offline::rogue_skipped_case']);
 
-      const okRes = freezeAndVerifyCandidate({
-        projectDir: sb,
-        taskId,
-        verifyCmd: process.execPath,
-        verifyArgs: [mockCargoRunner, 'ok', 'crates/voice_offline/tests/voice_test.rs'],
-      });
-      assert.equal(okRes.ok, true, JSON.stringify(okRes));
-      assert.equal(okRes.testSummary.unexpectedSkipCount, 0);
-      assert.ok(okRes.testSummary.allowedIgnoredCases.includes('bench_heavy_model_decode'));
+      if (REAL_CARGO_BIN) {
+        spawnSync(REAL_CARGO_BIN, ['generate-lockfile', '--offline'], { cwd: sb, encoding: 'utf8', windowsHide: true });
+        const taskId = 'v16-ignore-ok';
+        generateOnePageContract({
+          projectDir: sb,
+          taskId,
+          plainRequest: '修复 decode_audio 输入 10 返回 20',
+        });
 
-      const deliv = evaluateTaskDelivery({ projectDir: sb, taskId });
-      assert.equal(deliv.ok, true, JSON.stringify(deliv));
-      assert.equal(deliv.code, 'DELIVERY_QUALIFIED');
+        const okRes = freezeAndVerifyCandidate({
+          projectDir: sb,
+          taskId,
+          verifyCmd: REAL_CARGO_BIN,
+          verifyArgs: ['test', '--offline', '--locked', '-p', 'voice_offline'],
+        });
+        assert.equal(okRes.ok, true, JSON.stringify(okRes));
+        assert.equal(okRes.testSummary.runnerKind, 'cargo');
+        assert.equal(okRes.testSummary.unexpectedSkipCount, 0);
+        assert.ok(okRes.testSummary.allowedIgnoredCases.includes('bench_heavy_model_decode'));
 
-      writeFileSync(
-        rsTestPath,
-        '#[test]\n#[ignore]\nfn unwhitelisted_skip() { assert_eq!(1, 1); }\n#[test]\nfn decode_audio_returns_double() { assert_eq!(decode_audio(10), 20); }\n',
-        'utf8',
-      );
-      const staticBlocked = freezeAndVerifyCandidate({
-        projectDir: sb,
-        taskId,
-        verifyCmd: process.execPath,
-        verifyArgs: [mockCargoRunner, 'ok', 'crates/voice_offline/tests/voice_test.rs'],
-      });
-      assert.equal(staticBlocked.ok, false);
-      assert.equal(staticBlocked.code, 'VERIFY_SKIPPED_OR_TODO_REJECTED');
-      assert.ok(staticBlocked.unexpectedStaticIgnores.some((x) => x.endsWith('unwhitelisted_skip')));
+        const deliv = evaluateTaskDelivery({ projectDir: sb, taskId });
+        assert.equal(deliv.ok, true, JSON.stringify(deliv));
+        assert.equal(deliv.code, 'DELIVERY_QUALIFIED');
+
+        writeFileSync(
+          rsTestPath,
+          'use voice_offline::decode_audio;\n#[test]\n#[ignore]\nfn unwhitelisted_skip() { assert_eq!(1, 1); }\n#[test]\nfn decode_audio_returns_double() { assert_eq!(decode_audio(10), 20); }\n',
+          'utf8',
+        );
+        const staticBlocked = freezeAndVerifyCandidate({
+          projectDir: sb,
+          taskId,
+          verifyCmd: REAL_CARGO_BIN,
+          verifyArgs: ['test', '--offline', '--locked', '-p', 'voice_offline'],
+        });
+        assert.equal(staticBlocked.ok, false);
+        assert.equal(staticBlocked.code, 'VERIFY_SKIPPED_OR_TODO_REJECTED');
+        assert.ok(staticBlocked.unexpectedStaticIgnores.some((x) => x.endsWith('unwhitelisted_skip')));
+      }
 
       writeFileSync(rsTestPath, '#[ignore]\nconst NOT_A_FN: i32 = 1;\n', 'utf8');
       const unattr = scanTestFileSourceMarkers(rsTestPath);
@@ -411,19 +422,6 @@ describe('v1.6.0 Native Multi-End & Cargo Workspace Governance Gates (1A~1F)', (
       const frozen = collectProjectSourceHashes(sb);
       assert.ok(Object.keys(frozen).length > 1050);
 
-      const copyPlan = selectSandboxCopyFileSet({
-        root: sb,
-        frozenFiles: frozen,
-        focusRelPaths: ['src/clean.mjs', 'tests/clean.test.mjs'],
-        maxFiles: 1000,
-      });
-      assert.equal(copyPlan.focused, true);
-      assert.ok(copyPlan.files.length <= 1000);
-      assert.ok(copyPlan.files.includes('src/clean.mjs'));
-      assert.ok(copyPlan.files.includes('src/helper.mjs'));
-      assert.ok(copyPlan.files.includes('tests/clean.test.mjs'));
-      assert.ok(copyPlan.files.includes('package.json'));
-
       const taskId = 'v16-large-repo';
       generateOnePageContract({
         projectDir: sb,
@@ -461,10 +459,26 @@ describe('v1.6.0 Native Multi-End & Cargo Workspace Governance Gates (1A~1F)', (
       mkdirSync(join(sb, '.audit'), { recursive: true });
 
       const rsTest = join(sb, 'crates', 'ime_demo', 'tests', 'ime_test.rs');
-      writeFileSync(join(sb, 'crates', 'ime_demo', 'src', 'lib.rs'), 'pub fn commit_text(s: &str) -> &str { s }\n', 'utf8');
+      writeFileSync(
+        join(sb, 'Cargo.toml'),
+        '[workspace]\nmembers = ["crates/ime_demo"]\nresolver = "2"\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(sb, 'crates', 'ime_demo', 'Cargo.toml'),
+        '[package]\nname = "ime_demo"\nversion = "0.1.0"\nedition = "2021"\n',
+        'utf8',
+      );
+      writeFileSync(
+        join(sb, 'crates', 'ime_demo', 'src', 'lib.rs'),
+        'pub fn commit_text(s: &str) -> &str { if s.is_empty() { panic!("empty"); } s }\n',
+        'utf8',
+      );
       writeFileSync(
         rsTest,
         [
+          'use ime_demo::commit_text;',
+          'fn assert_ime_committed(a: &str, b: &str) { assert_eq!(a, b); }',
           '#[test]',
           'fn test_enhanced_macros() {',
           '    let res = commit_text("hello");',
@@ -481,19 +495,12 @@ describe('v1.6.0 Native Multi-End & Cargo Workspace Governance Gates (1A~1F)', (
         ].join('\n'),
         'utf8',
       );
-      const mockRunner = join(sb, 'mock-rust.mjs');
-      writeFileSync(
-        mockRunner,
-        [
-          'console.log("running 2 tests");',
-          'console.log("test test_enhanced_macros ... ok");',
-          'console.log("test test_invalid_panics ... ok");',
-          'console.log("test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s");',
-          '',
-        ].join('\n'),
-        'utf8',
-      );
 
+      if (!REAL_CARGO_BIN) {
+        return;
+      }
+
+      spawnSync(REAL_CARGO_BIN, ['generate-lockfile', '--offline'], { cwd: sb, encoding: 'utf8', windowsHide: true });
       const nativeTaskId = 'v16-native-clean-01';
       generateOnePageContract({
         projectDir: sb,
@@ -503,8 +510,8 @@ describe('v1.6.0 Native Multi-End & Cargo Workspace Governance Gates (1A~1F)', (
       const nativeVerify = freezeAndVerifyCandidate({
         projectDir: sb,
         taskId: nativeTaskId,
-        verifyCmd: process.execPath,
-        verifyArgs: [mockRunner, 'crates/ime_demo/tests/ime_test.rs'],
+        verifyCmd: REAL_CARGO_BIN,
+        verifyArgs: ['test', '--offline', '--locked', '-p', 'ime_demo'],
       });
       assert.equal(nativeVerify.ok, true, JSON.stringify(nativeVerify));
       const nativeDelivery = evaluateTaskDelivery({ projectDir: sb, taskId: nativeTaskId });
@@ -522,8 +529,8 @@ describe('v1.6.0 Native Multi-End & Cargo Workspace Governance Gates (1A~1F)', (
       const verify = freezeAndVerifyCandidate({
         projectDir: sb,
         taskId,
-        verifyCmd: process.execPath,
-        verifyArgs: [mockRunner, 'crates/ime_demo/tests/ime_test.rs'],
+        verifyCmd: REAL_CARGO_BIN,
+        verifyArgs: ['test', '--offline', '--locked', '-p', 'ime_demo'],
       });
       assert.equal(verify.ok, true, JSON.stringify(verify));
 

@@ -11,7 +11,7 @@ import { classifyBuildOrReleaseCommand } from '../skills/pstack-mode/core/robot-
 import { detectShellProtectedWriteTamper, extractEarlyStopIdentity } from '../skills/pstack-mode/core/shell-parse.mjs';
 import {
   readCircuitBreakerStatus,
-  writeSignedCircuitBreaker,
+  tripSignedCircuitBreaker as writeSignedCircuitBreaker,
 } from '../skills/pstack-mode/core/receipt.mjs';
 import {
   checkEarlyStopBeforeRun,

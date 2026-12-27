@@ -88,13 +88,17 @@ function realpathSafe(p) {
 }
 
 function normLower(p) {
-  return String(p || '').replace(/\\/g, '/').toLowerCase();
+  return String(p || '')
+    .replace(/\\/g, '/')
+    .toLowerCase();
 }
 
 function validateSafeSubpath(root, relPath) {
   const rootAbs = resolve(root);
   const rootReal = realpathSafe(rootAbs);
-  const normRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const normRel = String(relPath || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
   if (!normRel || normRel.includes('..') || isAbsolute(relPath)) {
     return { allowed: false, reason: 'INVALID_OR_OUTSIDE_PATH', exists: false, abs: null };
   }
@@ -128,7 +132,13 @@ function validateSafeSubpath(root, relPath) {
     const realCur = realpathSafe(curAbs);
     const realCurNorm = normLower(realCur);
     if (FORBIDDEN_PATH_RE.test(realCurNorm) || realCurNorm.split('/').some((s) => BUILT_IN_PRIVATE_DIR_NAMES.has(s))) {
-      return { allowed: false, reason: 'REALPATH_TARGETS_EXCLUDED_PRIVATE_PATH', blockedSegment: curRel, exists: false, abs };
+      return {
+        allowed: false,
+        reason: 'REALPATH_TARGETS_EXCLUDED_PRIVATE_PATH',
+        blockedSegment: curRel,
+        exists: false,
+        abs,
+      };
     }
     const expectedReal = resolve(rootReal, curRel);
     const realRelFromRoot = relative(rootReal, realCur).replace(/\\/g, '/');
@@ -202,7 +212,8 @@ export function inspectLatestCheckpoint(root) {
     ) {
       return {
         state: 'corrupt',
-        summary: '[Checkpoint Corrupt] .audit/checkpoints/latest.json 缺少关键字段(taskId/phase)，开工前请先核对后再继续',
+        summary:
+          '[Checkpoint Corrupt] .audit/checkpoints/latest.json 缺少关键字段(taskId/phase)，开工前请先核对后再继续',
       };
     }
     const taskId = scrubSummary(cp.taskId, 60);
@@ -364,10 +375,9 @@ export function summarizeWorkspace(ws, opts = {}) {
           const fullSuites = discoverFullAcceptSuites(root, p);
           if (fullSuites.length > 0) suiteText = `；全功能测试机器人(必跑): ${fullSuites.join(' / ')}`;
         }
-        const pendingAlert =
-          baseInfo?.state?.lastRuntimeVerifyFailed
-            ? `；⚠ 上轮真机探针失败(${scrubSummary(baseInfo.state.lastRuntimeVerifyFailure || '', 60)})，未修通前禁止交付`
-            : '';
+        const pendingAlert = baseInfo?.state?.lastRuntimeVerifyFailed
+          ? `；⚠ 上轮真机探针失败(${scrubSummary(baseInfo.state.lastRuntimeVerifyFailure || '', 60)})，未修通前禁止交付`
+          : '';
         let hookErrAlert = '';
         try {
           const errLogPath = join(root, '.audit', 'gate-hook-errors.jsonl');
@@ -376,7 +386,13 @@ export function summarizeWorkspace(ws, opts = {}) {
               .split(/\r?\n/)
               .filter(Boolean)
               .slice(-10)
-              .map((l) => { try { return JSON.parse(l); } catch { return null; } })
+              .map((l) => {
+                try {
+                  return JSON.parse(l);
+                } catch {
+                  return null;
+                }
+              })
               .filter((e) => e && Date.now() - Date.parse(e.at || 0) <= 24 * 60 * 60 * 1000);
             if (recentLines.length > 0) {
               hookErrAlert = `；⚠ 最近 24 小时门禁钩子记录 ${recentLines.length} 次内部异常（详见 .audit/gate-hook-errors.jsonl）`;

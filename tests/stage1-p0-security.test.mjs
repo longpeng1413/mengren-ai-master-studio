@@ -195,11 +195,17 @@ test('P0-2: 停止公开导出签名函数，改用随机密钥文件，拒绝�
     process.env.STUDIO_GATE_SEAL_KEY_FILE = keyFile;
     delete process.env.STUDIO_GATE_SEAL_KEY;
 
-    const k1 = receiptMod.getSealKey(sb);
-    assert.match(k1, /^[0-9a-f]{64}$/i, '随机密钥应为 64 位 hex（32 字节 randomBytes）');
+    assert.equal('getSealKey' in receiptMod, false, 'N4: receipt.mjs 不得公开导出 getSealKey');
+    assert.equal('writeVerifiedRuntimeReceipt' in receiptMod, false, 'N4: receipt.mjs 不得公开导出 writeVerifiedRuntimeReceipt');
+    assert.equal('writeSignedCircuitBreaker' in receiptMod, false, 'N4: receipt.mjs 不得公开导出 writeSignedCircuitBreaker');
+
+    receiptMod.ensureSealKeyFile();
     assert.equal(existsSync(keyFile), true, '应持久化随机密钥文件');
-    const k2 = receiptMod.getSealKey(sb);
-    assert.equal(k1, k2, '同一目录多次读取应复用持久化密钥');
+    const k1 = readFileSync(keyFile, 'utf8').trim();
+    assert.match(k1, /^[0-9a-f]{64}$/i, '随机密钥应为 64 位 hex（32 字节 randomBytes）');
+    receiptMod.ensureSealKeyFile();
+    const k2 = readFileSync(keyFile, 'utf8').trim();
+    assert.equal(k1, k2, '同一目录多次初始化应复用持久化密钥');
 
     let user = 'user';
     try { user = userInfo().username || 'user'; } catch {}
@@ -377,23 +383,40 @@ test('P0-6: Fail-Closed 出错分级拦截（5 变体）+ 指纹为 null 视为�
     const fpGood = { isGit: true, head: 'abc', digest: 'a'.repeat(64), productCodeDigest: 'a'.repeat(64), productDigestByPlatform: { desktop: 'a'.repeat(64) }, testDigestByPlatform: { desktop: 'b'.repeat(64), general: 'b'.repeat(64) } };
     const rp = join(ws, '.audit', 'evidence', 'qa.json');
     mkdirSync(dirname(rp), { recursive: true });
-    writeFileSync(rp, JSON.stringify({ schema: 1, ok: true, verdict: 'PASS', platform: 'desktop', scope: 'full-accept', exitCode: 0, passed: 1, failed: 0, command: 'node scripts/full-accept-robot.mjs', runtimeEvidence: { processLaunched: true }, cases: [{ name: 'c1', status: 'PASS', ok: true, durationMs: 10 }] }));
+    const qaPayload = { schema: 1, ok: true, verdict: 'PASS', platform: 'desktop', scope: 'full-accept', exitCode: 0, passed: 1, failed: 0, command: 'node scripts/full-accept-robot.mjs', runtimeEvidence: { processLaunched: true }, cases: [{ name: 'c1', status: 'PASS', ok: true, durationMs: 10 }] };
+    writeFileSync(rp, JSON.stringify(qaPayload));
     const prevDir = process.env.STUDIO_GATE_STATE_DIR;
+    const prevKey = process.env.STUDIO_GATE_SEAL_KEY;
     process.env.STUDIO_GATE_STATE_DIR = stateDir;
+    process.env.STUDIO_GATE_SEAL_KEY = 'p0-6-test-seal-key-hex';
     try {
-      receiptMod.writeVerifiedRuntimeReceipt({
-        projectDir: ws,
+      const receiptPath = join(ws, '.audit', 'runtime-verify-full-accept-desktop.json');
+      const recObj = {
+        schema: 5,
+        ok: true,
         scope: 'full-accept',
         platform: 'full-accept-desktop',
         coveredPlatforms: ['desktop'],
         surfaceKind: 'cli',
-        ok: true,
         exitCode: 0,
         command: 'node scripts/full-accept-robot.mjs',
         qaReportPaths: [rp],
+        qaReportSha256s: { '.audit/evidence/qa.json': fsSafety.sha256File(rp) },
         qaAudit: { ok: true, violationCount: 0, reportCount: 1 },
-        fp: fpGood,
-      });
+        verifiedAtMs: Date.now(),
+        treeDigest: fpGood.productCodeDigest,
+        layeredDigests: {
+          productCodeDigest: fpGood.productCodeDigest,
+          platformProductDigest: fpGood.productDigestByPlatform.desktop,
+          testScriptDigest: 'b'.repeat(64),
+          platformTestDigest: 'b'.repeat(64),
+          docsDigest: null,
+        },
+      };
+      recObj.integritySig = createHmac('sha256', process.env.STUDIO_GATE_SEAL_KEY)
+        .update(JSON.stringify(receiptMod.canonicalizePayload(recObj)), 'utf8')
+        .digest('hex');
+      writeFileSync(receiptPath, JSON.stringify(recObj, null, 2));
       const proofGood = receiptMod.inspectValidRuntimeProofOnDisk(ws, { platform: 'full-accept-desktop', sinceMs: 0, fp: fpGood, currentTreeDigest: fpGood.productCodeDigest });
       assert.equal(proofGood.ok, true, `正常指纹应通过: ${proofGood.reason}`);
       const proofNull = receiptMod.inspectValidRuntimeProofOnDisk(ws, { platform: 'full-accept-desktop', sinceMs: 0, fp: fpNull, currentTreeDigest: null });
@@ -402,6 +425,8 @@ test('P0-6: Fail-Closed 出错分级拦截（5 变体）+ 指纹为 null 视为�
     } finally {
       if (prevDir === undefined) delete process.env.STUDIO_GATE_STATE_DIR;
       else process.env.STUDIO_GATE_STATE_DIR = prevDir;
+      if (prevKey === undefined) delete process.env.STUDIO_GATE_SEAL_KEY;
+      else process.env.STUDIO_GATE_SEAL_KEY = prevKey;
     }
   } finally {
     rmSync(sb, { recursive: true, force: true });
@@ -508,7 +533,7 @@ test('P0-9: 间接脚本跨目录/熔断态推代码与桌面投放全部拦截�
     assert.equal(runPreHook({ ws, stateDir, cmd: 'node tests/evil.mjs' }).decision, 'deny', 'tests/ 目录下脚本直接执行 git push 必须拦截');
     assert.equal(runPreHook({ ws, stateDir, cmd: `node "${extScript}"` }).decision, 'deny', '工作区外脚本执行 git push 必须拦截');
 
-    receiptMod.writeSignedCircuitBreaker(ws, { trippedAtMs: Date.now(), blockingReasons: ['REDTEAM_CB'] });
+    receiptMod.tripSignedCircuitBreaker(ws, { trippedAtMs: Date.now(), blockingReasons: ['REDTEAM_CB'] });
     const cbIndirect = runPreHook({ ws, stateDir, cmd: 'node rel.mjs' });
     assert.equal(cbIndirect.decision, 'deny', '熔断状态下通过间接脚本执行 git push 必须拦截');
   } finally {

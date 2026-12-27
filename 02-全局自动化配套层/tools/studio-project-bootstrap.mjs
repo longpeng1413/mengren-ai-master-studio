@@ -1,4 +1,14 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -29,7 +39,6 @@ try {
 const NORMALIZED_THIS_DIR = THIS_DIR.replace(/\\/g, '/').toLowerCase();
 const IS_GEMINI_TOOLS_DIR = NORMALIZED_THIS_DIR.endsWith('/.gemini/config/tools');
 const GEMINI_DIR = IS_GEMINI_TOOLS_DIR ? resolve(THIS_DIR, '..', '..') : join(homedir(), '.gemini');
-const GEMINI_CONFIG_DIR = IS_GEMINI_TOOLS_DIR ? resolve(THIS_DIR, '..') : join(GEMINI_DIR, 'config');
 const PORTABLE_ENGINE_PATH_HINT =
   '~/.gemini/config/plugins/mengren-master-studio/skills/pstack-mode/scripts/studio-engine.mjs';
 
@@ -71,7 +80,9 @@ function findRepoBaselineShortId(startDir) {
     const manifest = join(cur, '05-校验清单与安全声明', 'approved-plugin-files-sha256.json');
     if (existsSync(join(cur, '01-核心毕业插件')) && existsSync(manifest)) {
       try {
-        const id = String(JSON.parse(readFileSync(manifest, 'utf8')).shortId || '').trim().toLowerCase();
+        const id = String(JSON.parse(readFileSync(manifest, 'utf8')).shortId || '')
+          .trim()
+          .toLowerCase();
         if (/^[0-9a-f]{12}$/.test(id)) return id;
       } catch {}
     }
@@ -428,9 +439,15 @@ export function parseCargoWorkspaceMembers(root, excludedSensitivePaths = []) {
 function detectGitInfo(root) {
   const gitMarker = join(root, '.git');
   if (!existsSync(gitMarker)) return { isGit: false, branch: null, head: null, dirtyTrackedCount: 0 };
-  const branch = (spawnSync('git', ['-C', root, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).stdout || '').trim();
-  const head = (spawnSync('git', ['-C', root, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout || '').trim();
-  const stOut = (spawnSync('git', ['-C', root, 'status', '--short', '--untracked-files=no'], { encoding: 'utf8' }).stdout || '').trim();
+  const branch = (
+    spawnSync('git', ['-C', root, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).stdout || ''
+  ).trim();
+  const head = (
+    spawnSync('git', ['-C', root, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout || ''
+  ).trim();
+  const stOut = (
+    spawnSync('git', ['-C', root, 'status', '--short', '--untracked-files=no'], { encoding: 'utf8' }).stdout || ''
+  ).trim();
   const dirtyLines = stOut ? stOut.split(/\r?\n/).filter(Boolean) : [];
   return { isGit: true, branch, head, dirtyTrackedCount: dirtyLines.length };
 }
@@ -468,7 +485,10 @@ export function inspectProject(projectDir, overrides = {}) {
   ];
 
   const topAll = readdirSync(root, { withFileTypes: true }).filter(
-    (e) => !e.isSymbolicLink() && !FORBIDDEN_PATH_RE.test(e.name) && !isExcludedOrPrivatePath(root, e.name, excludedSensitivePaths),
+    (e) =>
+      !e.isSymbolicLink() &&
+      !FORBIDDEN_PATH_RE.test(e.name) &&
+      !isExcludedOrPrivatePath(root, e.name, excludedSensitivePaths),
   );
   const topNames = new Set(topAll.map((x) => x.name));
   const top = safeListTop(root, excludedSensitivePaths);
@@ -540,7 +560,9 @@ export function inspectProject(projectDir, overrides = {}) {
           candidateBuildCommands.push(`npm run ${sName}`);
         }
         if (
-          /^(?:verify:(?:accept|full|all|e2e|robot|android|desktop|web|server)(?::\S+)?|robot:(?:desktop|android|mobile|web|server|all|full)|test:(?:e2e|accept|full|all)(?::\S+)?|accept(?::\S+)?|e2e(?::full|:all|:robot|:desktop|:android|:web|:server)?)$/i.test(sName) ||
+          /^(?:verify:(?:accept|full|all|e2e|robot|android|desktop|web|server)(?::\S+)?|robot:(?:desktop|android|mobile|web|server|all|full)|test:(?:e2e|accept|full|all)(?::\S+)?|accept(?::\S+)?|e2e(?::full|:all|:robot|:desktop|:android|:web|:server)?)$/i.test(
+            sName,
+          ) ||
           /e2e-robot|accept-robot/i.test(valStr)
         ) {
           pushFullAcceptByPlat(`npm run ${sName}`, valStr);
@@ -550,7 +572,13 @@ export function inspectProject(projectDir, overrides = {}) {
     } catch {}
   }
 
-  for (const relScript of ['release.sh', 'scripts/release.sh', 'scripts/release.ps1', 'scripts/deploy.sh', 'scripts/deploy-prod.sh']) {
+  for (const relScript of [
+    'release.sh',
+    'scripts/release.sh',
+    'scripts/release.ps1',
+    'scripts/deploy.sh',
+    'scripts/deploy-prod.sh',
+  ]) {
     if (isSafeSubFile(root, relScript, excludedSensitivePaths)) {
       releaseCommands.push(relScript);
     }
@@ -582,14 +610,8 @@ export function inspectProject(projectDir, overrides = {}) {
   if (topNames.has('pubspec.yaml') || (topNames.has('app') && existsSync(join(root, 'app', 'pubspec.yaml')))) {
     techStack.push('Flutter / Dart');
     platforms.push('Desktop', 'Mobile');
-    if (existsSync(join(root, 'scripts', 'flutter.ps1'))) {
-      verifyCommands.push('.\\scripts\\flutter.ps1 analyze');
-      testCommands.push('.\\scripts\\flutter.ps1 test');
-      buildCommands.push('.\\scripts\\flutter.ps1 build windows --release');
-    } else {
-      verifyCommands.push('flutter analyze');
-      testCommands.push('flutter test');
-    }
+    verifyCommands.push('flutter analyze');
+    testCommands.push('flutter test');
     if (existsSync(join(root, 'app', 'lib', 'main.dart'))) entrypoints.push('app/lib/main.dart');
     else if (existsSync(join(root, 'lib', 'main.dart'))) entrypoints.push('lib/main.dart');
   }
@@ -669,7 +691,10 @@ export function inspectProject(projectDir, overrides = {}) {
         root,
         excludedSensitivePaths,
       );
-      if (/com\.android\./i.test(rootGradle) || isSafeSubFile(root, 'app/src/main/AndroidManifest.xml', excludedSensitivePaths)) {
+      if (
+        /com\.android\./i.test(rootGradle) ||
+        isSafeSubFile(root, 'app/src/main/AndroidManifest.xml', excludedSensitivePaths)
+      ) {
         platforms.push('Android');
         techStack.push('Android');
       }
@@ -690,7 +715,9 @@ export function inspectProject(projectDir, overrides = {}) {
       (e) => e.isDirectory() && /^(?:private|private-signing|secrets)$/i.test(e.name),
     )
   ) {
-    sensitiveBoundaries.push('检测到敏感子目录（private / private-signing / secrets），严禁在未授权扫描、快照或外部共享中读取或导出');
+    sensitiveBoundaries.push(
+      '检测到敏感子目录（private / private-signing / secrets），严禁在未授权扫描、快照或外部共享中读取或导出',
+    );
   }
 
   for (const item of top) {
@@ -773,9 +800,20 @@ function normalizeRobotCommandsObject(rawRobot) {
     return out;
   }
   if (typeof rawRobot === 'object') {
-    const alias = { all: 'all', general: 'all', desktop: 'desktop', windows: 'desktop', android: 'android', mobile: 'android', web: 'web', server: 'server' };
+    const alias = {
+      all: 'all',
+      general: 'all',
+      desktop: 'desktop',
+      windows: 'desktop',
+      android: 'android',
+      mobile: 'android',
+      web: 'web',
+      server: 'server',
+    };
     for (const [k, v] of Object.entries(rawRobot)) {
-      const lk = String(k || '').trim().toLowerCase();
+      const lk = String(k || '')
+        .trim()
+        .toLowerCase();
       if (!lk) continue;
       const target = alias[lk] || lk;
       pushItem(v, target);
@@ -793,8 +831,10 @@ function mergeProjectCommands(prevCmds, nextCmds) {
     merged[key] = mergeUniqueStrings(prev[key], next[key]);
   }
 
-  const prevByPlat = prev.fullAcceptByPlatform && typeof prev.fullAcceptByPlatform === 'object' ? prev.fullAcceptByPlatform : {};
-  const nextByPlat = next.fullAcceptByPlatform && typeof next.fullAcceptByPlatform === 'object' ? next.fullAcceptByPlatform : {};
+  const prevByPlat =
+    prev.fullAcceptByPlatform && typeof prev.fullAcceptByPlatform === 'object' ? prev.fullAcceptByPlatform : {};
+  const nextByPlat =
+    next.fullAcceptByPlatform && typeof next.fullAcceptByPlatform === 'object' ? next.fullAcceptByPlatform : {};
   const prevRobot = normalizeRobotCommandsObject(prev.robot);
   const nextRobot = normalizeRobotCommandsObject(next.robot);
 
@@ -837,11 +877,7 @@ function mergeProjectCommands(prevCmds, nextCmds) {
   mergedRobot.all = generalPool;
   merged.fullAcceptByPlatform = mergedByPlat;
   merged.robot = mergedRobot;
-  merged.fullAccept = mergeUniqueStrings(
-    prevFullAccept,
-    mergedRobot.all,
-    ...allPlatKeys.map((k) => mergedRobot[k]),
-  );
+  merged.fullAccept = mergeUniqueStrings(prevFullAccept, mergedRobot.all, ...allPlatKeys.map((k) => mergedRobot[k]));
 
   return merged;
 }
@@ -959,9 +995,7 @@ export function bootstrapProject(projectDir, overrides = {}) {
   const robotPlatEntries = Object.entries(mergedCommands.robot || {})
     .filter(([, list]) => Array.isArray(list) && list.length > 0)
     .map(([plat, list]) => `- **${plat}**：${list.map((c) => `\`${c}\``).join('、')}`);
-  const robotPlatLines = robotPlatEntries.length
-    ? `\n### 检测机器人按端入口\n${robotPlatEntries.join('\n')}\n`
-    : '';
+  const robotPlatLines = robotPlatEntries.length ? `\n### 检测机器人按端入口\n${robotPlatEntries.join('\n')}\n` : '';
   const buildLines = mergedCommands.build.length
     ? mergedCommands.build.map((c) => `- \`${c}\``).join('\n')
     : '- 本项目为脚本/轻量工程，无需单独二进制构建';
@@ -1023,7 +1057,13 @@ ${boundaryLines}
 `;
   const skillMdPath = join(root, primaryVerifySkill.skillMdRel);
   mkdirSync(dirname(skillMdPath), { recursive: true });
-  const skillAction = upsertManagedSection(skillMdPath, managedSkillBlock, fullSkillMd, root, mergedExcludedSensitivePaths);
+  const skillAction = upsertManagedSection(
+    skillMdPath,
+    managedSkillBlock,
+    fullSkillMd,
+    root,
+    mergedExcludedSensitivePaths,
+  );
   actions.push(`${skillAction}:${primaryVerifySkill.skillMdRel}`);
 
   const featureMapPath = join(featDir, 'README.md');
@@ -1066,7 +1106,13 @@ ${MANAGED_START}
 ${managedGovBlock}
 ${MANAGED_END}
 `;
-  const govAction = upsertManagedSection(governanceRulePath, managedGovBlock, fullGovText, root, mergedExcludedSensitivePaths);
+  const govAction = upsertManagedSection(
+    governanceRulePath,
+    managedGovBlock,
+    fullGovText,
+    root,
+    mergedExcludedSensitivePaths,
+  );
   actions.push(`${govAction}:.agents/rules/studio-governance.md`);
 
   const lessonsPath = join(root, '.audit', 'lessons-regression-index.json');
@@ -1141,7 +1187,12 @@ ${(mergedSensitiveBoundaries.length ? mergedSensitiveBoundaries : ['不泄露密
     rootDir: root,
     techStack: mergeUniqueStrings(prevProfile?.techStack, info.techStack),
     platforms: mergeUniqueStrings(prevProfile?.platforms, info.platforms),
-    workspaceMembers: info.workspaceMembers.length > 0 ? info.workspaceMembers : (Array.isArray(prevProfile?.workspaceMembers) ? prevProfile.workspaceMembers : []),
+    workspaceMembers:
+      info.workspaceMembers.length > 0
+        ? info.workspaceMembers
+        : Array.isArray(prevProfile?.workspaceMembers)
+          ? prevProfile.workspaceMembers
+          : [],
     allowedIgnoredTests: mergedAllowedIgnoredTests,
     excludedSensitivePaths: mergedExcludedSensitivePaths,
     ...(mergedProfiles.length > 0 ? { profiles: mergedProfiles } : {}),
@@ -1179,7 +1230,9 @@ ${(mergedSensitiveBoundaries.length ? mergedSensitiveBoundaries : ['不泄露密
       coordinatorLock: 'studio-engine.mjs acquire-lease / release-lease',
       checkpointResume: 'studio-engine.mjs checkpoint / resume',
       preserveConcurrentEdits: true,
-      ...(prevProfile?.multiWindowPolicy && typeof prevProfile.multiWindowPolicy === 'object' ? prevProfile.multiWindowPolicy : {}),
+      ...(prevProfile?.multiWindowPolicy && typeof prevProfile.multiWindowPolicy === 'object'
+        ? prevProfile.multiWindowPolicy
+        : {}),
     },
     toolCompatibility: {
       antigravity: 'active_via_global_plugin_and_dot_agents',
@@ -1187,24 +1240,36 @@ ${(mergedSensitiveBoundaries.length ? mergedSensitiveBoundaries : ['不泄露密
       claudeCode: existsSync(join(root, 'CLAUDE.md'))
         ? 'compatible_via_CLAUDE_md_and_AGENTS_md'
         : 'compatible_via_AGENTS_md_and_local_cli_commands',
-      ...(prevProfile?.toolCompatibility && typeof prevProfile.toolCompatibility === 'object' ? prevProfile.toolCompatibility : {}),
+      ...(prevProfile?.toolCompatibility && typeof prevProfile.toolCompatibility === 'object'
+        ? prevProfile.toolCompatibility
+        : {}),
     },
     ...(remoteTrustMod
       ? (() => {
           const rt = remoteTrustMod.detectRemoteTrustProfile(root, prevProfile);
+          const prevTrust =
+            prevProfile?.trustModel && typeof prevProfile.trustModel === 'object' ? { ...prevProfile.trustModel } : {};
+          delete prevTrust.remoteCiEnforced;
           return {
             trustModel: {
-              ...(prevProfile?.trustModel && typeof prevProfile.trustModel === 'object' ? prevProfile.trustModel : {}),
+              ...prevTrust,
               mode: rt.mode,
               hasRemote: rt.hasRemote,
               remoteHost: rt.remoteHost,
-              remoteCiEnforced: Boolean(prevProfile?.trustModel?.remoteCiEnforced),
             },
           };
         })()
       : {}),
   };
   writeFileSync(join(root, '.agents', 'studio-project.json'), JSON.stringify(profileDoc, null, 2) + '\n', 'utf8');
+  try {
+    if (typeof auditSnapshotMod?.patchTrustedProtectedSnapshot === 'function') {
+      auditSnapshotMod.patchTrustedProtectedSnapshot(root, [
+        '.agents/studio-project.json',
+        '.audit/lessons-regression-index.json',
+      ]);
+    }
+  } catch {}
   actions.push(prevProfile ? 'upgraded:.agents/studio-project.json' : 'written:.agents/studio-project.json');
 
   if (prevProfile || overrides.mode === 'upgrade') {
@@ -1216,7 +1281,9 @@ ${(mergedSensitiveBoundaries.length ? mergedSensitiveBoundaries : ['不泄露密
           let shouldArchive = false;
           try {
             const doc = JSON.parse(readFileSync(legacyReceiptPath, 'utf8'));
-            const hasBoundCopy = Array.isArray(doc?.qaReportPaths) && doc.qaReportPaths.some((p) => /receipt-reports/i.test(String(p || '')));
+            const hasBoundCopy =
+              Array.isArray(doc?.qaReportPaths) &&
+              doc.qaReportPaths.some((p) => /receipt-reports/i.test(String(p || '')));
             const hasPlatReceipts = ['desktop', 'android', 'web', 'server'].some((pl) =>
               existsSync(join(root, '.audit', `runtime-verify-full-accept-${pl}.json`)),
             );
@@ -1242,7 +1309,15 @@ ${(mergedSensitiveBoundaries.length ? mergedSensitiveBoundaries : ['不泄露密
     }
   }
 
-  if (remoteTrustMod && (overrides.generateCi === true || (profileDoc.trustModel?.hasRemote && overrides.generateCi !== false && overrides.mode !== 'upgrade' && !existsSync(join(root, '.github', 'workflows', 'studio-verify.yml')) && profileDoc.trustModel?.remoteHost === 'github'))) {
+  if (
+    remoteTrustMod &&
+    (overrides.generateCi === true ||
+      (profileDoc.trustModel?.hasRemote &&
+        overrides.generateCi !== false &&
+        overrides.mode !== 'upgrade' &&
+        !existsSync(join(root, '.github', 'workflows', 'studio-verify.yml')) &&
+        profileDoc.trustModel?.remoteHost === 'github'))
+  ) {
     const wfPath = join(root, '.github', 'workflows', 'studio-verify.yml');
     if (!existsSync(wfPath)) {
       mkdirSync(dirname(wfPath), { recursive: true });

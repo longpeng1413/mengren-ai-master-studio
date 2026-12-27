@@ -16,11 +16,21 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isCliArgError, isMainEntry, parseCliArgs as parseSharedCliArgs, PLUGIN_DIR_NAME, PLUGIN_VERSION } from './lib/kit-utils.mjs';
+import {
+  isCliArgError,
+  isMainEntry,
+  parseCliArgs as parseSharedCliArgs,
+  PLUGIN_DIR_NAME,
+  PLUGIN_VERSION,
+} from './lib/kit-utils.mjs';
 
 export const BLOCK_START = '<!-- MENGREN-MASTER-STUDIO:START -->';
 export const BLOCK_END = '<!-- MENGREN-MASTER-STUDIO:END -->';
-export const GUARD_MARKERS = ['studio-universal-guard.mjs', 'studio-pre-tool-guard.mjs', 'studio-delivery-gate-hook.mjs'];
+export const GUARD_MARKERS = [
+  'studio-universal-guard.mjs',
+  'studio-pre-tool-guard.mjs',
+  'studio-delivery-gate-hook.mjs',
+];
 export const SUPPORTED_TARGETS = [
   'antigravity',
   'claude',
@@ -253,14 +263,20 @@ function buildHostRulesContent(sourceRoot, hostName) {
   const enginePath = join(sourceRoot, 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs');
   const agentsDir = join(sourceRoot, 'agents');
   const hostHints = {
-    claude: '当前宿主为 Claude Code：终端命令使用 Bash 工具，子智能体位于 ~/.claude/agents/pstack-*.md，技能位于 ~/.claude/skills/pstack-*。',
-    codex: '当前宿主为 OpenAI Codex：终端命令直接执行本地 shell，技能位于 ~/.codex/skills/pstack-*，各角色规范见源码 agents 目录。',
-    cursor: '当前宿主为 Cursor：终端命令通过 Cursor Terminal 执行，技能位于 .cursor/skills/pstack-*，子智能体位于 .cursor/agents/pstack-*.md。',
-    deepseek: '当前宿主为 DeepSeek Harness：技能已挂载至 ~/.dsh/skills/pstack-* 及默认工作区 .agents/skills，请通过本地终端调用确定性治理引擎。',
+    claude:
+      '当前宿主为 Claude Code：终端命令使用 Bash 工具，子智能体位于 ~/.claude/agents/pstack-*.md，技能位于 ~/.claude/skills/pstack-*。',
+    codex:
+      '当前宿主为 OpenAI Codex：终端命令直接执行本地 shell，技能位于 ~/.codex/skills/pstack-*，各角色规范见源码 agents 目录。',
+    cursor:
+      '当前宿主为 Cursor：终端命令通过 Cursor Terminal 执行，技能位于 .cursor/skills/pstack-*，子智能体位于 .cursor/agents/pstack-*.md。',
+    deepseek:
+      '当前宿主为 DeepSeek Harness：技能已挂载至 ~/.dsh/skills/pstack-* 及默认工作区 .agents/skills，请通过本地终端调用确定性治理引擎。',
     kimi: '当前宿主为 Kimi（Kimi Desktop / Kimi CLI）：技能已挂载至 ~/.kimi/skills/pstack-* 与 ~/.kimi-work/skills/pstack-*，请通过终端执行验证与治理引擎。',
     trae: '当前宿主为 Trae CN：技能已挂载至 ~/.trae-cn/skills/pstack-*，规则位于 ~/.trae-cn/rules/mengren-master-studio.md。',
-    workbuddy: '当前宿主为 WorkBuddy AI / CodeBuddy：技能已挂载至 ~/.workbuddy-ai/skills/pstack-*，规则位于 ~/.workbuddy-ai/rules/mengren-master-studio.md。',
-    copilot: '当前宿主为 GitHub Copilot：全局指令位于 ~/.copilot/copilot-instructions.md，技能已挂载至 ~/.copilot/skills/pstack-*。',
+    workbuddy:
+      '当前宿主为 WorkBuddy AI / CodeBuddy：技能已挂载至 ~/.workbuddy-ai/skills/pstack-*，规则位于 ~/.workbuddy-ai/rules/mengren-master-studio.md。',
+    copilot:
+      '当前宿主为 GitHub Copilot：全局指令位于 ~/.copilot/copilot-instructions.md，技能已挂载至 ~/.copilot/skills/pstack-*。',
   };
   const hint = hostHints[hostName] || `当前宿主为 ${hostName}。`;
   const verTag = `v${PLUGIN_VERSION}`;
@@ -478,8 +494,10 @@ function statusClaude({ sourceRoot, homeDir }) {
   const rulesInjected = existsSync(claudeMdPath) && readFileSync(claudeMdPath, 'utf8').includes(BLOCK_START);
   const settingsPath = join(claudeDir, 'settings.json');
   const settings = existsSync(settingsPath) ? readJsonOrEmpty(settingsPath) : {};
-  const hasPre = Array.isArray(settings?.hooks?.PreToolUse) && settings.hooks.PreToolUse.some((e) => isStudioHookEntry(e));
-  const hasPost = Array.isArray(settings?.hooks?.PostToolUse) && settings.hooks.PostToolUse.some((e) => isStudioHookEntry(e));
+  const hasPre =
+    Array.isArray(settings?.hooks?.PreToolUse) && settings.hooks.PreToolUse.some((e) => isStudioHookEntry(e));
+  const hasPost =
+    Array.isArray(settings?.hooks?.PostToolUse) && settings.hooks.PostToolUse.some((e) => isStudioHookEntry(e));
   const hasStop = Array.isArray(settings?.hooks?.Stop) && settings.hooks.Stop.some((e) => isStudioHookEntry(e));
   const hostGateExists = existsSync(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs'));
   const hostProbesExists = existsSync(join(claudeDir, 'tools', 'studio-probes.mjs'));
@@ -578,9 +596,7 @@ function installCursor({ sourceRoot, homeDir, projectDir, mode, guardScript }) {
   const hooksDoc = readJsonOrEmpty(hooksPath);
   if (typeof hooksDoc.version !== 'number') hooksDoc.version = 1;
   if (!hooksDoc.hooks || typeof hooksDoc.hooks !== 'object') hooksDoc.hooks = {};
-  const existingShell = Array.isArray(hooksDoc.hooks.beforeShellExecution)
-    ? hooksDoc.hooks.beforeShellExecution
-    : [];
+  const existingShell = Array.isArray(hooksDoc.hooks.beforeShellExecution) ? hooksDoc.hooks.beforeShellExecution : [];
   const nextShell = existingShell.filter((entry) => !isStudioHookEntry(entry));
   nextShell.push({ command: buildGuardCommand(hostGuardScript, 'cursor') });
   hooksDoc.hooks.beforeShellExecution = nextShell;
@@ -651,8 +667,9 @@ function statusCursor({ sourceRoot, homeDir, projectDir }) {
   const rulesInjected = existsSync(join(cursorDir, 'rules', 'mengren-master-studio.mdc'));
   const hooksPath = join(cursorDir, 'hooks.json');
   const hooksDoc = existsSync(hooksPath) ? readJsonOrEmpty(hooksPath) : {};
-  const hasBeforeShell = Array.isArray(hooksDoc?.hooks?.beforeShellExecution)
-    && hooksDoc.hooks.beforeShellExecution.some((e) => isStudioHookEntry(e));
+  const hasBeforeShell =
+    Array.isArray(hooksDoc?.hooks?.beforeShellExecution) &&
+    hooksDoc.hooks.beforeShellExecution.some((e) => isStudioHookEntry(e));
   const hostGuardExists = existsSync(join(cursorDir, 'tools', 'studio-universal-guard.mjs'));
   const hookConfigured = hasBeforeShell && hostGuardExists;
   return {
@@ -720,8 +737,8 @@ function statusDeepSeek({ sourceRoot, homeDir }) {
   const dshDir = join(homeDir, '.dsh');
   const total = listSourceSkills(sourceRoot).length;
   const skillsMounted = countMountedSkills(sourceRoot, join(dshDir, 'skills'));
-  const rulesInjected = existsSync(join(dshDir, 'AGENTS.md'))
-    && readFileSync(join(dshDir, 'AGENTS.md'), 'utf8').includes(BLOCK_START);
+  const rulesInjected =
+    existsSync(join(dshDir, 'AGENTS.md')) && readFileSync(join(dshDir, 'AGENTS.md'), 'utf8').includes(BLOCK_START);
   return {
     target: 'deepseek',
     detected: existsSync(dshDir) || existsSync(resolveDeepSeekDefaultWorkspace(homeDir)),
@@ -788,8 +805,9 @@ function statusKimi({ sourceRoot, homeDir }) {
   const kimiWorkDir = join(homeDir, '.kimi-work');
   const total = listSourceSkills(sourceRoot).length;
   const skillsMounted = countMountedSkills(sourceRoot, join(kimiCliDir, 'skills'));
-  const rulesInjected = existsSync(join(kimiCliDir, 'AGENTS.md'))
-    && readFileSync(join(kimiCliDir, 'AGENTS.md'), 'utf8').includes(BLOCK_START);
+  const rulesInjected =
+    existsSync(join(kimiCliDir, 'AGENTS.md')) &&
+    readFileSync(join(kimiCliDir, 'AGENTS.md'), 'utf8').includes(BLOCK_START);
   return {
     target: 'kimi',
     detected: existsSync(kimiCliDir) || existsSync(kimiWorkDir),
@@ -842,7 +860,10 @@ function statusTrae({ sourceRoot, homeDir, projectDir }) {
   return {
     target: 'trae',
     scope: projectDir ? 'project' : 'global',
-    detected: existsSync(join(homeDir, '.trae-cn')) || existsSync(join(homeDir, '.trae')) || Boolean(projectDir && existsSync(join(projectDir, '.trae'))),
+    detected:
+      existsSync(join(homeDir, '.trae-cn')) ||
+      existsSync(join(homeDir, '.trae')) ||
+      Boolean(projectDir && existsSync(join(projectDir, '.trae'))),
     installed: skillsMounted === total && rulesInjected,
     skillsMounted,
     rulesInjected,
@@ -975,7 +996,14 @@ function uninstallAgentsStandard({ sourceRoot, homeDir, projectDir }) {
   }
   const removedSkills = unmountSkills(sourceRoot, join(agentsRoot, 'skills'));
   const rulesCleaned = projectDir ? cleanManagedMarkdownFile(join(projectDir, 'AGENTS.md')) : false;
-  return { target: 'agents', scope: projectDir ? 'project' : 'global', ok: true, action: 'uninstalled', removedSkills, rulesCleaned };
+  return {
+    target: 'agents',
+    scope: projectDir ? 'project' : 'global',
+    ok: true,
+    action: 'uninstalled',
+    removedSkills,
+    rulesCleaned,
+  };
 }
 
 function statusAgentsStandard({ sourceRoot, homeDir, projectDir }) {
@@ -1125,14 +1153,19 @@ export function detectInstalledTargets({ homeDir = homedir(), projectDir = '' } 
 }
 
 export function resolveTargets(targetSpec, { homeDir = homedir(), projectDir = '' } = {}) {
-  const raw = String(targetSpec || 'auto').trim().toLowerCase();
+  const raw = String(targetSpec || 'auto')
+    .trim()
+    .toLowerCase();
   if (raw === 'auto') {
     const detected = detectInstalledTargets({ homeDir, projectDir });
     if (projectDir && !detected.includes('cursor')) detected.push('cursor');
     return detected.length ? detected : ['antigravity', 'agents'];
   }
   if (raw === 'all') return [...SUPPORTED_TARGETS];
-  const parsed = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  const parsed = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   for (const t of parsed) {
     if (!SUPPORTED_TARGETS.includes(t)) {
       throw new Error(`UNKNOWN_TARGET:${t} (supported: auto, all, ${SUPPORTED_TARGETS.join(', ')})`);
@@ -1183,9 +1216,10 @@ export function runUniversalInstaller({
     });
   }
 
-  const targets = action === 'status' && String(target || 'auto').toLowerCase() === 'auto'
-    ? [...SUPPORTED_TARGETS]
-    : resolveTargets(target, { homeDir: resolvedHome, projectDir: resolvedProject });
+  const targets =
+    action === 'status' && String(target || 'auto').toLowerCase() === 'auto'
+      ? [...SUPPORTED_TARGETS]
+      : resolveTargets(target, { homeDir: resolvedHome, projectDir: resolvedProject });
 
   const results = targets.map((t) => {
     const adapter = TARGET_ADAPTERS[t];
@@ -1268,16 +1302,18 @@ if (isMainEntry(import.meta.url)) {
   try {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.help) {
-      console.log([
-        `猛人大师研发工坊 · 全平台多软件一键安装器 (v${PLUGIN_VERSION})`,
-        '用法: node scripts/install-universal.mjs [选项]',
-        '  --action  install | status | uninstall | export-web (默认: install)',
-        `  --target  auto | all | ${SUPPORTED_TARGETS.join(',')} (默认: auto 自动识别本机已装软件)`,
-        '  --mode    link | copy (默认: link，Windows 下使用 Directory Junction 共享唯一源码)',
-        '  --home <用户主目录>   指定隔离主目录（与 --target-home 等价）',
-        '  --project <项目路径>  为指定项目同步 .cursor / .trae / .agents / .github 规则及技能',
-        '  --out-dir <导出目录>  export-web 模式下输出通用/DeepSeek/Kimi 专属提示词目录',
-      ].join('\n'));
+      console.log(
+        [
+          `猛人大师研发工坊 · 全平台多软件一键安装器 (v${PLUGIN_VERSION})`,
+          '用法: node scripts/install-universal.mjs [选项]',
+          '  --action  install | status | uninstall | export-web (默认: install)',
+          `  --target  auto | all | ${SUPPORTED_TARGETS.join(',')} (默认: auto 自动识别本机已装软件)`,
+          '  --mode    link | copy (默认: link，Windows 下使用 Directory Junction 共享唯一源码)',
+          '  --home <用户主目录>   指定隔离主目录（与 --target-home 等价）',
+          '  --project <项目路径>  为指定项目同步 .cursor / .trae / .agents / .github 规则及技能',
+          '  --out-dir <导出目录>  export-web 模式下输出通用/DeepSeek/Kimi 专属提示词目录',
+        ].join('\n'),
+      );
       process.exit(0);
     }
     const output = runUniversalInstaller(opts);
@@ -1285,7 +1321,13 @@ if (isMainEntry(import.meta.url)) {
     if (!output.ok) process.exit(1);
   } catch (err) {
     const code = isCliArgError(err) ? err.code : undefined;
-    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    console.error(
+      JSON.stringify(
+        { ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) },
+        null,
+        2,
+      ),
+    );
     process.exit(isCliArgError(err) ? 2 : 1);
   }
 }

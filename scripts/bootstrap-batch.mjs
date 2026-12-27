@@ -30,8 +30,14 @@ export async function runBatchBootstrap({ scanRoots = [], targetHome, dryRun = f
   const repoGate = join(paths.srcGlobalDir, 'tools', 'studio-delivery-gate-hook.mjs');
 
   const preferInstalled = Boolean(targetHome);
-  const bootPath = preferInstalled && existsSync(installedBootstrap) ? installedBootstrap : existsSync(repoBootstrap) ? repoBootstrap : installedBootstrap;
-  const gatePath = preferInstalled && existsSync(installedGate) ? installedGate : existsSync(repoGate) ? repoGate : installedGate;
+  const bootPath =
+    preferInstalled && existsSync(installedBootstrap)
+      ? installedBootstrap
+      : existsSync(repoBootstrap)
+        ? repoBootstrap
+        : installedBootstrap;
+  const gatePath =
+    preferInstalled && existsSync(installedGate) ? installedGate : existsSync(repoGate) ? repoGate : installedGate;
 
   let bootMod = await import(pathToFileURL(bootPath).href);
   if (typeof bootMod.upgradeProject !== 'function' && existsSync(repoBootstrap) && bootPath !== repoBootstrap) {
@@ -41,7 +47,8 @@ export async function runBatchBootstrap({ scanRoots = [], targetHome, dryRun = f
   if (typeof gateMod.resolveProjectRobotReadiness !== 'function' && existsSync(repoGate) && gatePath !== repoGate) {
     gateMod = await import(pathToFileURL(repoGate).href);
   }
-  const { bootstrapProject, inspectProject, resolveCurrentStudioBaselineId, upgradeProject, verifyProjectSetup } = bootMod;
+  const { bootstrapProject, inspectProject, resolveCurrentStudioBaselineId, upgradeProject, verifyProjectSetup } =
+    bootMod;
   const { detectProjectRealPlatforms, resolveProjectRobotReadiness } = gateMod;
 
   const discovered = discoverManagedProjects(scanRoots, { maxDepth: 2 });
@@ -72,7 +79,10 @@ export async function runBatchBootstrap({ scanRoots = [], targetHome, dryRun = f
         mode: 'dry-run',
       });
     } else {
-      const initRes = typeof upgradeProject === 'function' ? upgradeProject(projectDir) : bootstrapProject(projectDir, { mode: 'upgrade' });
+      const initRes =
+        typeof upgradeProject === 'function'
+          ? upgradeProject(projectDir)
+          : bootstrapProject(projectDir, { mode: 'upgrade' });
       const verifyRes = verifyProjectSetup(projectDir);
       const rr = verifyRes.robotReadiness || {};
       results.push({
@@ -96,7 +106,14 @@ export async function runBatchBootstrap({ scanRoots = [], targetHome, dryRun = f
   }
 
   const allOk = dryRun || results.every((r) => r.verified);
-  return { ok: allOk, discoveredCount: results.length, skippedCount: skippedEntries.length, skippedEntries, dryRun, results };
+  return {
+    ok: allOk,
+    discoveredCount: results.length,
+    skippedCount: skippedEntries.length,
+    skippedEntries,
+    dryRun,
+    results,
+  };
 }
 
 const BATCH_ALLOWED_FLAGS = ['target-home', 'home', 'dry-run'];
@@ -105,7 +122,9 @@ if (isMainEntry(import.meta.url)) {
   try {
     const { flags, positional, targetHome } = parseCliArgs(process.argv.slice(2), BATCH_ALLOWED_FLAGS);
     if (positional.length === 0) {
-      console.error('用法: node scripts/bootstrap-batch.mjs [--dry-run] [--home <dir> | --target-home <dir>] <目录1> [目录2 ...]');
+      console.error(
+        '用法: node scripts/bootstrap-batch.mjs [--dry-run] [--home <dir> | --target-home <dir>] <目录1> [目录2 ...]',
+      );
       process.exit(2);
     }
     runBatchBootstrap({
@@ -123,7 +142,13 @@ if (isMainEntry(import.meta.url)) {
       });
   } catch (err) {
     const code = isCliArgError(err) ? err.code : undefined;
-    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    console.error(
+      JSON.stringify(
+        { ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) },
+        null,
+        2,
+      ),
+    );
     process.exit(isCliArgError(err) ? 2 : 1);
   }
 }

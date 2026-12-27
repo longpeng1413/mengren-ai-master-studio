@@ -223,9 +223,9 @@ test('S3-3: D3=A K 线业务彻底剥离至 profiles/chart-kline.mjs，通用内
   assert.equal(existsSync(profileModPath), true, '必须存在独立可选 Profile: profiles/chart-kline.mjs');
 
   const forbiddenCoreTerms =
-    /\b(?:kline|candlestick|candle|minBarsBaseline|leftBlankRatio|filledRatio|deltaBars|newBars|addedBars|loadedBars|startBars|endBars|chartWidthPx|chartHeightPx|symbolName|chartProfileEnabled)\b|\bCHART_[A-Z0-9_]+\b/i;
+    /\b(?:kline|candlestick|candle|minBarsBaseline|leftBlankRatio|filledRatio|deltaBars|newBars|addedBars|loadedBars|startBars|endBars|chartWidthPx|chartHeightPx|symbolName|chartProfileEnabled)\b|\bCHART_[A-Z0-9_]+\b|K线|蜡烛图|均线|涨跌幅|振幅|成交量/i;
   const kernelHits = [];
-  for (const sub of ['core', 'hooks', 'probes']) {
+  for (const sub of ['core', 'hooks', 'probes', 'scripts']) {
     const dir = join(MODE_ROOT, sub);
     for (const f of readdirSync(dir)) {
       if (!f.endsWith('.mjs')) continue;
@@ -298,61 +298,54 @@ test('S3-3: D3=A K 线业务彻底剥离至 profiles/chart-kline.mjs，通用内
   }
 });
 
-test('S3-4: P1-12/P1-13 文档脚本不误判发版 + vitest/jest/cargo/pytest 四类技术栈完整走通交付', () => {
+test('S3-4: P1-12/P1-13 文档脚本不误判发版 + 真实工具链（Node/Python/Cargo）交付验收与假 runner 拦截 (N7)', () => {
   for (const docCmd of [
     'node scripts/package-docs.mjs',
     'python release_notes.py',
     'node scripts/build-docs.mjs',
     'python scripts/generate_release_notes.py --out CHANGELOG.md',
+    'node scripts/release-preflight.mjs',
+    'node scripts/release-check.mjs --json',
   ]) {
     const cls = robotRegistry.classifyBuildOrReleaseCommand(docCmd, null, KIT_ROOT);
-    assert.notEqual(cls.kind, 'formal_release', `文档脚本不得误判为正式发版: ${docCmd} (got=${cls.kind})`);
+    assert.notEqual(cls.kind, 'formal_release', `文档/预检脚本不得误判为正式发版: ${docCmd} (got=${cls.kind})`);
+  }
+  assert.equal(
+    robotRegistry.classifyBuildOrReleaseCommand('node scripts/release-preflight.mjs --publish', null, KIT_ROOT).kind,
+    'formal_release',
+    '带 --publish 标志的脚本仍必须按正式发版拦截',
+  );
+
+  // N7 红队：用 node 跑打印伪造 cargo/pytest/flutter 文本的普通脚本，绝不能被识别为对应测试工具
+  for (const [label, out] of [
+    ['cargo', 'running 1 test\ntest adds_numbers ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;'],
+    ['pytest', 'collected 1 item\ntests/test_math.py::test_adds PASSED\n=== 1 passed in 0.01s ==='],
+    ['flutter', '00:01 +1: All tests passed!'],
+  ]) {
+    const parsed = testRunnersMod.parseTestRunnerOutput({
+      cmd: process.execPath,
+      args: ['scripts/fake-echo.mjs'],
+      stdout: out,
+      stderr: '',
+      exitCode: 0,
+    });
+    assert.equal(parsed.runnerKind, 'none', `普通 node 脚本输出伪造 ${label} 文本不得被判为 ${label} runner`);
   }
 
-  const stacks = [
-    {
-      name: 'vitest-proj',
-      testFile: 'tests/math.test.ts',
-      testBody: "import { describe, it, expect } from 'vitest';\nimport { sum } from '../src/math.js';\ndescribe('math', () => { it('adds numbers', () => { expect(sum(2, 3)).toBe(5); }); });\n",
-      runnerScript: "console.log(' ✓ tests/math.test.ts (1)\\n   ✓ math > adds numbers 2ms\\n\\n Test Files  1 passed (1)\\n      Tests  1 passed (1)');\n",
-      runnerFlag: 'vitest',
-    },
-    {
-      name: 'jest-proj',
-      testFile: 'tests/math.test.js',
-      testBody: "const { sum } = require('../src/math.js');\ntest('adds numbers', () => { expect(sum(2, 3)).toBe(5); });\n",
-      runnerScript: "console.log('PASS tests/math.test.js\\n  ✓ adds numbers (3 ms)\\n\\nTest Suites: 1 passed, 1 total\\nTests:       1 passed, 1 total');\n",
-      runnerFlag: 'jest',
-    },
-    {
-      name: 'cargo-proj',
-      testFile: 'tests/math_test.rs',
-      testBody: 'fn sum(a: i32, b: i32) -> i32 { a + b }\n#[test]\nfn adds_numbers() { assert_eq!(sum(2, 3), 5); }\n',
-      runnerScript: "console.log('running 1 test\\ntest adds_numbers ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out');\n",
-      runnerFlag: 'cargo',
-    },
-    {
-      name: 'pytest-proj',
-      testFile: 'tests/test_math.py',
-      testBody: 'def sum(a, b):\n    return a + b\n\ndef test_adds_numbers():\n    assert sum(2, 3) == 5\n',
-      runnerScript: "console.log('collected 1 item\\ntests/test_math.py::test_adds_numbers PASSED\\n============================== 1 passed in 0.03s ===============================');\n",
-      runnerFlag: 'pytest',
-    },
-  ];
-
-  const sb = mkdtempSync(join(tmpdir(), 's3-stacks-'));
+  const sb = mkdtempSync(join(tmpdir(), 's3-real-stacks-'));
+  const stackAudit = [];
   try {
-    for (const st of stacks) {
-      const ws = join(sb, st.name);
+    // 1) 真实 Node --test 工具链（始终可用）
+    {
+      const ws = join(sb, 'node-proj');
       mkdirSync(join(ws, 'src'), { recursive: true });
       mkdirSync(join(ws, 'tests'), { recursive: true });
-      mkdirSync(join(ws, 'bin'), { recursive: true });
-      writeFileSync(join(ws, 'src', 'math.js'), 'export const sum = (a, b) => a + b;\n');
-      writeFileSync(join(ws, st.testFile), st.testBody);
-      writeFileSync(join(ws, 'tests', 'extra.test.ts'), 'expect(1).toBe(1);\n');
-      writeFileSync(join(ws, 'bin', `fake-${st.runnerFlag}.mjs`), st.runnerScript);
-
-      const taskId = `task-${st.runnerFlag}`;
+      writeFileSync(join(ws, 'src', 'math.mjs'), 'export const sum = (a, b) => a + b;\n');
+      writeFileSync(
+        join(ws, 'tests', 'math.test.mjs'),
+        "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { sum } from '../src/math.mjs';\ntest('adds numbers', () => { assert.equal(sum(2, 3), 5); });\n",
+      );
+      const taskId = 'task-real-node';
       contractMod.generateOnePageContract({
         projectDir: ws,
         taskId,
@@ -363,12 +356,95 @@ test('S3-4: P1-12/P1-13 文档脚本不误判发版 + vitest/jest/cargo/pytest �
         projectDir: ws,
         taskId,
         verifyCmd: process.execPath,
-        verifyArgs: [`bin/fake-${st.runnerFlag}.mjs`, st.testFile],
+        verifyArgs: ['--test', '--test-reporter=tap', 'tests/math.test.mjs'],
       });
-      assert.equal(fv.ok, true, `${st.name} freezeAndVerifyCandidate 必须通过，不报 MANDATORY_REGRESSION_FAILED: ${JSON.stringify(fv)}`);
+      assert.equal(fv.ok, true, `真实 node --test 冻结验证必须通过: ${JSON.stringify(fv)}`);
       const deliv = deliveryMod.evaluateTaskDelivery({ projectDir: ws, taskId, requireFullAcceptRobot: false });
-      assert.equal(deliv.ok, true, `${st.name} evaluateTaskDelivery 必须通过: ${JSON.stringify(deliv)}`);
+      assert.equal(deliv.ok, true, `真实 node --test 交付必须通过: ${JSON.stringify(deliv)}`);
+      stackAudit.push({ stack: 'node', status: 'verified' });
     }
+
+    // 2) 真实 Python unittest 工具链（探测真实可执行文件，不伪造）
+    const pyBin = ['python3', 'python'].find(
+      (b) => spawnSync(b, ['--version'], { encoding: 'utf8', windowsHide: true }).status === 0,
+    );
+    if (pyBin) {
+      const ws = join(sb, 'py-proj');
+      mkdirSync(join(ws, 'src'), { recursive: true });
+      mkdirSync(join(ws, 'tests'), { recursive: true });
+      writeFileSync(join(ws, 'src', 'math_mod.py'), 'def sum_vals(a, b):\n    return a + b\n');
+      writeFileSync(
+        join(ws, 'tests', 'test_math.py'),
+        'import unittest\nfrom src.math_mod import sum_vals\n\nclass TestMath(unittest.TestCase):\n    def test_adds_numbers(self):\n        self.assertEqual(sum_vals(2, 3), 5)\n',
+      );
+      const taskId = 'task-real-python';
+      contractMod.generateOnePageContract({
+        projectDir: ws,
+        taskId,
+        plainRequest: '实现 sum_vals 函数：输入 2 和 3 返回 5',
+        platforms: ['cli'],
+      });
+      const fv = testRunnersMod.freezeAndVerifyCandidate({
+        projectDir: ws,
+        taskId,
+        verifyCmd: pyBin,
+        verifyArgs: ['-B', '-m', 'unittest', '-v', 'tests/test_math.py'],
+      });
+      assert.equal(fv.ok, true, `真实 Python unittest 冻结验证必须通过: ${JSON.stringify(fv)}`);
+      assert.equal(fv.testSummary.runnerKind, 'unittest');
+      const deliv = deliveryMod.evaluateTaskDelivery({ projectDir: ws, taskId, requireFullAcceptRobot: false });
+      assert.equal(deliv.ok, true, `真实 Python unittest 交付必须通过: ${JSON.stringify(deliv)}`);
+      stackAudit.push({ stack: 'python-unittest', status: 'verified', bin: pyBin });
+    } else {
+      stackAudit.push({ stack: 'python-unittest', status: 'unverified_toolchain_missing' });
+    }
+
+    // 3) 真实 Cargo 工具链（探测真实可执行文件，离线单 crate 无网络依赖，不伪造）
+    const cargoCandidates = [
+      'cargo',
+      join(process.env.USERPROFILE || process.env.HOME || '', '.cargo', 'bin', process.platform === 'win32' ? 'cargo.exe' : 'cargo'),
+    ].filter(Boolean);
+    const cargoBin = cargoCandidates.find(
+      (b) => spawnSync(b, ['--version'], { encoding: 'utf8', windowsHide: true }).status === 0,
+    );
+    if (cargoBin) {
+      const ws = join(sb, 'cargo-proj');
+      mkdirSync(join(ws, 'src'), { recursive: true });
+      mkdirSync(join(ws, 'tests'), { recursive: true });
+      writeFileSync(
+        join(ws, 'Cargo.toml'),
+        '[package]\nname = "mini_math"\nversion = "0.1.0"\nedition = "2021"\n',
+      );
+      writeFileSync(join(ws, 'src', 'lib.rs'), 'pub fn sum_vals(a: i32, b: i32) -> i32 { a + b }\n');
+      writeFileSync(
+        join(ws, 'tests', 'math_test.rs'),
+        '#[test]\nfn adds_numbers() {\n    assert_eq!(mini_math::sum_vals(2, 3), 5);\n}\n',
+      );
+      spawnSync(cargoBin, ['generate-lockfile', '--offline'], { cwd: ws, encoding: 'utf8', windowsHide: true });
+      const taskId = 'task-real-cargo';
+      contractMod.generateOnePageContract({
+        projectDir: ws,
+        taskId,
+        plainRequest: '实现 sum_vals 函数返回两数之和 2+3=5',
+        platforms: ['cli'],
+      });
+      const fv = testRunnersMod.freezeAndVerifyCandidate({
+        projectDir: ws,
+        taskId,
+        verifyCmd: cargoBin,
+        verifyArgs: ['test', '--offline', '--locked', '--test', 'math_test'],
+      });
+      assert.equal(fv.ok, true, `真实 Cargo test 冻结验证必须通过: ${JSON.stringify(fv)}`);
+      assert.equal(fv.testSummary.runnerKind, 'cargo');
+      const deliv = deliveryMod.evaluateTaskDelivery({ projectDir: ws, taskId, requireFullAcceptRobot: false });
+      assert.equal(deliv.ok, true, `真实 Cargo test 交付必须通过: ${JSON.stringify(deliv)}`);
+      stackAudit.push({ stack: 'cargo', status: 'verified', bin: cargoBin });
+    } else {
+      stackAudit.push({ stack: 'cargo', status: 'unverified_toolchain_missing' });
+    }
+
+    console.log('[S3-4 real toolchains]', JSON.stringify(stackAudit));
+    assert.ok(stackAudit.some((s) => s.stack === 'node' && s.status === 'verified'));
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

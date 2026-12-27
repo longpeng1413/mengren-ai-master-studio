@@ -1,926 +1,1075 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { isPlainObject, loadProjectProfile, normRelPosix, normalizePathKey } from './fs-safety.mjs';
-import { classifyQaReportSurface } from './surface.mjs';
+import { classifyQaReportSurface, extractNodeCommands, formatCommandTokens } from './surface.mjs';
 import { splitShellSegments } from './shell-parse.mjs';
 import { inspectImageFileSync } from './visual-audit.mjs';
 import { QA_CORRUPTION_SKIP_KEYS, QA_UI_TEXT_FIELD_RE, detectTextCorruption } from './mojibake-audit.mjs';
 import { resolveActiveProfiles } from '../profiles/index.mjs';
 
-const ENGINE_INTERNAL_AUDIT_FILE_RE =
-  /^(?:contract|verify-latest|verify-pass|verify-unexecuted|debug-verify|first-failure|first-requirement-failure|first-entrypoint-failure|entrypoint-evidence|requirement-evidence|delivery-qualified|gap-report|rework-feedback|premise-check|frozen-manifest|lessons-index|lessons-regression-index|regression-gate|qa-audit|gate-circuit-breaker|blocker-report)(?:-.+)?\.json$/i;
-const QA_REPORT_FILENAME_RE =
+const sp = (s) => s.split(' ');
+const toSet = (s) => new Set(sp(s));
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const trimStr = (v) => (typeof v === 'string' ? v.trim() : '');
+const STATUS_KEYS = sp('status result verdict state');
+
+const INTERNAL_AUDIT_RE =
+  /^(?:contract|verify-(?:latest|pass|unexecuted)|debug-verify|first-(?:(?:requirement|entrypoint)-)?failure|(?:entrypoint|requirement)-evidence|delivery-qualified|gap-report|rework-feedback|premise-check|frozen-manifest|lessons-(?:regression-)?index|regression-gate|qa-audit|gate-circuit-breaker|blocker-report)(?:-.+)?\.json$/i;
+const QA_REPORT_RE =
   /^(?:verify-.+-evidence|.*(?:qa|e2e|robot|monkey|chaos|acceptance).*report.*|runtime-verify-.*|qa-evidence-.*)\.json$/i;
-const QA_POSITIVE_TELEMETRY_KEY_RE =
-  /^(?:totalObserved|totalBackendReqs|totalBackendRequests|totalRequests|totalReqs|observedRequests|observedReqs|observedEvents|capturedRequests|capturedEvents|matchedEvents|networkEvents|totalNetworkRequests|requestsObserved|backendRequestsTotal|httpRequestsObserved|wsMessagesObserved|telemetryCount)$/i;
-const QA_NEGATIVE_NET_KEY_RE =
-  /^(?:maxRequests|forbiddenRequests|forbiddenReqs|forbiddenEndpointReqs|prohibitedRequests|prohibitedReqs|blockedRequests|blockedReqs|restPollCount|restPolls|leakedRequests|leakedReqs|stormRequests|unexpectedRequests|unauthorizedRequests|redundantRequests|duplicateRequests|pollCount|rateLimit429Count)$/i;
-const QA_UNRESOLVED_RATIO_KEY_RE = /^(?:unresolvedRatio|unparsedRatio|parseErrorRatio|droppedRatio)$/i;
-const QA_UNRESOLVED_COUNT_KEY_RE = /^(?:unresolvedCount|unparsedCount|parseErrorCount|droppedCount)$/i;
-const QA_RESOLVED_COUNT_KEY_RE = /^(?:resolvedCount|parsedCount|matchedCount|validCount)$/i;
-const QA_NET_SEMANTIC_TEXT_RE =
-  /(?:network|http|api|rest|fetch|xhr|backend|request|req\b|reqs\b|poll|storm|forbidden|leak|rate.?limit|网络|接口|请求|轮询|风暴|禁连|偷连)/i;
-const QA_NEGATIVE_EVENT_HAD_HAS_RE =
-  /^(?:had|has)(?:Error|Errors|Fail|Failure|Failures|Crash|Crashes|Exception|Exceptions|Leak|Leaks|Timeout|Timeouts|Warn|Warning|Warnings|Conflict|Conflicts|Drift|Drifts|Alert|Alerts|Defect|Defects|Bug|Bugs|Stall|Stalls|Retry|Retries|Fallback|Fallbacks|Overflow|Dropped|Reject|Rejected|Violation|Violations|Blank|Empty|NaN|Null|Undefined|Duplicate|Duplicates|Loop|Storm|Block|Blocked)/i;
-const QA_PRECONDITION_ZERO_COUNT_KEY_RE =
-  /^(?:targetFoundCount|foundCount|matchedTargets|matchedTargetCount|testedCount|executedCount|executedSteps|verifiedCount|assertedCount|candidatesFound)$/i;
-const QA_NEGATIVE_COUNT_LABEL_RE =
+const POS_TEL_RE =
+  /^(?:total(?:Observed|(?:Backend|Network)?Req(?:s|uests))|(?:observed|captured)(?:Req(?:s|uests)|Events)|(?:matched|network)Events|(?:requests|httpRequests|wsMessages)Observed|backendRequestsTotal|telemetryCount)$/i;
+const NEG_NET_RE =
+  /^(?:(?:max|forbidden|prohibited|blocked|leaked|storm|unexpected|unauthorized|redundant|duplicate)Req(?:s|uests)|forbiddenEndpointReqs|restPolls?|restPollCount|pollCount|rateLimit429Count)$/i;
+const UNRES_RATIO_RE = /^(?:unresolved|unparsed|parseError|dropped)Ratio$/i;
+const UNRES_CNT_RE = /^(?:unresolved|unparsed|parseError|dropped)Count$/i;
+const RES_CNT_RE = /^(?:resolved|parsed|matched|valid)Count$/i;
+const NET_TEXT_RE =
+  /(?:network|http|api|rest|fetch|xhr|backend|request|reqs?\b|poll|storm|forbidden|leak|rate.?limit|网络|接口|请求|轮询|风暴|禁连|偷连)/i;
+export const QA_NEGATIVE_EVENT_HAD_HAS_RE =
+  /^(?:had|has)(?:Errors?|Fail(?:ures?)?|Crash(?:es)?|Exceptions?|Leaks?|Timeouts?|Warn(?:ings?)?|Conflicts?|Drifts?|Alerts?|Defects?|Bugs?|Stalls?|Retr(?:y|ies)|Fallbacks?|Overflow|Dropped|Reject(?:ed)?|Violations?|Blank|Empty|NaN|Null|Undefined|Duplicates?|Loop|Storm|Block(?:ed)?)/i;
+const PRECOND_ZERO_RE =
+  /^(?:(?:target)?FoundCount|matchedTargets?(?:Count)?|(?:tested|executed|verified|asserted)Count|executedSteps|candidatesFound)$/i;
+const NEG_LABEL_RE =
   /(?:error|fail|warn|leak|skip|poll|forbidden|violation|crash|timeout|retry|conflict|drift|alert|defect|bug|duplicate|storm|blocked|unresolved|dropped)/i;
-const QA_CONTINUOUS_ACTION_TEXT_RE =
-  /(?:\b(?:pan|panning|drag|dragging|scroll|scrolling|swipe|continuous|stress|soak|poll|polling|loop|burst|rapid|flick)\b|拖拽|连拖|翻页|滚动|轮询|长按|压测|狂切)/i;
-const QA_TRACE_ARRAY_KEY_RE =
+const CONT_TEXT_RE =
+  /(?:\b(?:pan(?:ning)?|drag(?:ging)?|scroll(?:ing)?|swipe|continuous|stress|soak|poll(?:ing)?|loop|burst|rapid|flick)\b|拖拽|连拖|翻页|滚动|轮询|长按|压测|狂切)/i;
+const TRACE_ARR_RE =
   /^(?:perStep|perPan|samples|frames|trace|iterationsLog|stepLogs|panLogs|history|timeline|series|records)$/i;
-const QA_RANGE_STRING_RE = /^\s*\d+(?:\.\d+)?\s*[~～\-–—]\s*\d+(?:\.\d+)?(?:\s*[a-zA-Z%]+)?\s*$/;
-const QA_RANGE_META_KEY_RE =
-  /^(?:id|taskId|version|date|time|timestamp|createdAt|updatedAt|recordedAt|startedAt|finishedAt|commit|sha|hash|iso|month|year|build|platform|os|arch|nodeVersion)$/i;
-const QA_RANGE_METRIC_KEY_RE =
+const RANGE_STR_RE = /^\s*\d+(?:\.\d+)?\s*[~～\-–—]\s*\d+(?:\.\d+)?(?:\s*[a-zA-Z%]+)?\s*$/;
+const RANGE_META_RE =
+  /^(?:id|taskId|version|date|time|timestamp|(?:created|updated|recorded|started|finished)At|commit|sha|hash|iso|month|year|build|platform|os|arch|nodeVersion)$/i;
+const RANGE_METRIC_RE =
   /(?:range|span|count|ms|latency|fps|size|offset|earliest|window|value|metric|duration|delta|pan|step|scroll|drag|load)/i;
-const QA_SNAP_DIFF_KEYS = [
-  'earliest', 'earliestTime', 'firstTime', 'startTime', 'oldestTime', 'minTime',
-  'loadedCount', 'scrollLeft', 'scrollTop',
-  'offset', 'cursor', 'page', 'viewportStart', 'visibleRange',
-];
-const QA_DELTA_KEYS = ['delta', 'deltaX', 'deltaY', 'shift', 'offsetDelta'];
-const QA_PROGRESS_BOOL_KEYS = ['advanced', 'moved', 'changed', 'progressed', 'loadedMore'];
-const QA_STALL_BOOL_KEYS = ['stalled', 'noChange', 'frozen'];
-const QA_WINDOW_ACTUAL_KEYS = ['sampleWindowMs', 'observeWindowMs', 'waitWindowMs', 'pollWindowMs', 'captureWindowMs', 'totalWaitMs'];
-const QA_WINDOW_REQUIRED_KEYS = ['expectedDelayMs', 'debounceMs', 'maskDelayMs', 'loadingDelayMs', 'minWindowMs', 'requiredWindowMs', 'uiDelayMs'];
-const QA_PASS_STATUS_RE = /^(?:pass|passed|ok|success|succeeded|green)$/i;
-const QA_FAIL_OR_SKIP_STATUS_RE = /^(?:fail|failed|error|errored|skip|skipped|blocked|unverified|warn|warning|pending|aborted|red)$/i;
+const SNAP_KEYS = sp(
+  'earliest earliestTime firstTime startTime oldestTime minTime loadedCount scrollLeft scrollTop offset cursor page viewportStart visibleRange',
+);
+const DELTA_KEYS = sp('delta deltaX deltaY shift offsetDelta');
+const PROG_BOOLS = sp('advanced moved changed progressed loadedMore');
+const STALL_BOOLS = sp('stalled noChange frozen');
+const WIN_ACTUAL = sp('sampleWindowMs observeWindowMs waitWindowMs pollWindowMs captureWindowMs totalWaitMs');
+const WIN_REQ = sp('expectedDelayMs debounceMs maskDelayMs loadingDelayMs minWindowMs requiredWindowMs uiDelayMs');
+const PASS_ST_RE = /^(?:pass(?:ed)?|ok|success|succeeded|green)$/i;
+const FAIL_ST_RE = /^(?:fail(?:ed)?|error(?:ed)?|skip(?:ped)?|blocked|unverified|warn(?:ing)?|pending|aborted|red)$/i;
+
+const GRADLE_CONN = '\\bgradlew?(?:\\.bat)?\\b[^\\n]*\\b(?::[\\w:-]+:)?connected[A-Za-z0-9_]*AndroidTest\\b';
+const FLUTTER_INT = '\\bflutter\\s+(?:drive|test\\s+integration_test)\\b';
+const PWSH_EVAL = '(?:pwsh|powershell)(?:\\.exe)?\\s+(?:[^\\n]*\\s)?-(?:c|Command)\\b';
 
 export const CLI_SKIP_FILTER_RE =
   /(?:^|\s)(?:--?skip(?:-(?:tests?|unit-tests?|e2e))?(?:=|\s|$)|--test-skip-pattern(?:=|\s|$)|--test(?:Path|File)?IgnorePatterns?(?:=|\s|$)|--ignore(?:=|\s|$)|--deselect(?:=|\s|$)|--exclude-tests?(?:=|\s|$)|-x(?:\s+|=)(?::[\w:-]+:)?(?:test(?![/\\])[\w-]*|connected[\w-]*AndroidTest|check[\w-]*|lint[\w-]*)(?:\s|$)|-k(?:\s+|=)(?:["'][^"']*\bnot\b[^"']*["']|not\b))/i;
 
-export const RUNTIME_PROBE_CMD_RE =
-  /(?:\b(?:full[-_]?accept|accept[-_]?robot|e2e[-_]?robot|verify[:_-]accept|verify[:_-]full|ui[-_]?probe|chaos[-_]?monkey|playwright|cypress|puppeteer|webdriverio|wdio|appium|detox|maestro|tauri-driver|winappdriver|pywinauto|uiautomation|xdotool)\b|(?:^|[\s/\\:._-])(?:e2e|robot)(?:[\s/\\:._-]|$)|\badb\b(?:\s+-s\s+\S+)?\s+(?:shell|install|exec-out|forward|reverse|logcat|dumpsys|uiautomator|am\s+instrument)\b|\bgradlew?(?:\.bat)?\b[^\n]*\b(?::[\w:-]+:)?connected[A-Za-z0-9_]*AndroidTest\b|\bflutter\s+(?:drive|test\s+integration_test)\b|(?:^|[\s/\\"'`])verify-(?!unit\b|lint\b|fmt\b|format\b|typecheck\b|static\b|syntax\b)[a-z0-9][a-z0-9_-]*(?:\.(?:mjs|js|cjs|ts|py|sh|ps1|bat|cmd))?(?:[\s"'`]|$)|\b(?:curl|Invoke-RestMethod|Invoke-WebRequest)\b[^\n]*(?:https?:\/\/|localhost|127\.0\.0\.1))/i;
+export const RUNTIME_PROBE_CMD_RE = new RegExp(
+  `(?:\\b(?:full[-_]?accept|accept[-_]?robot|e2e[-_]?robot|verify[:_-](?:accept|full)|ui[-_]?probe|chaos[-_]?monkey|playwright|cypress|puppeteer|webdriverio|wdio|appium|detox|maestro|tauri-driver|winappdriver|pywinauto|uiautomation|xdotool)\\b|(?:^|[\\s/\\\\:._-])(?:e2e|robot)(?:[\\s/\\\\:._-]|$)|\\badb\\b(?:\\s+-s\\s+\\S+)?\\s+(?:shell|install|exec-out|forward|reverse|logcat|dumpsys|uiautomator|am\\s+instrument)\\b|${GRADLE_CONN}|${FLUTTER_INT}|(?:^|[\\s/\\\\"'\`])verify-(?!unit\\b|lint\\b|fmt\\b|format\\b|typecheck\\b|static\\b|syntax\\b)[a-z0-9][a-z0-9_-]*(?:\\.(?:mjs|js|cjs|ts|py|sh|ps1|bat|cmd))?(?:[\\s"'\`]|$)|\\b(?:curl|Invoke-(?:RestMethod|WebRequest))\\b[^\\n]*(?:https?:\\/\\/|localhost|127\\.0\\.0\\.1))`,
+  'i',
+);
 
-export const STATIC_OR_UNIT_CMD_RE =
-  /(?:^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:(?:npx|bunx|(?:npm|pnpm|yarn|bun)\s+(?:exec|dlx|x))\s+(?:--\s+)?)?(?:cargo\s+(?:test|nextest|check|clippy|fmt|doc)\b|(?:\.[\\/])?gradlew?(?:\.bat)?\b[^\n]*\b(?::[\w:-]+:)?(?:test[A-Za-z0-9_]*UnitTest|testDebug|testRelease|check|lint[A-Za-z0-9_]*|ktlint[A-Za-z0-9_]*|detekt|compile[A-Za-z0-9_]*|assemble[A-Za-z0-9_]*)\b|(?:npm|pnpm|yarn|bun)\s+(?:(?:run\s+)?(?:test(?::unit|:ci)?|unit|lint|typecheck|check|format|fmt|compile))(?:\s|$)|node(?:\.exe)?\s+(?:[^\n]*\s)?(?:--test|-e|--eval)\b|(?:vitest|jest|mocha|ava|tap|tsc|eslint|biome|oxlint|prettier|ruff|mypy|pyright|flake8|pylint|ktlint|detekt|rustfmt|shellcheck)\b|go\s+(?:test|vet|fmt)\b|flutter\s+(?:analyze|test)\b|python3?\s+(?:-m\s+(?:unittest|py_compile|compileall|flake8|mypy|ruff|pytest)|-c)\b|pytest\b|(?:pwsh|powershell)(?:\.exe)?\s+(?:[^\n]*\s)?-(?:c|Command)\b|(?:dotnet\s+test|mvn\s+test|phpunit|rspec)\b))/i;
+export const STATIC_OR_UNIT_CMD_RE = new RegExp(
+  `(?:^\\s*(?:[A-Za-z_]\\w*=\\S+\\s+)*(?:(?:npx|bunx|(?:npm|pnpm|yarn|bun)\\s+(?:exec|dlx|x))\\s+(?:--\\s+)?)?(?:cargo\\s+(?:test|nextest|check|clippy|fmt|doc)\\b|(?:\\.[\\\\/])?gradlew?(?:\\.bat)?\\b[^\\n]*\\b(?::[\\w:-]+:)?(?:test\\w*UnitTest|testDebug|testRelease|check|(?:lint|ktlint|compile|assemble)\\w*|detekt)\\b|(?:npm|pnpm|yarn|bun)\\s+(?:(?:run\\s+)?(?:test(?::unit|:ci)?|unit|lint|typecheck|check|format|fmt|compile))(?:\\s|$)|node(?:\\.exe)?\\s+(?:[^\\n]*\\s)?(?:--test|-e|--eval)\\b|(?:vitest|jest|mocha|ava|tap|tsc|eslint|biome|oxlint|prettier|ruff|mypy|pyright|flake8|pylint|ktlint|detekt|rustfmt|shellcheck)\\b|go\\s+(?:test|vet|fmt)\\b|flutter\\s+(?:analyze|test)\\b|python3?\\s+(?:-m\\s+(?:unittest|py_compile|compileall|flake8|mypy|ruff|pytest)|-c)\\b|pytest\\b|${PWSH_EVAL}|(?:dotnet\\s+test|mvn\\s+test|phpunit|rspec)\\b))`,
+  'i',
+);
 
-const EXPLICIT_RUNTIME_OVERRIDE_CMD_RE =
-  /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:flutter\s+(?:drive|test\s+integration_test)\b|(?:\.[\\/])?gradlew?(?:\.bat)?\b[^\n]*\b(?::[\w:-]+:)?connected[A-Za-z0-9_]*AndroidTest\b|(?:python3?\s+-m\s+)?pytest\b[^\n]*(?:e2e|robot|accept|ui[-_]?probe))/i;
-
-const INLINE_EVAL_CMD_RE =
-  /\b(?:node(?:\.exe)?\s+(?:-e|--eval)\b|python3?\s+-c\b|(?:pwsh|powershell)(?:\.exe)?\s+(?:[^\n]*\s)?-(?:c|Command)\b)/i;
-
-const NOOP_SHELL_CMD_RE =
-  /^\s*(?:echo|printf|true|false|exit|noop|write-host|cmd\s+\/c\s+echo)\b/i;
-
-const STATIC_OR_UNIT_STEP_NAME_RE =
-  /(?:^|[\s:_-])(?:cargo\s*(?:fmt|clippy|check|test|nextest)|gradlew?\s*[^\n]*test\w*unittest|testdebugunittest|testreleaseunittest|unit[\s_-]*tests?|unittest|vitest|jest|mocha|pytest|node\s+--test|eslint|biome|ruff|mypy|flake8|ktlint|detekt|clippy|rustfmt|typecheck|tsc|lint|fmt|format|static[\s_-]*check|compile|test_[a-z0-9_]+|单元测试|静态检查|类型检查|代码格式)(?:[\s:_-]|$)/i;
-
+const RUNTIME_OVR_RE = new RegExp(
+  `^\\s*(?:[A-Za-z_]\\w*=\\S+\\s+)*(?:${FLUTTER_INT}|(?:\\.[\\\\/])?${GRADLE_CONN}|(?:python3?\\s+-m\\s+)?pytest\\b[^\\n]*(?:e2e|robot|accept|ui[-_]?probe))`,
+  'i',
+);
+const INLINE_EVAL_RE = new RegExp(`\\b(?:node(?:\\.exe)?\\s+(?:-e|--eval)\\b|python3?\\s+-c\\b|${PWSH_EVAL})`, 'i');
+const NOOP_CMD_RE = /^\s*(?:echo|printf|true|false|exit|noop|write-host|cmd\s+\/c\s+echo)\b/i;
+const STATIC_STEP_RE =
+  /(?:^|[\s:_-])(?:cargo\s*(?:fmt|clippy|check|test|nextest)|gradlew?\s*[^\n]*test\w*unittest|test(?:debug|release)unittest|unit[\s_-]*tests?|unittest|vitest|jest|mocha|pytest|node\s+--test|eslint|biome|ruff|mypy|flake8|ktlint|detekt|clippy|rustfmt|typecheck|tsc|lint|fmt|format|static[\s_-]*check|compile|test_[a-z0-9_]+|单元测试|静态检查|类型检查|代码格式)(?:[\s:_-]|$)/i;
 const RUNTIME_STEP_NAME_HINT_RE =
-  /(?:e2e|robot|full[-_]?accept|runtime|ui[-_]?probe|adb|device|emulator|window|viewport|render|launch|smoke|drag|pan|scroll|click|tap|swipe|ipc|http|ws|真机|实测|界面|启动)/i;
-
-const PLACEHOLDER_EVIDENCE_VAL_RE =
+  /(?:\b(?:e2e|robot|full[-_]?accept|runtime|ui[-_]?probe|adb|device|emulator|window|viewport|render|launch|smoke|drag|pan|scroll|click|tap|swipe|ipc|http|ws)\b|真机|实测|界面|启动)/i;
+const PLACEHOLDER_RE =
   /^(?:none|null|nil|n\/a|na|unknown|undefined|mock|fake|dummy|stub|placeholder|todo|tbd|skipped|-|0|test[-_]?device|simulator[-_]?stub)$/i;
-
-const REAL_RUNTIME_PLATFORM_RE =
+const REAL_PLAT_RE =
   /^(?:desktop|windows-desktop|win32|macos|linux|android|ios|web|server|full-accept(?:-[a-z0-9_-]+)?)$/i;
+const ANDROID_CMD_RE = new RegExp(
+  `(?:\\badb\\b(?:\\s+-[A-Za-z]\\s+\\S+|\\s+-[A-Za-z])*\\s+shell\\s+am\\s+instrument\\b|${GRADLE_CONN}|\\bflutter\\s+drive\\b)`,
+  'i',
+);
+const HEADLESS_CMD_RE = /(?:(?:^|\s)--headless(?:=|\s|$)|-WindowStyle\s+Hidden\b)/i;
 
-const DIRECT_ANDROID_RUNTIME_CMD_RE =
-  /(?:\badb\b(?:\s+-[A-Za-z]\s+\S+|\s+-[A-Za-z])*\s+shell\s+am\s+instrument\b|\bgradlew?(?:\.bat)?\b[^\n]*\b(?::[\w:-]+:)?connected[A-Za-z0-9_]*AndroidTest\b|\bflutter\s+drive\b)/i;
+const ADB_STRICT_STR = 'adbSerial adbDevice deviceSerial androidDevice emulatorId emulatorSerial';
+const ADB_STRICT_KEYS = toSet(ADB_STRICT_STR);
+const ADB_ID_KEYS = toSet(`${ADB_STRICT_STR} deviceId`);
+const TEL_POS_STR =
+  'totalBackendReqs totalBackendRequests totalRequests requestCount totalObserved observedRequests wsFrames wsMessagesObserved ipcCalls uiEvents httpChecks networkEvents capturedRequests capturedEvents';
+const TEL_POS_KEYS = toSet(TEL_POS_STR);
+const RT_STR_KEYS = toSet(
+  `${ADB_STRICT_STR} deviceId windowTitle windowHandle hwnd processName appBinary apkPath endpoint baseUrl ipcChannel screenshotPath logcatPath tracePath`,
+);
+const RT_NUM_KEYS = toSet(
+  `${TEL_POS_STR} pid cliInvocations realSubprocessesExecuted ipcChecks framesRendered renderedFrames totalFrames screenshotsCaptured actionsExecuted windowsInspected devicesVerified processesSpawned`,
+);
+const RT_BOOL_KEYS = toSet(
+  'sandboxVerified realAppLaunched realDeviceVerified windowRendered processAlive adbConnected uiTreeCaptured e2eExecuted processLaunched windowVisible serviceHealthy',
+);
+const GFX_CORE = 'fps frameTimeP95Ms renderMs renderedFrames totalFrames';
+const GFX_NUM_KEYS = toSet(`${GFX_CORE} drawCalls`);
+const TRACE_POS_KEYS = toSet(
+  `${GFX_CORE} backendReqs totalBackendReqs ipcCalls wsFrames httpChecks networkEvents viewportWidth viewportHeight`,
+);
+const TRACE_ANY_KEYS = toSet('frameMs pixelDiff scrollX scrollY scrollLeft scrollTop earliest');
+const CONTENT_OBJ_KEYS = toSet('contentIntegrity textAudit textIntegrity uiTextAudit');
+const CONTENT_ARR_KEYS = toSet('renderedTextSamples visibleTexts uiTextSamples uiTextChecks capturedTexts ocrTexts');
+const STEP_TEXT_KEYS = toSet('renderedText visibleText uiText textSample headerText');
+const SHOT_STR_KEYS = toSet('shot screenshot screenshotPath imagePath capturePath pngPath');
+const SHOT_ARR_KEYS = toSet('screenshots visualEvidence visualChecks capturedScreenshots');
 
-const GUI_HEADLESS_CMD_RE = /(?:(?:^|\s)--headless(?:=|\s|$)|-WindowStyle\s+Hidden\b)/i;
-
-const RUNTIME_EVIDENCE_STR_KEYS = new Set([
-  'adbDevice', 'adbSerial', 'deviceId', 'deviceSerial', 'androidDevice', 'emulatorId', 'emulatorSerial',
-  'windowTitle', 'windowHandle', 'hwnd', 'processName', 'appBinary', 'apkPath',
-  'endpoint', 'baseUrl', 'ipcChannel', 'screenshotPath', 'logcatPath', 'tracePath',
-]);
-
-const RUNTIME_EVIDENCE_NUM_KEYS = new Set([
-  'pid', 'cliInvocations', 'realSubprocessesExecuted', 'httpChecks', 'ipcChecks', 'ipcCalls',
-  'uiEvents', 'framesRendered', 'renderedFrames', 'totalFrames', 'screenshotsCaptured', 'actionsExecuted',
-  'windowsInspected', 'devicesVerified', 'processesSpawned', 'totalBackendReqs', 'totalBackendRequests',
-  'totalRequests', 'requestCount', 'wsFrames', 'wsMessagesObserved', 'totalObserved', 'observedRequests',
-]);
-
-const RUNTIME_EVIDENCE_BOOL_KEYS = new Set([
-  'sandboxVerified', 'realAppLaunched', 'realDeviceVerified', 'windowRendered',
-  'processAlive', 'adbConnected', 'uiTreeCaptured', 'e2eExecuted', 'processLaunched', 'windowVisible', 'serviceHealthy',
-]);
-
-const RUNTIME_TELEMETRY_POS_KEYS = new Set([
-  'totalBackendReqs', 'totalBackendRequests', 'totalRequests', 'requestCount',
-  'totalObserved', 'observedRequests', 'wsFrames', 'wsMessagesObserved',
-  'ipcCalls', 'uiEvents', 'httpChecks', 'networkEvents', 'capturedRequests', 'capturedEvents',
-]);
-
-const ANDROID_STRICT_DEVICE_KEYS = new Set([
-  'adbSerial', 'adbDevice', 'deviceSerial', 'androidDevice', 'emulatorId', 'emulatorSerial',
-]);
-
-const ANDROID_DEVICE_ID_KEYS = new Set([
-  'adbSerial', 'adbDevice', 'deviceId', 'deviceSerial', 'androidDevice', 'emulatorId', 'emulatorSerial',
-]);
-
-const POSITIVE_VIEWPORT_GFX_NUM_KEYS = new Set([
-  'fps', 'frameTimeP95Ms', 'renderMs', 'renderedFrames', 'totalFrames', 'drawCalls',
-]);
-
-const TRACE_RUNTIME_METRIC_KEYS = new Set([
-  'backendReqs', 'totalBackendReqs', 'ipcCalls', 'wsFrames', 'httpChecks', 'networkEvents',
-  'renderedFrames', 'totalFrames', 'frameTimeP95Ms',
-  'frameMs', 'fps', 'renderMs', 'viewportWidth', 'viewportHeight', 'pixelDiff',
-  'scrollX', 'scrollY', 'scrollLeft', 'scrollTop', 'earliest',
-  'advanced', 'adbSerial', 'adbDevice', 'deviceId',
-]);
-
-const QA_CONTENT_AUDIT_OBJ_KEYS = new Set(['contentIntegrity', 'textAudit', 'textIntegrity', 'uiTextAudit']);
-const QA_CONTENT_SAMPLES_ARR_KEYS = new Set([
-  'renderedTextSamples', 'visibleTexts', 'uiTextSamples', 'uiTextChecks', 'capturedTexts', 'ocrTexts',
-]);
-const QA_STEP_UI_TEXT_KEYS = new Set([
-  'renderedText', 'visibleText', 'uiText', 'textSample', 'headerText',
-]);
-const QA_SCREENSHOT_STR_KEYS = new Set([
-  'shot', 'screenshot', 'screenshotPath', 'imagePath', 'capturePath', 'pngPath',
-]);
-const QA_SCREENSHOT_ARR_KEYS = new Set([
-  'screenshots', 'visualEvidence', 'visualChecks', 'capturedScreenshots',
-]);
-
-function pickFirstFiniteNumber(obj, keys) {
-  if (!isPlainObject(obj)) return null;
-  for (const k of keys) {
-    if (typeof obj[k] === 'number' && Number.isFinite(obj[k])) return obj[k];
-  }
+const isSkipped = (n) =>
+  n.skipped === true ||
+  n.isSkipped === true ||
+  n.bypassed === true ||
+  n.executed === false ||
+  n.ran === false ||
+  n.tested === false;
+const isBoundary = (o) => o.reachedStart === true || o.reachedEnd === true || o.atBoundary === true;
+const isUnderfill = (o) => o.underfilled === true || o.partialPage === true || o.truncatedEarly === true;
+const isFailedObj = (o) => o.ok === false || FAIL_ST_RE.test(String(o.status || ''));
+const pickNum = (o, ks) => {
+  if (!isPlainObject(o)) return null;
+  for (const k of ks) if (isNum(o[k])) return o[k];
   return null;
-}
-
-function summarizeViolationsByCode(violations) {
-  const summary = {};
-  for (const v of violations) {
-    summary[v.code] = (summary[v.code] || 0) + 1;
-  }
-  return summary;
-}
-
-function formatCommandTokensForClassify(cmd, args = []) {
-  const parts = [cmd, ...(Array.isArray(args) ? args : [])]
-    .map((p) => String(p ?? '').trim())
-    .filter(Boolean)
-    .map((p) => (/\s/.test(p) && !/^["'].*["']$/.test(p) ? `"${p}"` : p));
-  return parts.join(' ');
-}
-
+};
+const nonPlaceholder = (v) => {
+  const t = trimStr(v);
+  return Boolean(t) && !PLACEHOLDER_RE.test(t);
+};
+const isFileSrc = (v) => trimStr(v).toLowerCase() === 'file';
+const isFileProbeCmd = (s) => {
+  const t = trimStr(s);
+  if (!t || !/(?:gui-evidence\.mjs|studio-probes(?:\.mjs)?)/i.test(t)) return false;
+  const m = t.match(/--mode(?:=|\s+)["']?([a-z0-9_-]+)["']?/i);
+  return m ? m[1].toLowerCase() === 'file' : !/(?:--cdp\b|--adb-serial\b|--playwright\b)/i.test(t);
+};
 export function detectCliSkipFilter(cmdOrParts) {
-  const cmdStr = Array.isArray(cmdOrParts)
-    ? formatCommandTokensForClassify(cmdOrParts[0] || '', cmdOrParts.slice(1))
-    : String(cmdOrParts || '').trim();
-  if (!cmdStr) return null;
-  const m = CLI_SKIP_FILTER_RE.exec(cmdStr);
-  if (!m) return null;
-  return { matched: m[0].trim(), command: cmdStr };
-}
-
-function classifySingleCommandSegment(seg) {
-  const s = String(seg || '').trim();
-  if (!s) return 'OTHER';
-  if (INLINE_EVAL_CMD_RE.test(s)) return 'STATIC_OR_UNIT';
-  if (EXPLICIT_RUNTIME_OVERRIDE_CMD_RE.test(s)) return 'RUNTIME_PROBE';
-  if (STATIC_OR_UNIT_CMD_RE.test(s)) return 'STATIC_OR_UNIT';
-  if (RUNTIME_PROBE_CMD_RE.test(s)) return 'RUNTIME_PROBE';
-  return 'OTHER';
+  const s = Array.isArray(cmdOrParts)
+    ? formatCommandTokens(cmdOrParts[0] || '', cmdOrParts.slice(1))
+    : trimStr(cmdOrParts);
+  const m = s && CLI_SKIP_FILTER_RE.exec(s);
+  return m ? { matched: m[0].trim(), command: s } : null;
 }
 
 export function classifyAcceptanceCommand(cmdText) {
   const segs = splitShellSegments(cmdText);
-  if (segs.length === 0) return 'OTHER';
-  const kinds = segs.map(classifySingleCommandSegment);
-  if (kinds.includes('RUNTIME_PROBE')) return 'RUNTIME_PROBE';
-  if (kinds.every((k) => k === 'STATIC_OR_UNIT')) return 'STATIC_OR_UNIT';
-  return 'OTHER';
+  if (!segs.length) return 'OTHER';
+  const ks = segs.map((seg) => {
+    const s = trimStr(seg);
+    if (!s) return 'OTHER';
+    if (INLINE_EVAL_RE.test(s)) return 'STATIC_OR_UNIT';
+    if (RUNTIME_OVR_RE.test(s)) return 'RUNTIME_PROBE';
+    if (STATIC_OR_UNIT_CMD_RE.test(s)) return 'STATIC_OR_UNIT';
+    return RUNTIME_PROBE_CMD_RE.test(s) ? 'RUNTIME_PROBE' : 'OTHER';
+  });
+  return ks.includes('RUNTIME_PROBE')
+    ? 'RUNTIME_PROBE'
+    : ks.every((k) => k === 'STATIC_OR_UNIT')
+      ? 'STATIC_OR_UNIT'
+      : 'OTHER';
 }
 
-function isNonPlaceholderString(v) {
-  if (typeof v !== 'string') return false;
-  const trimmed = v.trim();
-  return Boolean(trimmed) && !PLACEHOLDER_EVIDENCE_VAL_RE.test(trimmed);
+function hasGfxPayload(val) {
+  if (isPlainObject(val))
+    return Object.entries(val).some(
+      ([k, v]) =>
+        isNum(v) &&
+        v > 0 &&
+        /^(?:totalFrames|renderedFrames|fps|frameTimeP95Ms|p95Ms|p90Ms|p50Ms|avgFrameMs|renderMs|drawCalls)$/i.test(k),
+    );
+  if (Array.isArray(val)) return val.some(hasGfxPayload);
+  return nonPlaceholder(val) && /(?:total\s+frames\s+rendered:\s*[1-9]\d*|fps[:=\s]+[1-9]|p95[:=\s]+[1-9])/i.test(val);
 }
 
-function hasPositiveGfxStatsPayload(val) {
-  if (isPlainObject(val)) {
-    for (const [k, v] of Object.entries(val)) {
-      if (typeof v === 'number' && Number.isFinite(v) && v > 0 && /^(?:totalFrames|renderedFrames|fps|frameTimeP95Ms|p95Ms|p90Ms|p50Ms|avgFrameMs|renderMs|drawCalls)$/i.test(k)) {
-        return true;
-      }
-    }
-    return false;
-  }
-  if (Array.isArray(val)) return val.some((item) => hasPositiveGfxStatsPayload(item));
-  if (isNonPlaceholderString(val)) {
-    return /(?:total\s+frames\s+rendered:\s*[1-9]\d*|fps[:=\s]+[1-9]|p95[:=\s]+[1-9])/i.test(val);
-  }
-  return false;
-}
-
-function hasPositiveViewportOrGfxMetric(node) {
-  if (!isPlainObject(node)) return false;
-  for (const [k, v] of Object.entries(node)) {
-    if (POSITIVE_VIEWPORT_GFX_NUM_KEYS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
-      return true;
-    }
-    if ((k === 'gfxinfo' || k === 'framestats') && hasPositiveGfxStatsPayload(v)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isFileModeEvidenceSource(val) {
-  return typeof val === 'string' && val.trim().toLowerCase() === 'file';
-}
-
-function isFileModeProbeCommand(cmdStr) {
-  const s = String(cmdStr || '').trim();
-  if (!s) return false;
-  if (!/(?:gui-evidence\.mjs|studio-probes(?:\.mjs)?)/i.test(s)) return false;
-  const modeMatch = s.match(/--mode(?:=|\s+)["']?([a-z0-9_-]+)["']?/i);
-  if (modeMatch) return modeMatch[1].toLowerCase() === 'file';
-  return !/(?:--cdp\b|--adb-serial\b|--playwright\b)/i.test(s);
-}
-
-function hasPositiveRuntimeEvidenceObject(obj) {
-  if (!isPlainObject(obj)) return false;
-  if (isFileModeEvidenceSource(obj.evidenceSource)) return false;
-  for (const [k, v] of Object.entries(obj)) {
-    if (RUNTIME_EVIDENCE_STR_KEYS.has(k) && isNonPlaceholderString(v)) return true;
-    if (RUNTIME_EVIDENCE_NUM_KEYS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) return true;
-    if (RUNTIME_EVIDENCE_BOOL_KEYS.has(k) && v === true) return true;
-    if (Array.isArray(v) && v.length > 0 && /^(?:windows|screenshots|devices|httpChecks|ipcChecks|subprocesses|processes|probes)$/i.test(k)) {
-      if (v.some((item) => (typeof item === 'string' ? isNonPlaceholderString(item) : isPlainObject(item) && Object.keys(item).length > 0))) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function extractCommandStringsFromNode(node, location) {
-  const out = [];
-  if (!isPlainObject(node)) return out;
-  const extraArgs = Array.isArray(node.args)
-    ? node.args
-    : Array.isArray(node.verifyArgs)
-      ? node.verifyArgs
-      : [];
-  for (const key of ['command', 'cmd', 'execCommand', 'verifyCommand']) {
-    const val = node[key];
-    if (typeof val === 'string' && val.trim()) {
-      const full = extraArgs.length > 0 ? formatCommandTokensForClassify(val, extraArgs) : val.trim();
-      out.push({ location: `${location}.${key}`, command: full });
-    } else if (Array.isArray(val) && val.length > 0 && val.every((x) => typeof x === 'string')) {
-      const full = formatCommandTokensForClassify(val[0], [...val.slice(1), ...extraArgs]);
-      if (full) out.push({ location: `${location}.${key}`, command: full });
-    }
-  }
-  if (Array.isArray(node.commands)) {
-    for (let i = 0; i < node.commands.length; i++) {
-      const item = node.commands[i];
-      if (typeof item === 'string' && item.trim()) {
-        out.push({ location: `${location}.commands[${i}]`, command: item.trim() });
-      }
-    }
-  } else if (typeof node.commands === 'string' && node.commands.trim()) {
-    out.push({ location: `${location}.commands`, command: node.commands.trim() });
-  }
-  return out;
-}
-
-function getNodeDescriptorText(node) {
-  if (!isPlainObject(node)) return '';
-  const parts = [];
-  for (const k of ['name', 'title', 'action', 'step', 'check', 'assertion', 'label', 'desc', 'description', 'scenario', 'mode', 'kind', 'type', 'id', 'metric']) {
-    if (typeof node[k] === 'string' && node[k].trim()) parts.push(node[k].trim());
-  }
-  return parts.join(' ');
-}
-
-function isStaticOrUnitStepNode(step) {
-  if (!isPlainObject(step)) return false;
-  const cmds = extractCommandStringsFromNode(step, 'step');
-  if (cmds.length > 0) {
-    const kinds = cmds.map((c) => classifyAcceptanceCommand(c.command));
-    if (kinds.includes('RUNTIME_PROBE')) return false;
-    if (kinds.every((k) => k === 'STATIC_OR_UNIT')) return true;
-  }
-  const desc = getNodeDescriptorText(step);
-  if (!desc) return false;
-  if (RUNTIME_STEP_NAME_HINT_RE.test(desc)) return false;
-  return STATIC_OR_UNIT_STEP_NAME_RE.test(desc);
-}
-
-function hasRealRuntimeTraceSamples(arr, parentNode, activeProfiles = null) {
-  if (!Array.isArray(arr) || arr.length === 0) return false;
-  if (parentNode && isStaticOrUnitStepNode(parentNode)) return false;
-  const profileMetricKeySet = new Set(activeProfiles?.enabled ? activeProfiles.runtimeMetricKeys || [] : []);
-  for (const item of arr) {
-    if (!isPlainObject(item)) continue;
-    if (isStaticOrUnitStepNode(item)) continue;
-    if (typeof item.x === 'number' && Number.isFinite(item.x) && typeof item.y === 'number' && Number.isFinite(item.y)) {
-      return true;
-    }
-    for (const [k, v] of Object.entries(item)) {
-      const isProfileMetricKey = profileMetricKeySet.has(k);
-      if (!TRACE_RUNTIME_METRIC_KEYS.has(k) && !isProfileMetricKey) continue;
-      if (typeof v === 'number' && Number.isFinite(v)) {
-        if (isProfileMetricKey || k === 'fps' || k === 'frameTimeP95Ms' || k === 'renderMs' || k === 'renderedFrames' || k === 'totalFrames' || k === 'backendReqs' || k === 'totalBackendReqs' || k === 'ipcCalls' || k === 'wsFrames' || k === 'httpChecks' || k === 'networkEvents' || k === 'viewportWidth' || k === 'viewportHeight') {
-          if (v > 0) return true;
-        } else {
-          return true;
-        }
-      }
-      if (typeof v === 'boolean' && k === 'advanced') return true;
-      if ((k === 'adbSerial' || k === 'adbDevice' || k === 'deviceId') && isNonPlaceholderString(v)) return true;
-    }
-  }
-  return false;
-}
-
-function isQaReportExplicitlyFailed(doc) {
-  return (
-    isPlainObject(doc) &&
-    (doc.ok === false ||
-      doc.passed === false ||
-      ['status', 'result', 'verdict', 'state'].some(
-        (k) => typeof doc[k] === 'string' && QA_FAIL_OR_SKIP_STATUS_RE.test(doc[k].trim()),
-      ))
+const hasGfxMetric = (n) =>
+  isPlainObject(n) &&
+  Object.entries(n).some(
+    ([k, v]) =>
+      (GFX_NUM_KEYS.has(k) && isNum(v) && v > 0) || ((k === 'gfxinfo' || k === 'framestats') && hasGfxPayload(v)),
   );
-}
 
-function collectReportStepNodes(doc) {
-  if (!isPlainObject(doc)) return [];
-  const items = [];
-  for (const key of ['steps', 'cases', 'checks', 'suites']) {
-    if (Array.isArray(doc[key])) {
-      for (const el of doc[key]) {
-        if (isPlainObject(el)) items.push(el);
-      }
+function hasRtEvidenceObj(obj) {
+  if (!isPlainObject(obj) || isFileSrc(obj.evidenceSource)) return false;
+  for (const [k, v] of Object.entries(obj)) {
+    if (
+      (RT_STR_KEYS.has(k) && nonPlaceholder(v)) ||
+      (RT_NUM_KEYS.has(k) && isNum(v) && v > 0) ||
+      (RT_BOOL_KEYS.has(k) && v === true)
+    )
+      return true;
+    if (
+      Array.isArray(v) &&
+      v.length &&
+      /^(?:windows|screenshots|devices|httpChecks|ipcChecks|subprocesses|processes|probes)$/i.test(k) &&
+      v.some((x) => (typeof x === 'string' ? nonPlaceholder(x) : isPlainObject(x) && Object.keys(x).length > 0))
+    ) {
+      return true;
     }
   }
-  return items;
+  return false;
 }
+
+const nodeDesc = (n) =>
+  isPlainObject(n)
+    ? sp('name title action step check assertion label desc description scenario mode kind type id metric')
+        .map((k) => trimStr(n[k]))
+        .filter(Boolean)
+        .join(' ')
+    : '';
+
+function isStaticStep(step) {
+  if (!isPlainObject(step)) return false;
+  const cmds = extractNodeCommands(step, 'step');
+  if (cmds.length) {
+    const ks = cmds.map((c) => classifyAcceptanceCommand(c.command));
+    if (ks.includes('RUNTIME_PROBE')) return false;
+    if (ks.every((k) => k === 'STATIC_OR_UNIT')) return true;
+  }
+  const d = nodeDesc(step);
+  return Boolean(d) && !RUNTIME_STEP_NAME_HINT_RE.test(d) && STATIC_STEP_RE.test(d);
+}
+
+function hasRtTrace(arr, parent, prof) {
+  if (!Array.isArray(arr) || !arr.length || (parent && isStaticStep(parent))) return false;
+  const pKeys = new Set(prof?.enabled ? prof.runtimeMetricKeys || [] : []);
+  for (const it of arr) {
+    if (!isPlainObject(it) || isStaticStep(it)) continue;
+    if (isNum(it.x) && isNum(it.y)) return true;
+    for (const [k, v] of Object.entries(it)) {
+      if (isNum(v) && (TRACE_POS_KEYS.has(k) || pKeys.has(k) ? v > 0 : TRACE_ANY_KEYS.has(k))) return true;
+      if (
+        (k === 'advanced' && typeof v === 'boolean') ||
+        ((k === 'adbSerial' || k === 'adbDevice' || k === 'deviceId') && nonPlaceholder(v))
+      )
+        return true;
+    }
+  }
+  return false;
+}
+
+const isExplicitFail = (d) =>
+  isPlainObject(d) &&
+  (d.ok === false ||
+    d.passed === false ||
+    STATUS_KEYS.some((k) => typeof d[k] === 'string' && FAIL_ST_RE.test(d[k].trim())));
+
+const claimedPass = (n, inh) =>
+  isPlainObject(n) &&
+  !isExplicitFail(n) &&
+  (n.ok === true ||
+    n.passed === true ||
+    STATUS_KEYS.some((k) => typeof n[k] === 'string' && PASS_ST_RE.test(n[k].trim())) ||
+    Boolean(inh));
 
 export function discoverProjectQaReports(projectDir, optionsOrExtraAuditDir = {}) {
-  const extraAuditDir =
+  const extra =
     typeof optionsOrExtraAuditDir === 'string'
       ? optionsOrExtraAuditDir
       : String(optionsOrExtraAuditDir?.extraAuditDir || optionsOrExtraAuditDir?.auditDir || '');
   const dirs = [];
-  const seenDirs = new Set();
-  const pushDir = (d) => {
-    if (!d) return;
+  const seenD = new Set();
+  for (const d of [projectDir ? join(resolve(projectDir), '.audit') : '', extra]) {
+    if (!d) continue;
     const abs = resolve(d);
-    const key = normalizePathKey(abs);
-    if (seenDirs.has(key) || !existsSync(abs)) return;
-    seenDirs.add(key);
-    dirs.push(abs);
-  };
-  if (projectDir) pushDir(join(resolve(projectDir), '.audit'));
-  if (extraAuditDir) pushDir(extraAuditDir);
-
+    const k = normalizePathKey(abs);
+    if (!seenD.has(k) && existsSync(abs)) (seenD.add(k), dirs.push(abs));
+  }
   const found = [];
-  const seenFiles = new Set();
-  const walk = (dir, depth) => {
-    if (depth > 2) return;
-    let entries = [];
+  const seenF = new Set();
+  const walk = (dir, dep) => {
+    if (dep > 2) return;
     try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const ent of entries) {
-      const name = ent.name;
-      const full = join(dir, name);
-      let lst;
-      try {
-        lst = lstatSync(full);
-      } catch {
-        continue;
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, e.name);
+        let lst;
+        try {
+          lst = lstatSync(full);
+        } catch {
+          continue;
+        }
+        if (lst.isSymbolicLink()) continue;
+        if (lst.isDirectory()) {
+          if (dep < 2 && e.name !== 'checkpoints' && e.name !== 'node_modules' && !/^isolated-/i.test(e.name))
+            walk(full, dep + 1);
+        } else if (lst.isFile() && !INTERNAL_AUDIT_RE.test(e.name) && QA_REPORT_RE.test(e.name)) {
+          const k = normalizePathKey(full);
+          if (!seenF.has(k)) (seenF.add(k), found.push(full));
+        }
       }
-      if (lst.isSymbolicLink()) continue;
-      if (lst.isDirectory()) {
-        if (name === 'checkpoints' || name === 'node_modules' || /^isolated-/i.test(name)) continue;
-        if (depth < 2) walk(full, depth + 1);
-        continue;
-      }
-      if (!lst.isFile()) continue;
-      if (ENGINE_INTERNAL_AUDIT_FILE_RE.test(name)) continue;
-      if (!QA_REPORT_FILENAME_RE.test(name)) continue;
-      const key = normalizePathKey(full);
-      if (!seenFiles.has(key)) {
-        seenFiles.add(key);
-        found.push(full);
-      }
-    }
+    } catch {}
   };
-  for (const d of dirs) walk(d, 0);
-  found.sort();
-  return found;
+  dirs.forEach((d) => walk(d, 0));
+  return found.sort();
 }
 
-function extractNodeTelemetry(node, maxDepth = 0) {
+function getTelemetry(node, maxDepth = 0) {
   const out = { hasPositiveField: false, maxPositiveCount: -1, positiveFields: [] };
-  if (!isPlainObject(node)) return out;
-  const visit = (obj, depth) => {
-    if (!isPlainObject(obj)) return;
-    for (const [k, v] of Object.entries(obj)) {
-      if (QA_POSITIVE_TELEMETRY_KEY_RE.test(k) && typeof v === 'number' && Number.isFinite(v)) {
+  const visit = (o, d) => {
+    if (!isPlainObject(o)) return;
+    for (const [k, v] of Object.entries(o)) {
+      if (POS_TEL_RE.test(k) && isNum(v)) {
         out.hasPositiveField = true;
         if (v > out.maxPositiveCount) out.maxPositiveCount = v;
         out.positiveFields.push({ key: k, value: v });
-      } else if (depth < maxDepth && isPlainObject(v) && /^(?:telemetry|network|metrics|summary|networkTelemetry|probe|stats)$/i.test(k)) {
-        visit(v, depth + 1);
-      }
+      } else if (
+        d < maxDepth &&
+        isPlainObject(v) &&
+        /^(?:telemetry|network|metrics|summary|networkTelemetry|probe|stats)$/i.test(k)
+      )
+        visit(v, d + 1);
     }
   };
   visit(node, 0);
   return out;
 }
 
-function resolveNodeClaimedPass(node, inheritedPass) {
-  if (!isPlainObject(node)) return false;
-  if (node.ok === false || node.passed === false) return false;
-  for (const k of ['status', 'result', 'verdict', 'state']) {
-    if (typeof node[k] === 'string' && QA_FAIL_OR_SKIP_STATUS_RE.test(node[k].trim())) return false;
-  }
-  if (node.ok === true || node.passed === true) return true;
-  for (const k of ['status', 'result', 'verdict', 'state']) {
-    if (typeof node[k] === 'string' && QA_PASS_STATUS_RE.test(node[k].trim())) return true;
-  }
-  return Boolean(inheritedPass);
+function isRangeVal(k, v) {
+  if (typeof v !== 'string' || RANGE_META_RE.test(k) || !RANGE_STR_RE.test(v)) return false;
+  if (/[~～–—]/.test(v) || RANGE_METRIC_RE.test(k)) return true;
+  const m = /^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(v);
+  if (m && +m[1] >= 1900 && +m[1] <= 2100 && +m[2] >= 1 && +m[2] <= 12) return false;
+  return /[a-zA-Z%]\s*$/.test(v);
 }
 
-function isRangeLiteralValue(key, val) {
-  if (typeof val !== 'string' || QA_RANGE_META_KEY_RE.test(key)) return false;
-  if (!QA_RANGE_STRING_RE.test(val)) return false;
-  if (/[~～–—]/.test(val)) return true;
-  if (QA_RANGE_METRIC_KEY_RE.test(key)) return true;
-  const m = /^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(val);
-  if (m && Number(m[1]) >= 1900 && Number(m[1]) <= 2100 && Number(m[2]) >= 1 && Number(m[2]) <= 12) return false;
-  return /[a-zA-Z%]\s*$/.test(val);
-}
-
-function hasMinMaxAggregatePair(node) {
+function hasMinMax(node) {
   const mins = new Set();
   const maxs = new Set();
   for (const [k, v] of Object.entries(node)) {
-    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
-    const minM = /^min([A-Z_][A-Za-z0-9_]*)$/.exec(k);
-    if (minM) mins.add(minM[1].toLowerCase());
-    const maxM = /^max([A-Z_][A-Za-z0-9_]*)$/.exec(k);
-    if (maxM) maxs.add(maxM[1].toLowerCase());
+    const m = isNum(v) && /^(min|max)([A-Z_]\w*)$/.exec(k);
+    if (m) (m[1] === 'min' ? mins : maxs).add(m[2].toLowerCase());
   }
-  for (const m of mins) {
-    if (maxs.has(m)) return true;
-  }
-  return false;
+  return [...mins].some((m) => maxs.has(m));
 }
 
-function detectNegativeNetworkAssertion(node) {
-  const negativeKeys = [];
+function negNetAssertions(node) {
+  const neg = [];
   for (const [k, v] of Object.entries(node)) {
-    if (!QA_NEGATIVE_NET_KEY_RE.test(k)) continue;
-    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-      negativeKeys.push(`${k}=${v}`);
-    } else if (
-      isPlainObject(v) &&
-      (typeof v.max === 'number' || typeof v.limit === 'number' || typeof v.expected === 'number' || typeof v.actual === 'number' || typeof v.observed === 'number')
-    ) {
-      negativeKeys.push(k);
-    }
+    if (!NEG_NET_RE.test(k)) continue;
+    if (isNum(v) && v >= 0) neg.push(`${k}=${v}`);
+    else if (isPlainObject(v) && sp('max limit expected actual observed').some((f) => typeof v[f] === 'number'))
+      neg.push(k);
   }
-  if (negativeKeys.length > 0) return negativeKeys;
-
-  const desc = getNodeDescriptorText(node);
-  if (!desc || !QA_NET_SEMANTIC_TEXT_RE.test(desc)) return [];
-  const op = typeof node.operator === 'string' ? node.operator.trim().toLowerCase() : '';
-  if (/^(?:>|>=|gt|gte|!=|!==)$/.test(op)) return [];
-  const hasBoundField =
+  if (neg.length) return neg;
+  const d = nodeDesc(node);
+  if (!d || !NET_TEXT_RE.test(d)) return [];
+  const op = trimStr(node.operator).toLowerCase();
+  if (/^(?:>=?|gt|gte|!==?)$/.test(op)) return [];
+  const bound =
     node.expected === 0 ||
-    typeof node.limit === 'number' ||
-    typeof node.max === 'number' ||
-    typeof node.lte === 'number' ||
-    (/^(?:<=|<|lte|lt|===|==|eq)$/.test(op) && typeof node.expected === 'number' && node.expected >= 0);
-  const hasBoundText = /(?:<=|<|===?\s*0|不超过|为\s*0|零请求|无偷连|无轮询|禁止请求)/i.test(desc);
-  if (hasBoundField || hasBoundText) return [`semantic:${desc.slice(0, 60)}`];
-  return [];
+    sp('limit max lte').some((f) => typeof node[f] === 'number') ||
+    (/^(?:<=?|lte|lt|===?|eq)$/.test(op) && typeof node.expected === 'number' && node.expected >= 0) ||
+    /(?:<=|<|===?\s*0|不超过|为\s*0|零请求|无偷连|无轮询|禁止请求)/i.test(d);
+  return bound ? [`semantic:${d.slice(0, 60)}`] : [];
 }
 
-function findTraceArrayOnNode(node) {
-  for (const [k, v] of Object.entries(node)) {
-    if (QA_TRACE_ARRAY_KEY_RE.test(k) && Array.isArray(v)) {
-      return { key: k, arr: v };
-    }
-  }
-  for (const subKey of ['result', 'data', 'details']) {
-    if (isPlainObject(node[subKey])) {
-      for (const [k, v] of Object.entries(node[subKey])) {
-        if (QA_TRACE_ARRAY_KEY_RE.test(k) && Array.isArray(v)) {
-          return { key: `${subKey}.${k}`, arr: v };
-        }
-      }
-    }
+function findTraceArr(node) {
+  for (const [p, o] of [
+    ['', node],
+    ...sp('result data details')
+      .filter((k) => isPlainObject(node[k]))
+      .map((k) => [`${k}.`, node[k]]),
+  ]) {
+    for (const [k, v] of Object.entries(o))
+      if (TRACE_ARR_RE.test(k) && Array.isArray(v)) return { key: `${p}${k}`, arr: v };
   }
   return null;
 }
 
-function resolveEffectiveMinBaseline(node, cfg) {
-  if (cfg.activeProfiles.enabled) {
-    return cfg.activeProfiles.resolveNodeMinBaseline(node);
-  }
-  if (typeof node?.minItemsBaseline === 'number' && Number.isFinite(node.minItemsBaseline)) {
-    return node.minItemsBaseline;
-  }
-  return Number.isFinite(cfg.minItemsBaseline) ? cfg.minItemsBaseline : 0;
-}
+const minBase = (n, cfg) =>
+  cfg.activeProfiles.enabled
+    ? cfg.activeProfiles.resolveNodeMinBaseline(n)
+    : isNum(n?.minItemsBaseline)
+      ? n.minItemsBaseline
+      : cfg.minItemsBaseline;
 
-function auditTraceSequence({ arr, parentNode, source, location, cfg, pushViolation }) {
-  if (!Array.isArray(arr) || arr.length === 0) return;
-  if (!arr.every((it) => isPlainObject(it))) return;
+function auditTraceSequence({ arr, parentNode, location, cfg, addV }) {
+  if (!Array.isArray(arr) || !arr.length || !arr.every(isPlainObject)) return;
+  const snapKeys = [...SNAP_KEYS, ...cfg.activeProfiles.snapDiffKeys];
+  const deltaKeys = [...DELTA_KEYS, ...cfg.activeProfiles.deltaKeys];
+  const loadedKeys = [...cfg.activeProfiles.loadedCountKeys, ...sp('loadedCount count itemsCount fetchedCount')];
+  const mb = minBase(parentNode, cfg);
+  const planned = pickNum(parentNode, sp('plannedPans expectedSteps totalPans dragCount scrollCount'));
+  const allowShort = parentNode?.expectedShortHistory === true;
 
-  const snapKeys = [...QA_SNAP_DIFF_KEYS, ...cfg.activeProfiles.snapDiffKeys];
-  const deltaKeys = [...QA_DELTA_KEYS, ...cfg.activeProfiles.deltaKeys];
-  const loadedKeys = [...cfg.activeProfiles.loadedCountKeys, 'loadedCount', 'count', 'itemsCount', 'fetchedCount'];
-  const minBaseline = resolveEffectiveMinBaseline(parentNode, cfg);
-  const planned = pickFirstFiniteNumber(parentNode, ['plannedPans', 'expectedSteps', 'totalPans', 'dragCount', 'scrollCount']);
-  const allowShortHistory = parentNode?.expectedShortHistory === true;
-
-  let earlyUnderfillHit = false;
+  let earlyHit = false;
   for (let i = 0; i < arr.length; i++) {
     const it = arr[i];
-    if (it.underfilled === true || it.partialPage === true || it.truncatedEarly === true) {
-      earlyUnderfillHit = true;
-      pushViolation({
-        code: 'STALLED_OR_TAIL_DEAD',
-        subcode: 'EARLY_UNDERFILL_BOUNDARY',
-        source,
-        location: `${location}[${i}]`,
-        message: `轨迹第 ${i + 1} 步出现欠充或过早截断标记`,
-        fixHint: '核查分页/拉取逻辑与首屏初始化条数，严禁将欠充截断记为通过',
-        evidence: { index: i, underfilled: it.underfilled, partialPage: it.partialPage, truncatedEarly: it.truncatedEarly },
+    if (isUnderfill(it)) {
+      earlyHit = true;
+      addV('STALLED_OR_TAIL_DEAD', 'EARLY_UNDERFILL_BOUNDARY', `${location}[${i}]`, {
+        index: i,
+        underfilled: it.underfilled,
+        partialPage: it.partialPage,
+        truncatedEarly: it.truncatedEarly,
       });
       break;
     }
-    const atBoundary = it.reachedStart === true || it.reachedEnd === true || it.atBoundary === true;
-    if (atBoundary && !allowShortHistory && it.expectedShortHistory !== true) {
-      const loaded = pickFirstFiniteNumber(it, loadedKeys);
-      if ((minBaseline > 0 && loaded !== null && loaded < minBaseline) || (i <= 1 && planned !== null && planned >= 4)) {
-        earlyUnderfillHit = true;
-        pushViolation({
-          code: 'STALLED_OR_TAIL_DEAD',
-          subcode: 'EARLY_UNDERFILL_BOUNDARY',
-          source,
-          location: `${location}[${i}]`,
-          message:
-            i <= 1
-              ? `轨迹前 2 步即过早触发到顶边界 (${loaded !== null && minBaseline > 0 ? `loaded=${loaded} < ${minBaseline}` : `planned=${planned}`})`
-              : `轨迹第 ${i + 1} 步触发到顶边界但数据量欠充 (loaded=${loaded} < ${minBaseline})`,
-          fixHint: '检查历史数据是否首屏欠充或错误判定到顶；若确属极短样本须显式标 expectedShortHistory: true',
-          evidence: { index: i, loaded, minBaseline, planned },
+    if (isBoundary(it) && !allowShort && it.expectedShortHistory !== true) {
+      const loaded = pickNum(it, loadedKeys);
+      if ((mb > 0 && loaded !== null && loaded < mb) || (i <= 1 && planned !== null && planned >= 4)) {
+        earlyHit = true;
+        addV('STALLED_OR_TAIL_DEAD', 'EARLY_UNDERFILL_BOUNDARY', `${location}[${i}]`, {
+          index: i,
+          loaded,
+          minBaseline: mb,
+          planned,
         });
         break;
       }
     }
   }
-
   if (arr.length < 2) return;
 
-  let effectiveLen = arr.length;
-  if (!earlyUnderfillHit) {
-    for (let i = 2; i < arr.length; i++) {
-      const it = arr[i];
-      if (it.reachedStart === true || it.reachedEnd === true || it.atBoundary === true) {
-        effectiveLen = i + 1;
+  let effLen = arr.length;
+  if (!earlyHit) {
+    for (let i = 2; i < arr.length; i++)
+      if (isBoundary(arr[i])) {
+        effLen = i + 1;
         break;
       }
+  }
+  const readSnap = (o) => {
+    const s = {};
+    for (const k of snapKeys) if (o[k] != null) s[k] = o[k];
+    return Object.keys(s).length ? s : null;
+  };
+  const snapDiff = (a, b) => {
+    let cmp = 0;
+    for (const k of snapKeys) {
+      if (a[k] !== undefined && b[k] !== undefined) {
+        cmp++;
+        if (
+          (typeof a[k] === 'object' ? JSON.stringify(a[k]) : a[k]) !==
+          (typeof b[k] === 'object' ? JSON.stringify(b[k]) : b[k])
+        )
+          return true;
+      }
     }
+    return cmp ? false : null;
+  };
+
+  let startSnap = null;
+  if (isPlainObject(parentNode)) {
+    const s = {};
+    if ((parentNode.startEarliest ?? parentNode.initialEarliest) !== undefined)
+      s.earliest = parentNode.startEarliest ?? parentNode.initialEarliest;
+    if (parentNode.startOffset !== undefined) s.offset = parentNode.startOffset;
+    for (const f of cfg.activeProfiles.startSnapFields)
+      if (parentNode[f.parentKey] !== undefined) s[f.snapKey] = parentNode[f.parentKey];
+    if (Object.keys(s).length) startSnap = s;
   }
 
-  const statuses = [];
-  const hasProfileStartSnap =
-    isPlainObject(parentNode) &&
-    cfg.activeProfiles.startSnapFields.some((f) => parentNode[f.parentKey] !== undefined);
-  const hasStartSnap =
-    isPlainObject(parentNode) &&
-    (parentNode.startEarliest !== undefined ||
-      parentNode.initialEarliest !== undefined ||
-      parentNode.startOffset !== undefined ||
-      hasProfileStartSnap);
-
-  const readSnap = (obj) => {
-    const snap = {};
-    let count = 0;
-    for (const k of snapKeys) {
-      if (obj[k] !== undefined && obj[k] !== null) {
-        snap[k] = obj[k];
-        count++;
-      }
-    }
-    return count > 0 ? snap : null;
-  };
-
-  const snapChanged = (prev, curr) => {
-    if (!prev || !curr) return null;
-    let compared = 0;
-    for (const k of snapKeys) {
-      if (prev[k] !== undefined && curr[k] !== undefined) {
-        compared++;
-        const a = typeof prev[k] === 'object' ? JSON.stringify(prev[k]) : prev[k];
-        const b = typeof curr[k] === 'object' ? JSON.stringify(curr[k]) : curr[k];
-        if (a !== b) return true;
-      }
-    }
-    return compared > 0 ? false : null;
-  };
-
-  const parentStartSnap = hasStartSnap
-    ? (() => {
-        const snap = {
-          earliest: parentNode.startEarliest ?? parentNode.initialEarliest,
-          offset: parentNode.startOffset,
-        };
-        for (const f of cfg.activeProfiles.startSnapFields) {
-          if (parentNode[f.parentKey] !== undefined) {
-            snap[f.snapKey] = parentNode[f.parentKey];
-          }
-        }
-        return snap;
-      })()
-    : null;
-
-  for (let i = 0; i < effectiveLen; i++) {
+  const sts = [];
+  for (let i = 0; i < effLen; i++) {
     const it = arr[i];
-    let explicitState = null;
-    for (const k of QA_STALL_BOOL_KEYS) {
-      if (it[k] === true) explicitState = 'stalled';
-      else if (it[k] === false && explicitState === null) explicitState = 'advanced';
+    let st = null;
+    for (const k of STALL_BOOLS)
+      if (it[k] === true) st = 'stalled';
+      else if (it[k] === false && st === null) st = 'advanced';
+    for (const k of PROG_BOOLS)
+      if (it[k] === true && st !== 'stalled') st = 'advanced';
+      else if (it[k] === false) st = 'stalled';
+    if (st === null) {
+      const nums = deltaKeys.map((k) => it[k]).filter(isNum);
+      if (nums.length) st = nums.some((n) => n !== 0) ? 'advanced' : 'stalled';
     }
-    for (const k of QA_PROGRESS_BOOL_KEYS) {
-      if (it[k] === true && explicitState !== 'stalled') explicitState = 'advanced';
-      else if (it[k] === false) explicitState = 'stalled';
-    }
-    if (explicitState === null) {
-      let hasDelta = false;
-      let nonZeroDelta = false;
-      for (const k of deltaKeys) {
-        if (typeof it[k] === 'number' && Number.isFinite(it[k])) {
-          hasDelta = true;
-          if (it[k] !== 0) nonZeroDelta = true;
-        }
-      }
-      if (hasDelta) explicitState = nonZeroDelta ? 'advanced' : 'stalled';
-    }
-    if (explicitState !== null) {
-      statuses.push(explicitState);
+    if (st !== null) {
+      sts.push(st);
       continue;
     }
-    const currSnap = readSnap(it);
-    if (currSnap) {
-      if (i === 0 && parentStartSnap) {
-        const diff = snapChanged(parentStartSnap, currSnap);
-        if (diff !== null) statuses.push(diff ? 'advanced' : 'stalled');
-      } else if (i > 0) {
-        const prevSnap = readSnap(arr[i - 1]);
-        const diff = snapChanged(prevSnap, currSnap);
-        if (diff !== null) statuses.push(diff ? 'advanced' : 'stalled');
-      }
-    }
+    const cur = readSnap(it);
+    const base = i === 0 ? startSnap : readSnap(arr[i - 1]);
+    const diff = cur && base ? snapDiff(base, cur) : null;
+    if (diff !== null) sts.push(diff ? 'advanced' : 'stalled');
   }
+  if (!sts.length) return;
 
-  if (statuses.length === 0) return;
-
-  let maxStreak = 0;
-  let curStreak = 0;
-  let advancedCount = 0;
-  for (const st of statuses) {
-    if (st === 'advanced') {
-      advancedCount++;
-      curStreak = 0;
-    } else {
-      curStreak++;
-      if (curStreak > maxStreak) maxStreak = curStreak;
-    }
-  }
-
-  if (maxStreak >= cfg.maxConsecutiveStalls) {
-    pushViolation({
-      code: 'STALLED_OR_TAIL_DEAD',
-      subcode: 'CONSECUTIVE_STALL',
-      source,
-      location,
-      message: `连续停滞 ${maxStreak} 步（阈值 >= ${cfg.maxConsecutiveStalls}），存在拉不动/卡死假通过`,
-      fixHint: '排查连续交互中段或后段无状态推进的根因，并逐屏断言推进量',
-      evidence: { maxStreak, threshold: cfg.maxConsecutiveStalls, effectiveSteps: statuses.length, advancedCount },
+  let maxS = 0;
+  let curS = 0;
+  let adv = 0;
+  for (const s of sts)
+    if (s === 'advanced') (adv++, (curS = 0));
+    else if (++curS > maxS) maxS = curS;
+  if (maxS >= cfg.maxConsecutiveStalls)
+    addV('STALLED_OR_TAIL_DEAD', 'CONSECUTIVE_STALL', location, {
+      maxStreak: maxS,
+      threshold: cfg.maxConsecutiveStalls,
+      effectiveSteps: sts.length,
+      advancedCount: adv,
     });
-  }
-
-  if (statuses.length >= 4) {
-    const tailSlice = statuses.slice(-cfg.tailDeadWindow);
-    const tailAllStalled = tailSlice.length >= cfg.tailDeadWindow && tailSlice.every((s) => s === 'stalled');
-    const secondHalf = statuses.slice(Math.floor(statuses.length / 2));
-    const secondHalfAdvanced = secondHalf.filter((s) => s === 'advanced').length;
-    if (tailAllStalled || secondHalfAdvanced === 0) {
-      pushViolation({
-        code: 'STALLED_OR_TAIL_DEAD',
-        subcode: 'TAIL_DEAD',
-        source,
-        location,
-        message: `轨迹尾部彻底死亡（末 ${cfg.tailDeadWindow} 步全停滞或后半段 0 推进）`,
-        fixHint: '检查首尾可动但后续失效的边界锁/状态机卡死缺陷，补齐逐屏持续推进验证',
-        evidence: { effectiveSteps: statuses.length, tailDeadWindow: cfg.tailDeadWindow, secondHalfAdvanced },
+  if (sts.length >= 4) {
+    const tail = sts.slice(-cfg.tailDeadWindow);
+    const halfAdv = sts.slice(sts.length >> 1).filter((s) => s === 'advanced').length;
+    if ((tail.length >= cfg.tailDeadWindow && tail.every((s) => s === 'stalled')) || !halfAdv) {
+      addV('STALLED_OR_TAIL_DEAD', 'TAIL_DEAD', location, {
+        effectiveSteps: sts.length,
+        tailDeadWindow: cfg.tailDeadWindow,
+        secondHalfAdvanced: halfAdv,
       });
     }
   }
-
-  if (statuses.length >= 2) {
-    const ratio = advancedCount / statuses.length;
-    if (ratio < cfg.minProgressRatio) {
-      pushViolation({
-        code: 'STALLED_OR_TAIL_DEAD',
-        subcode: 'LOW_PROGRESS_RATIO',
-        source,
-        location,
-        message: `有效推进比例过低 (${(ratio * 100).toFixed(1)}% < ${(cfg.minProgressRatio * 100).toFixed(1)}%)`,
-        fixHint: '提升有效推进覆盖并在连续交互每一步验证真实状态前进',
-        evidence: { advancedCount, effectiveSteps: statuses.length, progressRatio: Number(ratio.toFixed(4)), minProgressRatio: cfg.minProgressRatio },
-      });
-    }
+  if (sts.length >= 2 && adv / sts.length < cfg.minProgressRatio) {
+    addV('STALLED_OR_TAIL_DEAD', 'LOW_PROGRESS_RATIO', location, {
+      adv,
+      steps: sts.length,
+      ratio: Number((adv / sts.length).toFixed(4)),
+    });
   }
 }
 
 export function hasRealAndroidDeviceEvidence(doc) {
   if (!doc || typeof doc !== 'object') return false;
-  const visited = new WeakSet();
-  let hasRealDeviceSerial = false;
-  let hasRuntimeSignal = false;
-  const isAndroidDoc =
+  const seen = new WeakSet();
+  let hasSerial = false;
+  let hasRt = false;
+  const isAndroid =
     isPlainObject(doc) &&
     ((typeof doc.platform === 'string' && /android/i.test(doc.platform)) ||
       (Array.isArray(doc.coveredPlatforms) && doc.coveredPlatforms.some((p) => /android/i.test(String(p || '')))));
-
-  const scan = (node, inheritedPass) => {
-    if (!node || typeof node !== 'object' || visited.has(node)) return;
-    visited.add(node);
-    if (Array.isArray(node)) {
-      for (const item of node) scan(item, inheritedPass);
-      return;
+  const chkSerial = (o) => {
+    for (const [k, v] of Object.entries(o))
+      if ((ADB_STRICT_KEYS.has(k) || ((k === 'deviceId' || k === 'serial') && isAndroid)) && nonPlaceholder(v))
+        hasSerial = true;
+  };
+  const scan = (n, inh) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) return n.forEach((x) => scan(x, inh));
+    const cp = claimedPass(n, inh);
+    if (!cp || isSkipped(n)) return;
+    if (hasGfxMetric(n)) hasRt = true;
+    for (const k of sp('runtimeEvidence runtimeProof deviceEvidence device android')) {
+      if (isPlainObject(n[k])) (chkSerial(n[k]), hasRtEvidenceObj(n[k]) && (hasRt = true));
     }
-    const claimedPass = resolveNodeClaimedPass(node, inheritedPass);
-    const skipped =
-      node.skipped === true ||
-      node.isSkipped === true ||
-      node.bypassed === true ||
-      node.executed === false ||
-      node.ran === false ||
-      node.tested === false;
-    if (!claimedPass || skipped) return;
+    chkSerial(n);
+    if (
+      Object.entries(n).some(([k, v]) => TEL_POS_KEYS.has(k) && isNum(v) && v > 0) ||
+      sp('cases steps scenarios').some((k) => Array.isArray(n[k]) && n[k].length)
+    )
+      hasRt = true;
+    if (extractNodeCommands(n, 'n').some((c) => ANDROID_CMD_RE.test(c.command))) hasSerial = hasRt = true;
+    for (const v of Object.values(n)) if (v && typeof v === 'object') scan(v, cp);
+  };
+  scan(doc, claimedPass(doc, false));
+  return hasSerial && hasRt;
+}
 
-    if (hasPositiveViewportOrGfxMetric(node)) hasRuntimeSignal = true;
-    for (const evKey of ['runtimeEvidence', 'runtimeProof', 'deviceEvidence', 'device', 'android']) {
-      const evObj = node[evKey];
-      if (isPlainObject(evObj)) {
-        for (const [ek, ev] of Object.entries(evObj)) {
-          if (ANDROID_STRICT_DEVICE_KEYS.has(ek) && isNonPlaceholderString(ev)) hasRealDeviceSerial = true;
-          if ((ek === 'deviceId' || ek === 'serial') && isAndroidDoc && isNonPlaceholderString(ev)) {
-            hasRealDeviceSerial = true;
-          }
-        }
-        if (hasPositiveRuntimeEvidenceObject(evObj)) hasRuntimeSignal = true;
-      }
+function auditNodeChecks(node, loc, cp, effTel, localTel, cfg, source, auditedTraces, addV, pushV) {
+  let ratioHit = false;
+  for (const [k, v] of Object.entries(node)) {
+    if (UNRES_RATIO_RE.test(k) && isNum(v) && v > cfg.maxUnresolvedRatio) {
+      ratioHit = true;
+      addV('TELEMETRY_BLIND', 'HIGH_UNRESOLVED_RATIO', `${loc}.${k}`, {
+        field: k,
+        ratio: v,
+        maxUnresolvedRatio: cfg.maxUnresolvedRatio,
+      });
     }
+  }
+  if (!ratioHit) {
+    let unres = null;
+    let res = 0;
     for (const [k, v] of Object.entries(node)) {
-      if (ANDROID_STRICT_DEVICE_KEYS.has(k) && isNonPlaceholderString(v)) hasRealDeviceSerial = true;
-      if ((k === 'deviceId' || k === 'serial') && isAndroidDoc && isNonPlaceholderString(v)) hasRealDeviceSerial = true;
-      if (RUNTIME_TELEMETRY_POS_KEYS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
-        hasRuntimeSignal = true;
+      if (UNRES_CNT_RE.test(k) && isNum(v)) unres = (unres ?? 0) + v;
+      if (RES_CNT_RE.test(k) && isNum(v)) res += v;
+    }
+    if (unres > 0) {
+      const denom = Math.max(
+        localTel.hasPositiveField && localTel.maxPositiveCount > 0 ? localTel.maxPositiveCount : 0,
+        unres + res,
+      );
+      if (denom > 0 && unres / denom > cfg.maxUnresolvedRatio) {
+        addV('TELEMETRY_BLIND', 'HIGH_UNRESOLVED_RATIO', loc, {
+          unres,
+          denom,
+          ratio: Number((unres / denom).toFixed(4)),
+        });
       }
     }
-    if (Array.isArray(node.cases) && node.cases.length > 0) hasRuntimeSignal = true;
-    if (Array.isArray(node.steps) && node.steps.length > 0) hasRuntimeSignal = true;
-    if (Array.isArray(node.scenarios) && node.scenarios.length > 0) hasRuntimeSignal = true;
-    for (const cmdItem of extractCommandStringsFromNode(node, 'node')) {
-      if (DIRECT_ANDROID_RUNTIME_CMD_RE.test(cmdItem.command)) {
-        hasRealDeviceSerial = true;
-        hasRuntimeSignal = true;
+  }
+
+  const negNet = negNetAssertions(node);
+  if (negNet.length && (!effTel.hasPositiveField || effTel.maxPositiveCount <= 0)) {
+    addV('TELEMETRY_BLIND', 'NO_POSITIVE_BASELINE', loc, {
+      negNet,
+      obs: effTel.hasPositiveField ? effTel.maxPositiveCount : null,
+    });
+  }
+
+  if (cp) {
+    const skip = [
+      ...sp('skipped isSkipped bypassed')
+        .filter((k) => node[k] === true)
+        .map((k) => `${k}=true`),
+      ...sp(
+        'tested executed ran asserted verified preconditionMet preconditionsMet targetPresent targetFound elementFound hadTarget hasTarget',
+      )
+        .filter((k) => node[k] === false)
+        .map((k) => `${k}=false`),
+    ];
+    for (const [k, v] of Object.entries(node)) {
+      if (
+        v === false &&
+        !QA_NEGATIVE_EVENT_HAD_HAS_RE.test(k) &&
+        /^(?:had|has)(?:Target|Btn|Button|Element|Control|Locator|Panel|Dialog|Modal|Menu|Tab|Input|Trigger)\w*$/i.test(
+          k,
+        ) &&
+        !skip.includes(`${k}=false`)
+      ) {
+        skip.push(`${k}=false`);
       }
     }
-    for (const v of Object.values(node)) {
-      if (v && typeof v === 'object') scan(v, claimedPass);
+    const allowZero = node.allowZeroTargets === true || node.expectedTargets === 0;
+    if (!allowZero)
+      for (const [k, v] of Object.entries(node)) if (PRECOND_ZERO_RE.test(k) && v === 0) skip.push(`${k}=0`);
+    if (node.count === 0 && node.allowZero !== true && !allowZero && node.expectedCount !== 0 && node.expected !== 0) {
+      const d = nodeDesc(node);
+      if (
+        sp('target selector action element locator button control').some((k) => Boolean(node[k])) ||
+        (Boolean(d) && !NEG_LABEL_RE.test(d))
+      )
+        skip.push('count=0');
     }
-  };
-  scan(doc, resolveNodeClaimedPass(doc, false));
-  return hasRealDeviceSerial && hasRuntimeSignal;
+    if (node.allowSkipped !== true)
+      for (const k of ['skippedCount', 'skippedSteps'])
+        if (typeof node[k] === 'number' && node[k] > 0) skip.push(`${k}=${node[k]}`);
+    if (skip.length)
+      addV('PRECONDITION_SKIP_FAKE_GREEN', 'PRECONDITION_MISSING_OR_SKIPPED', loc, { skipReasons: skip });
+    if (cfg.activeProfiles.enabled)
+      cfg.activeProfiles.auditViewportNode({ node, source, location: loc, pushViolation: pushV });
+
+    const ex = sp(
+      'allowColdMask allowMask maskExempted failureExempted exempted bypassedGate gateBypassed allowFailure ignoreFailure coldMaskExempted allowHeadlessCi skipVisualCheck ignoreGarbled',
+    )
+      .filter((k) => node[k] === true)
+      .map((k) => `${k}=true`);
+    if (ex.length) addV('EXEMPTION_BACKDOOR_USED', 'EXEMPTION_FLAG_ENABLED', loc, { exemptionFlags: ex });
+    if (
+      ((isNum(node.maskDelta) && node.maskDelta > 0) || node.maskVisible === true || node.coldMaskVisible === true) &&
+      node.expectedMaskVisible !== true
+    ) {
+      addV('EXEMPTION_BACKDOOR_USED', 'UNEXPECTED_MASK_VISIBLE', loc, {
+        maskDelta: node.maskDelta,
+        maskVisible: node.maskVisible,
+        coldMaskVisible: node.coldMaskVisible,
+      });
+    }
+  }
+
+  const desc = nodeDesc(node);
+  const single = node.singleStep === true || node.plannedPans === 1 || node.expectedSteps === 1 || node.totalPans === 1;
+  const contName = Boolean(desc) && CONT_TEXT_RE.test(desc) && !single;
+  const expMulti = pickNum(node, sp('plannedPans expectedSteps totalPans dragCount scrollCount'));
+  const genMulti = pickNum(node, sp('pans steps iterations rounds'));
+  const multiDecl =
+    (expMulti !== null && expMulti > 1) ||
+    (genMulti !== null &&
+      genMulti > 1 &&
+      !sp('steps checks cases scenarios tests').some((k) => Array.isArray(node[k])));
+  const startEnd =
+    (node.startEarliest !== undefined && node.endEarliest !== undefined) ||
+    (node.startOffset !== undefined && node.endOffset !== undefined) ||
+    cfg.activeProfiles.startEndPairs.some(([s, e]) => node[s] !== undefined && node[e] !== undefined);
+  const rangeKeys = Object.entries(node)
+    .filter(([k, v]) => isRangeVal(k, v))
+    .map(([k, v]) => `${k}=${v}`);
+  const minMax = hasMinMax(node);
+
+  if (contName || multiDecl || startEnd || rangeKeys.length || minMax) {
+    const tr = findTraceArr(node);
+    if (!tr) addV('BLACKBOX_AGGREGATE_ONLY', 'MISSING_TRACE_ARRAY', loc, { rangeKeys });
+    else if (!tr.arr.length) addV('BLACKBOX_AGGREGATE_ONLY', 'EMPTY_TRACE_ARRAY', `${loc}.${tr.key}`, { key: tr.key });
+    else {
+      const expLen = expMulti ?? (genMulti !== null && genMulti > 1 ? genMulti : null);
+      if (expLen !== null && tr.arr.length < expLen) {
+        const last = tr.arr[tr.arr.length - 1];
+        const mb = minBase(node, cfg);
+        const ll = isPlainObject(last)
+          ? pickNum(last, [...cfg.activeProfiles.loadedCountKeys, ...sp('loadedCount count itemsCount fetchedCount')])
+          : null;
+        const uf =
+          mb > 0 && ll !== null && ll < mb && node.expectedShortHistory !== true && last?.expectedShortHistory !== true;
+        if (!(tr.arr.length >= 3 && isPlainObject(last) && isBoundary(last) && !isUnderfill(last) && !uf)) {
+          addV('BLACKBOX_AGGREGATE_ONLY', 'TRACE_LENGTH_MISMATCH', `${loc}.${tr.key}`, {
+            key: tr.key,
+            len: tr.arr.length,
+            expLen,
+          });
+        }
+      }
+      if (!auditedTraces.has(tr.arr)) {
+        auditedTraces.add(tr.arr);
+        auditTraceSequence({ arr: tr.arr, parentNode: node, location: `${loc}.${tr.key}`, cfg, addV });
+      }
+    }
+  }
+
+  const sampleCnt = isNum(node.sampleCount)
+    ? node.sampleCount
+    : Array.isArray(node.samples)
+      ? node.samples.length
+      : Array.isArray(node.frames)
+        ? node.frames.length
+        : Array.isArray(node.trace)
+          ? node.trace.length
+          : null;
+  let actualWin = pickNum(node, WIN_ACTUAL);
+  if (actualWin === null && isNum(node.sampleIntervalMs) && node.sampleIntervalMs > 0 && sampleCnt !== null)
+    actualWin = node.sampleIntervalMs * sampleCnt;
+  const reqDelays = WIN_REQ.map((k) => node[k]).filter((v) => isNum(v) && v > 0);
+  const reqDelay = reqDelays.length ? Math.max(...reqDelays) : null;
+  if (cp && actualWin !== null && reqDelay !== null && actualWin < reqDelay)
+    addV('SAMPLING_WINDOW_TOO_SHORT', 'WINDOW_SHORTER_THAN_DELAY', loc, { actualWin, reqDelay });
+  if (
+    cp &&
+    (node.earlyBreak === true ||
+      node.stoppedEarly === true ||
+      node.abortedSampling === true ||
+      node.windowTruncated === true)
+  ) {
+    addV('SAMPLING_WINDOW_TOO_SHORT', 'EARLY_BREAK_FLAG', loc, { earlyBreak: true });
+  }
+  const reqSamples = pickNum(node, ['minSamples', 'expectedSamples']);
+  if (cp && reqSamples > 0 && sampleCnt !== null && sampleCnt < reqSamples)
+    addV('SAMPLING_WINDOW_TOO_SHORT', 'INSUFFICIENT_SAMPLES', loc, { sampleCnt, reqSamples });
 }
 
-function resolveScreenshotBaseDir(rawPath, entry, projectDir) {
-  const trimmed = String(rawPath || '').trim();
-  if (isAbsolute(trimmed)) {
-    if (projectDir) return resolve(projectDir);
-    if (entry.kind === 'file') return dirname(resolve(entry.source));
-    return '';
+function auditLinkedReports(doc, entry, projectDir, auditDir, options, addV) {
+  const raw = [];
+  if (isPlainObject(doc)) {
+    if (Array.isArray(doc.qaReportPaths)) doc.qaReportPaths.forEach((p) => trimStr(p) && raw.push(p.trim()));
+    for (const k of ['qaReportPath', 'reportPath']) if (trimStr(doc[k])) raw.push(doc[k].trim());
   }
-  const candidates = [];
-  if (projectDir) candidates.push(resolve(projectDir));
-  if (entry.kind === 'file') candidates.push(dirname(resolve(entry.source)));
-  candidates.push(process.cwd());
-  for (const dir of candidates) {
-    if (existsSync(resolve(dir, trimmed))) return dir;
+  if (!raw.length) return { ok: false, result: null };
+  const baseDir = projectDir
+    ? resolve(projectDir)
+    : entry.kind === 'file'
+      ? dirname(resolve(entry.source))
+      : process.cwd();
+  const nextVisited = new Set(options?._visitedPaths instanceof Set ? options._visitedPaths : []);
+  if (entry.kind === 'file') nextVisited.add(normalizePathKey(entry.source));
+  const resolved = [...new Set(raw.map((p) => (isAbsolute(p) ? resolve(p) : resolve(baseDir, p))))];
+  let ok = resolved.length > 0;
+  for (const lp of resolved) {
+    if (nextVisited.has(normalizePathKey(lp))) {
+      ok = false;
+      addV('UNIT_ONLY_FAKE_QA_REPORT', 'LINKED_QA_REPORT_CYCLE', 'root.qaReportPaths', { path: lp }, 'FAIL');
+    } else if (!existsSync(lp)) {
+      ok = false;
+      addV(
+        'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
+        'LINKED_QA_REPORT_MISSING',
+        'root.qaReportPaths',
+        { path: lp },
+        'FAIL',
+      );
+    } else {
+      let ld;
+      try {
+        ld = JSON.parse(readFileSync(lp, 'utf8'));
+      } catch {
+        ok = false;
+        addV(
+          'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
+          'LINKED_QA_REPORT_INVALID_JSON',
+          'root.qaReportPaths',
+          { path: lp },
+          'FAIL',
+        );
+        continue;
+      }
+      if (isExplicitFail(ld)) {
+        ok = false;
+        addV(
+          'UNIT_ONLY_FAKE_QA_REPORT',
+          'LINKED_QA_REPORT_NOT_PASSED',
+          'root.qaReportPaths',
+          { path: lp, ok: ld.ok, status: ld.status },
+          'FAIL',
+        );
+      }
+    }
   }
-  return candidates[0];
+  if (!ok) return { ok: false, result: null };
+  const la = auditQaReport({
+    reportPaths: resolved,
+    projectDir: projectDir || baseDir,
+    auditDir,
+    options: { ...options, requireStructuredRuntimeEvidence: true, _visitedPaths: nextVisited },
+  });
+  if (!la.ok || la.violationCount > 0) {
+    addV(
+      'UNIT_ONLY_FAKE_QA_REPORT',
+      'LINKED_QA_REPORT_AUDIT_FAILED',
+      'root.qaReportPaths',
+      { paths: resolved, summaryByCode: la.summaryByCode },
+      'FAIL',
+    );
+    return { ok: false, result: null };
+  }
+  return { ok: true, result: la };
 }
 
-function normalizeAuditArgs(arg1, arg2, arg3) {
-  if (typeof arg1 === 'string') {
-    const projectDir = arg1;
-    const reports = [];
-    const reportPaths = [];
-    if (typeof arg2 === 'string' && arg2.trim()) {
-      reportPaths.push(arg2.trim());
-    } else if (Array.isArray(arg2)) {
-      for (const item of arg2) {
-        if (typeof item === 'string' && item.trim()) reportPaths.push(item.trim());
-        else if (item && typeof item === 'object') reports.push(item);
-      }
-    } else if (arg2 && typeof arg2 === 'object') {
-      reports.push(arg2);
-    }
-    const opts = isPlainObject(arg3) ? arg3 : {};
-    return {
-      reports,
-      reportPaths,
-      projectDir,
-      auditDir: typeof opts.auditDir === 'string' ? opts.auditDir : '',
-      options: opts,
-    };
+function auditGuiVisual({
+  doc,
+  entry,
+  projectDir,
+  surface,
+  cfg,
+  hiddenHits,
+  shotCands,
+  hasContentEv,
+  linkedRes,
+  visualSummary,
+  contentSummary,
+  addV,
+}) {
+  if (surface.downgradeAttempt)
+    addV(
+      'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE',
+      'GUI_PLATFORM_DISGUISED_AS_CLI',
+      'root.platform',
+      { declaredPlatform: surface.declaredPlatform },
+      'FAIL',
+    );
+  if (hiddenHits.length && !cfg.allowHeadlessCi)
+    addV(
+      'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE',
+      'HEADLESS_OR_HIDDEN_WINDOW_FORBIDDEN',
+      hiddenHits[0].location,
+      { hits: hiddenHits.slice(0, 5) },
+      'FAIL',
+    );
+  const uniqueShots = [];
+  const seenShots = new Set();
+  for (const c of shotCands) {
+    const k = process.platform === 'win32' ? c.path.toLowerCase() : c.path;
+    if (!seenShots.has(k)) (seenShots.add(k), uniqueShots.push(c));
   }
-  const params = isPlainObject(arg1) ? arg1 : {};
-  return {
-    reports: Array.isArray(params.reports) ? params.reports : [],
-    reportPaths: Array.isArray(params.reportPaths) ? params.reportPaths : [],
-    projectDir: typeof params.projectDir === 'string' ? params.projectDir : '',
-    auditDir: typeof params.auditDir === 'string' ? params.auditDir : '',
-    options: isPlainObject(params.options) ? params.options : {},
-  };
+  const linkedVis =
+    Boolean(linkedRes) &&
+    !uniqueShots.length &&
+    (linkedRes.visualSummary?.validScreenshots || 0) >= cfg.minPassingScreenshots;
+  const linkedCnt =
+    Boolean(linkedRes) &&
+    !hasContentEv &&
+    (linkedRes.contentIntegritySummary?.auditedGuiReports || 0) > 0 &&
+    !(linkedRes.contentIntegritySummary?.unauditedGuiReports || 0);
+
+  if (linkedVis) {
+    visualSummary.totalReferencedScreenshots += linkedRes.visualSummary.totalReferencedScreenshots;
+    visualSummary.validScreenshots += linkedRes.visualSummary.validScreenshots;
+    visualSummary.verifiedImages.push(...(linkedRes.visualSummary.verifiedImages || []));
+  } else {
+    visualSummary.totalReferencedScreenshots += uniqueShots.length;
+    if (uniqueShots.length < cfg.minPassingScreenshots) {
+      addV(
+        'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE',
+        'NO_PASSING_SCREENSHOT_FOUND',
+        'root',
+        { found: uniqueShots.length, min: cfg.minPassingScreenshots },
+        'FAIL',
+      );
+    } else {
+      const allowedRoots = [
+        ...(projectDir ? [resolve(projectDir)] : []),
+        ...(entry.kind === 'file' ? [dirname(resolve(entry.source))] : []),
+      ];
+      const ts = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : 0);
+      const fileFallbackMs = () => {
+        try {
+          return entry.kind === 'file' && existsSync(entry.source) ? statSync(entry.source).mtimeMs - 1800000 : 0;
+        } catch {
+          return 0;
+        }
+      };
+      const reportStartMs =
+        cfg.runStartedAtMs > 0
+          ? cfg.runStartedAtMs
+          : ts(doc.startedAt) || (ts(doc.finishedAt) ? ts(doc.finishedAt) - 1800000 : 0) || fileFallbackMs();
+      const seenShas = new Set();
+      let uniqValid = 0;
+      const baseCands = [...allowedRoots, process.cwd()];
+
+      for (const shot of uniqueShots) {
+        const t = trimStr(shot.path);
+        const baseDir = isAbsolute(t)
+          ? allowedRoots[0] || ''
+          : baseCands.find((d) => existsSync(resolve(d, t))) || baseCands[0];
+        const img = inspectImageFileSync(shot.path, {
+          baseDir,
+          allowedRoots,
+          minWidth: cfg.minScreenshotWidth,
+          minHeight: cfg.minScreenshotHeight,
+        });
+        if (img.ok) {
+          let stale = false;
+          if (reportStartMs > 0 && img.absPath && existsSync(img.absPath)) {
+            try {
+              const mtime = statSync(img.absPath).mtimeMs;
+              if (mtime > 0 && mtime < reportStartMs - 5000) {
+                stale = true;
+                visualSummary.invalidScreenshots++;
+                addV(
+                  'SCREENSHOT_STALE_BEFORE_RUN',
+                  'HISTORICAL_SCREENSHOT_REPLAY',
+                  shot.location,
+                  { path: shot.path, shotMtimeMs: mtime, reportStartMs },
+                  'FAIL',
+                );
+              }
+            } catch {}
+          }
+          if (!stale) {
+            const sha = String(img.sha256 || '').toLowerCase();
+            if (!sha || !seenShas.has(sha)) {
+              if (sha) seenShas.add(sha);
+              uniqValid++;
+              visualSummary.validScreenshots++;
+              const { absPath, sha256, format, width, height, bytes, pixelStats } = img;
+              visualSummary.verifiedImages.push({
+                source: entry.source,
+                location: shot.location,
+                path: absPath,
+                absPath,
+                relPath: normRelPosix(img.relPath || ''),
+                sha256,
+                format,
+                width,
+                height,
+                bytes,
+                pixelStats,
+              });
+            }
+          }
+        } else if (img.code === 'DEGENERATE_FULLY_TRANSPARENT' || img.code === 'DEGENERATE_SOLID_OR_BLANK_IMAGE') {
+          visualSummary.degenerateScreenshots++;
+          addV(
+            'SCREENSHOT_DEGENERATE_BLANK_OR_SOLID',
+            img.code,
+            shot.location,
+            { path: shot.path, width: img.width, height: img.height, pixelStats: img.pixelStats },
+            'FAIL',
+          );
+        } else if (img.code === 'RESOLUTION_TOO_SMALL') {
+          visualSummary.invalidScreenshots++;
+          addV(
+            'SCREENSHOT_RESOLUTION_TOO_SMALL',
+            img.code,
+            shot.location,
+            {
+              path: shot.path,
+              width: img.width,
+              height: img.height,
+              minWidth: cfg.minScreenshotWidth,
+              minHeight: cfg.minScreenshotHeight,
+            },
+            'FAIL',
+          );
+        } else {
+          visualSummary.invalidScreenshots++;
+          addV(
+            'SCREENSHOT_FILE_MISSING_OR_INVALID',
+            img.code,
+            shot.location,
+            { path: shot.path, absPath: img.absPath, code: img.code, bytes: img.bytes },
+            'FAIL',
+          );
+        }
+      }
+      if (uniqValid < cfg.minPassingScreenshots && seenShas.size < uniqueShots.length) {
+        addV(
+          'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE',
+          'DUPLICATE_SCREENSHOT_REUSE',
+          'root',
+          { uniqValid, min: cfg.minPassingScreenshots },
+          'FAIL',
+        );
+      }
+    }
+  }
+  if (hasContentEv || linkedCnt) contentSummary.auditedGuiReports++;
+  else {
+    contentSummary.unauditedGuiReports++;
+    addV(
+      'GUI_CONTENT_INTEGRITY_UNAUDITED',
+      'MISSING_CONTENT_INTEGRITY_EVIDENCE',
+      'root',
+      { surface: surface.surface, declaredPlatform: surface.declaredPlatform || null },
+      'FAIL',
+    );
+  }
 }
 
 export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
-  const { reports, reportPaths, projectDir, auditDir, options } = normalizeAuditArgs(arg1, arg2, arg3);
-  const resolvedProfile = projectDir && existsSync(resolve(projectDir)) ? loadProjectProfile(resolve(projectDir)) : null;
-  const activeProfiles = resolveActiveProfiles({ projectDir, profile: resolvedProfile, options });
-  const profileUiTextKeySet = new Set(activeProfiles.uiTextKeys.map((k) => k.toLowerCase()));
-  const stepUiTextKeys = new Set([...QA_STEP_UI_TEXT_KEYS, ...activeProfiles.uiTextKeys]);
-  const isUiTextKey = (k) => QA_UI_TEXT_FIELD_RE.test(k || '') || profileUiTextKeySet.has(String(k || '').toLowerCase());
+  let reports = [];
+  let reportPaths = [];
+  let projectDir = '';
+  let auditDir = '';
+  let options = {};
+  if (typeof arg1 === 'string') {
+    projectDir = arg1;
+    for (const it of Array.isArray(arg2) ? arg2 : [arg2]) {
+      if (trimStr(it)) reportPaths.push(it.trim());
+      else if (it && typeof it === 'object') reports.push(it);
+    }
+    options = isPlainObject(arg3) ? arg3 : {};
+    auditDir = typeof options.auditDir === 'string' ? options.auditDir : '';
+  } else if (isPlainObject(arg1)) {
+    reports = Array.isArray(arg1.reports) ? arg1.reports : [];
+    reportPaths = Array.isArray(arg1.reportPaths) ? arg1.reportPaths : [];
+    projectDir = typeof arg1.projectDir === 'string' ? arg1.projectDir : '';
+    auditDir = typeof arg1.auditDir === 'string' ? arg1.auditDir : '';
+    options = isPlainObject(arg1.options) ? arg1.options : {};
+  }
+
+  const prof = projectDir && existsSync(resolve(projectDir)) ? loadProjectProfile(resolve(projectDir)) : null;
+  const activeProfiles = resolveActiveProfiles({ projectDir, profile: prof, options });
+  const profUiSet = new Set(activeProfiles.uiTextKeys.map((k) => k.toLowerCase()));
+  const stepUiKeys = new Set([...STEP_TEXT_KEYS, ...activeProfiles.uiTextKeys]);
+  const isUiKey = (k) => QA_UI_TEXT_FIELD_RE.test(k || '') || profUiSet.has(String(k || '').toLowerCase());
+  const numOpt = (k, d) => (isNum(options?.[k]) ? options[k] : d);
   const cfg = {
-    maxUnresolvedRatio: Number.isFinite(options?.maxUnresolvedRatio) ? options.maxUnresolvedRatio : 0.10,
-    minProgressRatio: Number.isFinite(options?.minProgressRatio) ? options.minProgressRatio : 0.50,
-    maxConsecutiveStalls: Number.isFinite(options?.maxConsecutiveStalls) ? options.maxConsecutiveStalls : 3,
-    tailDeadWindow: Number.isFinite(options?.tailDeadWindow) ? options.tailDeadWindow : 3,
-    minItemsBaseline: Number.isFinite(options?.minItemsBaseline) ? options.minItemsBaseline : 0,
+    maxUnresolvedRatio: numOpt('maxUnresolvedRatio', 0.1),
+    minProgressRatio: numOpt('minProgressRatio', 0.5),
+    maxConsecutiveStalls: numOpt('maxConsecutiveStalls', 3),
+    tailDeadWindow: numOpt('tailDeadWindow', 3),
+    minItemsBaseline: numOpt('minItemsBaseline', 0),
     activeProfiles,
-    targetPlatform: typeof options?.targetPlatform === 'string' ? options.targetPlatform.trim() : '',
+    targetPlatform: trimStr(options?.targetPlatform),
     allowHeadlessCi: options?.allowHeadlessCi === true,
-    minPassingScreenshots: Number.isFinite(options?.minPassingScreenshots) ? options.minPassingScreenshots : 1,
-    minScreenshotWidth: Number.isFinite(options?.minScreenshotWidth) ? options.minScreenshotWidth : 200,
-    minScreenshotHeight: Number.isFinite(options?.minScreenshotHeight) ? options.minScreenshotHeight : 200,
+    minPassingScreenshots: numOpt('minPassingScreenshots', 1),
+    minScreenshotWidth: numOpt('minScreenshotWidth', 200),
+    minScreenshotHeight: numOpt('minScreenshotHeight', 200),
     requireAndroidDeviceEvidence: options?.requireAndroidDeviceEvidence !== false,
-    runStartedAtMs: Number.isFinite(options?.runStartedAtMs) ? options.runStartedAtMs : 0,
+    runStartedAtMs: numOpt('runStartedAtMs', 0),
   };
 
   const sources = [];
-  for (let i = 0; i < reports.length; i++) {
-    const item = reports[i];
-    if (isPlainObject(item) && typeof item.source === 'string' && isPlainObject(item.data)) {
-      sources.push({ kind: 'inline', source: item.source, data: item.data });
-    } else if (item && typeof item === 'object') {
-      sources.push({ kind: 'inline', source: typeof item.reportName === 'string' ? item.reportName : `inline-report-${i}`, data: item });
-    }
-  }
-
-  let resolvedPaths = reportPaths
-    .filter((p) => typeof p === 'string' && p.trim())
-    .map((p) => {
-      const trimmed = p.trim();
-      if (isAbsolute(trimmed)) return resolve(trimmed);
-      if (projectDir) {
-        const fromProj = resolve(projectDir, trimmed);
-        if (existsSync(fromProj)) return fromProj;
-      }
-      return resolve(trimmed);
-    });
-
-  if (sources.length === 0 && resolvedPaths.length === 0 && projectDir) {
-    resolvedPaths = discoverProjectQaReports(projectDir, auditDir);
-  }
-
-  const seenPathKeys = new Set();
-  for (const p of resolvedPaths) {
-    const key = normalizePathKey(p);
-    if (seenPathKeys.has(key)) continue;
-    seenPathKeys.add(key);
-    sources.push({ kind: 'file', source: p });
+  reports.forEach((it, i) => {
+    if (isPlainObject(it) && typeof it.source === 'string' && isPlainObject(it.data))
+      sources.push({ kind: 'inline', source: it.source, data: it.data });
+    else if (it && typeof it === 'object')
+      sources.push({
+        kind: 'inline',
+        source: typeof it.reportName === 'string' ? it.reportName : `inline-report-${i}`,
+        data: it,
+      });
+  });
+  let paths = reportPaths
+    .map(trimStr)
+    .filter(Boolean)
+    .map((t) =>
+      isAbsolute(t)
+        ? resolve(t)
+        : projectDir && existsSync(resolve(projectDir, t))
+          ? resolve(projectDir, t)
+          : resolve(t),
+    );
+  if (!sources.length && !paths.length && projectDir) paths = discoverProjectQaReports(projectDir, auditDir);
+  const seenP = new Set();
+  for (const p of paths) {
+    const k = normalizePathKey(p);
+    if (!seenP.has(k)) (seenP.add(k), sources.push({ kind: 'file', source: p }));
   }
 
   const surfaceSummary = {
@@ -952,7 +1101,7 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
     findings: [],
   };
 
-  if (sources.length === 0) {
+  if (!sources.length) {
     return {
       ok: false,
       code: 'QA_REPORT_NOT_FOUND',
@@ -970,59 +1119,51 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
 
   const violations = [];
   const auditedSources = [];
-  const pushViolation = (v) => violations.push(v);
+  const pushV = (v) => violations.push(v);
 
   for (const entry of sources) {
     auditedSources.push(entry.source);
+    const addV = (code, subcode, location, evidence, severity, msg) =>
+      pushV({
+        code,
+        subcode,
+        ...(severity ? { severity } : {}),
+        source: entry.source,
+        location,
+        message: msg || subcode,
+        fixHint: code,
+        evidence,
+      });
+
     let doc = null;
-    if (entry.kind === 'inline') {
-      doc = entry.data;
+    if (entry.kind === 'inline') doc = entry.data;
+    else if (!existsSync(entry.source)) {
+      addV('QA_REPORT_UNREADABLE_OR_INVALID_JSON', 'FILE_NOT_FOUND', 'root', { path: entry.source });
+      continue;
     } else {
-      if (!existsSync(entry.source)) {
-        pushViolation({
-          code: 'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
-          subcode: 'FILE_NOT_FOUND',
-          source: entry.source,
-          location: 'root',
-          message: `QA 报告文件不存在或不可读: ${entry.source}`,
-          fixHint: '确认真实 QA 证据文件路径并重新生成合法 JSON 报告',
-          evidence: { path: entry.source },
-        });
-        continue;
-      }
       try {
         doc = JSON.parse(readFileSync(entry.source, 'utf8'));
       } catch (err) {
-        pushViolation({
-          code: 'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
-          subcode: 'INVALID_JSON',
-          source: entry.source,
-          location: 'root',
-          message: `QA 报告 JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
-          fixHint: '修复报告序列化输出，确保产出完整合法 JSON',
-          evidence: { path: entry.source },
-        });
+        addV(
+          'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
+          'INVALID_JSON',
+          'root',
+          { path: entry.source },
+          undefined,
+          err instanceof Error ? err.message : String(err),
+        );
         continue;
       }
     }
-
     if (!doc || typeof doc !== 'object') {
-      pushViolation({
-        code: 'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
-        subcode: 'NON_OBJECT_ROOT',
-        source: entry.source,
-        location: 'root',
-        message: 'QA 报告根节点不是对象或数组',
-        fixHint: '输出结构化 JSON 对象报告',
-        evidence: { type: typeof doc },
-      });
+      addV('QA_REPORT_UNREADABLE_OR_INVALID_JSON', 'NON_OBJECT_ROOT', 'root', { type: typeof doc });
       continue;
     }
 
     const surface = classifyQaReportSurface({
       doc,
       projectDir,
-      profile: resolvedProfile,
+      profile: prof,
       targetPlatform: cfg.targetPlatform,
       options,
     });
@@ -1039,1034 +1180,282 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
       reason: surface.reason,
     });
 
-    const rootTelemetry = extractNodeTelemetry(doc, 2);
-    const visited = new WeakSet();
-    const auditedTraceArrays = new WeakSet();
-    const commandRecords = [];
-    const passedCommandRecords = [];
-    const passingScreenshotCandidates = [];
-    const hiddenWindowHits = [];
-    let hasRuntimeEvidence = false;
-    let hasStructuredRuntimeEvidence = false;
-    let hasContentIntegrityEvidence = false;
+    const rootTel = getTelemetry(doc, 2);
+    const seen = new WeakSet();
+    const auditedTraces = new WeakSet();
+    const cmds = [];
+    const passedCmds = [];
+    const shotCands = [];
+    const hiddenHits = [];
+    let hasRt = false;
+    let hasStructRt = false;
+    let hasContentEv = false;
 
-    const recordGarbledFinding = (location, subcode, snippet, recoveredPreview) => {
+    const recGarbled = (loc, sub, snippet, recoveredPreview) => {
       contentIntegritySummary.garbledFindingCount++;
-      contentIntegritySummary.findings.push({
-        source: entry.source,
-        location,
-        code: subcode,
-        snippet,
-        ...(recoveredPreview ? { recoveredPreview } : {}),
-      });
-      pushViolation({
-        code: 'RENDERED_TEXT_GARBLED_OR_CORRUPTED',
-        subcode,
-        severity: 'FAIL',
-        source: entry.source,
-        location,
-        message: `检测到乱码或损坏文本 (${subcode}: ${snippet}${recoveredPreview ? ` -> 疑似原文 "${recoveredPreview}"` : ''})`,
-        fixHint: '修复前端/接口/终端编码与渲染链路，确保零乱码、零 \\uFFFD 与零 NaN/undefined 占位文本',
-        evidence: { snippet, ...(recoveredPreview ? { recoveredPreview } : {}) },
-      });
+      const ex = recoveredPreview ? { recoveredPreview } : {};
+      contentIntegritySummary.findings.push({ source: entry.source, location: loc, code: sub, snippet, ...ex });
+      addV('RENDERED_TEXT_GARBLED_OR_CORRUPTED', sub, loc, { snippet, ...ex }, 'FAIL', `${sub}:${snippet}`);
     };
+    const isNegFix = (o) =>
+      isPlainObject(o) && (o.isNegativeTest === true || o.expectedGarbled === true || o.redteamFixture === true);
 
-    const hasNegativeFixtureFlag = (obj) =>
-      isPlainObject(obj) &&
-      (obj.isNegativeTest === true || obj.expectedGarbled === true || obj.redteamFixture === true);
-
-    const walk = (
-      node,
-      location,
-      inheritedPass,
-      ancestorTelemetry,
-      parentObj,
-      keyName,
-      skipGarbledSubtree = false,
-      skipEvidenceCredit = false,
-    ) => {
-      if (!node || typeof node !== 'object') return;
-      if (visited.has(node)) return;
-      visited.add(node);
-
+    const walk = (node, loc, inh, ancTel, par, key, skipG = false, skipE = false) => {
+      if (!node || typeof node !== 'object' || seen.has(node)) return;
+      seen.add(node);
       if (Array.isArray(node)) {
-        if (QA_TRACE_ARRAY_KEY_RE.test(keyName || '')) {
-          if (inheritedPass && hasRealRuntimeTraceSamples(node, parentObj, cfg.activeProfiles)) {
-            hasRuntimeEvidence = true;
-            hasStructuredRuntimeEvidence = true;
-          }
-          if (!auditedTraceArrays.has(node)) {
-            auditedTraceArrays.add(node);
-            auditTraceSequence({ arr: node, parentNode: parentObj, source: entry.source, location, cfg, pushViolation });
+        if (TRACE_ARR_RE.test(key || '')) {
+          if (inh && hasRtTrace(node, par, cfg.activeProfiles)) hasRt = hasStructRt = true;
+          if (!auditedTraces.has(node)) {
+            auditedTraces.add(node);
+            auditTraceSequence({ arr: node, parentNode: par, location: loc, cfg, addV });
           }
         }
-        const isUiArr = isUiTextKey(keyName);
-        const isShotArr = QA_SCREENSHOT_ARR_KEYS.has(keyName || '');
-        const isContentSamplesArr = QA_CONTENT_SAMPLES_ARR_KEYS.has(keyName || '');
-        for (let i = 0; i < node.length; i++) {
-          const el = node[i];
-          const elLoc = `${location}[${i}]`;
+        const isUi = isUiKey(key);
+        const isShot = SHOT_ARR_KEYS.has(key || '');
+        const isCnt = CONTENT_ARR_KEYS.has(key || '');
+        node.forEach((el, i) => {
+          const elLoc = `${loc}[${i}]`;
           if (typeof el === 'string') {
-            if (!skipGarbledSubtree && !QA_CORRUPTION_SKIP_KEYS.has(keyName || '')) {
-              const cor = detectTextCorruption(el, { isUiTextField: isUiArr });
-              if (!cor.ok) {
-                for (const f of cor.findings) recordGarbledFinding(elLoc, f.code, f.snippet, f.recoveredPreview);
-              }
+            if (!skipG && !QA_CORRUPTION_SKIP_KEYS.has(key || '')) {
+              const cor = detectTextCorruption(el, { isUiTextField: isUi });
+              if (!cor.ok) cor.findings.forEach((f) => recGarbled(elLoc, f.code, f.snippet, f.recoveredPreview));
             }
-            if (!skipEvidenceCredit && !skipGarbledSubtree) {
-              if (inheritedPass && isShotArr && isNonPlaceholderString(el)) {
-                passingScreenshotCandidates.push({ path: el.trim(), location: elLoc });
-              }
-              if (inheritedPass && isContentSamplesArr && isNonPlaceholderString(el)) {
-                hasContentIntegrityEvidence = true;
-              }
+            if (!skipE && !skipG && inh && nonPlaceholder(el)) {
+              if (isShot) shotCands.push({ path: el.trim(), location: elLoc });
+              if (isCnt) hasContentEv = true;
             }
           } else if (el && typeof el === 'object') {
-            const elIsNegative = hasNegativeFixtureFlag(el);
-            if (!skipEvidenceCredit && !skipGarbledSubtree && !elIsNegative) {
-              if (inheritedPass && isContentSamplesArr && isPlainObject(el)) {
-                const txt = el.text ?? el.renderedText ?? el.visibleText ?? el.uiText ?? el.sample ?? el.value;
-                if (isNonPlaceholderString(txt) && el.ok !== false) hasContentIntegrityEvidence = true;
-              }
-              if (inheritedPass && isShotArr && isPlainObject(el) && el.ok !== false && !QA_FAIL_OR_SKIP_STATUS_RE.test(String(el.status || ''))) {
-                const sp = el.path ?? el.screenshot ?? el.screenshotPath ?? el.shot ?? el.file ?? el.filePath ?? el.imagePath;
-                if (isNonPlaceholderString(sp)) {
-                  passingScreenshotCandidates.push({ path: sp.trim(), location: elLoc });
-                }
+            if (!skipE && !skipG && !isNegFix(el) && inh && isPlainObject(el)) {
+              if (
+                isCnt &&
+                el.ok !== false &&
+                nonPlaceholder(el.text ?? el.renderedText ?? el.visibleText ?? el.uiText ?? el.sample ?? el.value)
+              )
+                hasContentEv = true;
+              if (isShot && !isFailedObj(el)) {
+                const p =
+                  el.path ?? el.screenshot ?? el.screenshotPath ?? el.shot ?? el.file ?? el.filePath ?? el.imagePath;
+                if (nonPlaceholder(p)) shotCands.push({ path: p.trim(), location: elLoc });
               }
             }
-            walk(el, elLoc, inheritedPass, ancestorTelemetry, node, keyName, skipGarbledSubtree, skipEvidenceCredit);
+            walk(el, elLoc, inh, ancTel, node, key, skipG, skipE);
           }
-        }
+        });
         return;
       }
 
-      const isContentAuditNode = QA_CONTENT_AUDIT_OBJ_KEYS.has(keyName || '');
-      const hasNodeNegativeFlag = location !== 'root' && hasNegativeFixtureFlag(node);
-      const isNegativeFixtureNode = hasNodeNegativeFlag && !isContentAuditNode;
-      const nextSkipGarbled = skipGarbledSubtree || isNegativeFixtureNode;
-      const nextSkipEvidence = skipEvidenceCredit || hasNodeNegativeFlag;
+      const hasNeg = loc !== 'root' && isNegFix(node);
+      const nextSkipG = skipG || (hasNeg && !CONTENT_OBJ_KEYS.has(key || ''));
+      const nextSkipE = skipE || hasNeg;
+      const cp = claimedPass(node, inh);
+      const credit = cp && !isSkipped(node);
 
-      const claimedPass = resolveNodeClaimedPass(node, inheritedPass);
-      const nodeNotExecuted =
-        node.skipped === true ||
-        node.isSkipped === true ||
-        node.bypassed === true ||
-        node.executed === false ||
-        node.ran === false ||
-        node.tested === false;
-      const canCreditRuntime = claimedPass && !nodeNotExecuted;
-
-      for (const cmdItem of extractCommandStringsFromNode(node, location)) {
-        const skipHit = detectCliSkipFilter(cmdItem.command);
-        if (skipHit) {
-          pushViolation({
-            code: 'CLI_SKIP_FILTER_IN_ACCEPTANCE',
-            subcode: 'CLI_SKIP_FILTER_DETECTED',
-            severity: 'FAIL',
-            source: entry.source,
-            location: cmdItem.location,
-            message: `验收报告命令中包含跳测过滤参数 (${skipHit.matched})，禁止在验收阶段跳过用例`,
-            fixHint: '移除 --skip / --ignore / --deselect / -x test / -k "not ..." 等跳过参数后重跑完整验收',
-            evidence: { command: cmdItem.command, matched: skipHit.matched },
-          });
-        }
-        if (canCreditRuntime && GUI_HEADLESS_CMD_RE.test(cmdItem.command)) {
-          hiddenWindowHits.push({ location: cmdItem.location, signal: cmdItem.command });
-        }
-        const kind = classifyAcceptanceCommand(cmdItem.command);
-        const rec = { ...cmdItem, kind, credited: canCreditRuntime };
-        commandRecords.push(rec);
-        if (canCreditRuntime) {
-          passedCommandRecords.push(rec);
-          if (kind === 'RUNTIME_PROBE') hasRuntimeEvidence = true;
-        }
+      for (const c of extractNodeCommands(node, loc)) {
+        const sh = detectCliSkipFilter(c.command);
+        if (sh)
+          addV(
+            'CLI_SKIP_FILTER_IN_ACCEPTANCE',
+            'CLI_SKIP_FILTER_DETECTED',
+            c.location,
+            { command: c.command, matched: sh.matched },
+            'FAIL',
+          );
+        if (credit && HEADLESS_CMD_RE.test(c.command)) hiddenHits.push({ location: c.location, signal: c.command });
+        const rec = { ...c, kind: classifyAcceptanceCommand(c.command), credited: credit };
+        cmds.push(rec);
+        if (credit) (passedCmds.push(rec), rec.kind === 'RUNTIME_PROBE' && (hasRt = true));
       }
 
-      if (canCreditRuntime) {
-        if (node.headless === true) hiddenWindowHits.push({ location: `${location}.headless`, signal: 'headless=true' });
-        if (node.windowVisible === false) hiddenWindowHits.push({ location: `${location}.windowVisible`, signal: 'windowVisible=false' });
-        if (node.windowHidden === true) hiddenWindowHits.push({ location: `${location}.windowHidden`, signal: 'windowHidden=true' });
-        if (node.offscreen === true) hiddenWindowHits.push({ location: `${location}.offscreen`, signal: 'offscreen=true' });
-        if (node.minimized === true) hiddenWindowHits.push({ location: `${location}.minimized`, signal: 'minimized=true' });
-
-        if (!nextSkipGarbled && !nextSkipEvidence) {
-          for (const sk of QA_SCREENSHOT_STR_KEYS) {
-            const val = node[sk];
-            if (isNonPlaceholderString(val)) {
-              passingScreenshotCandidates.push({ path: val.trim(), location: `${location}.${sk}` });
-            } else if (
-              isPlainObject(val) &&
-              !hasNegativeFixtureFlag(val) &&
-              val.ok !== false &&
-              !QA_FAIL_OR_SKIP_STATUS_RE.test(String(val.status || ''))
-            ) {
-              const nested = val.path ?? val.file ?? val.filePath ?? val.relPath ?? val.absPath;
-              if (isNonPlaceholderString(nested)) {
-                passingScreenshotCandidates.push({ path: nested.trim(), location: `${location}.${sk}` });
-              }
-            }
-          }
-
-          for (const ck of QA_CONTENT_AUDIT_OBJ_KEYS) {
-            const auditObj = node[ck];
-            if (isPlainObject(auditObj) && !hasNegativeFixtureFlag(auditObj) && auditObj.ok !== false) {
-              const cnt = pickFirstFiniteNumber(auditObj, ['checkedCount', 'sampledCount', 'textsChecked', 'totalChecked', 'sampleCount']);
-              const gc = pickFirstFiniteNumber(auditObj, ['garbledCount', 'corruptedTextCount', 'mojibakeCount']);
-              const sampleArr = Array.isArray(auditObj.samples) ? auditObj.samples : Array.isArray(auditObj.texts) ? auditObj.texts : null;
-              const hasValidSampleArr = Boolean(sampleArr && sampleArr.some((x) => (typeof x === 'string' ? isNonPlaceholderString(x) : isPlainObject(x))));
-              if (((cnt !== null && cnt > 0) || hasValidSampleArr) && (gc === null || gc === 0)) {
-                hasContentIntegrityEvidence = true;
-              }
-            }
-          }
-          for (const tk of stepUiTextKeys) {
-            if (isNonPlaceholderString(node[tk])) {
-              hasContentIntegrityEvidence = true;
-              break;
-            }
-          }
-        }
-
-        for (const gk of ['garbledCount', 'corruptedTextCount', 'mojibakeCount']) {
-          if (typeof node[gk] === 'number' && Number.isFinite(node[gk]) && node[gk] > 0) {
-            recordGarbledFinding(`${location}.${gk}`, 'EXPLICIT_GARBLED_COUNT_POSITIVE', `${gk}=${node[gk]}`);
-          }
-        }
-
-        const explicitFileSource =
-          isFileModeEvidenceSource(node.evidenceSource) ||
-          isFileModeEvidenceSource(node.runtimeEvidence?.evidenceSource) ||
-          isFileModeEvidenceSource(node.telemetry?.evidenceSource);
-        const nodeUsesFileSource = explicitFileSource || (surface.isGui && isFileModeProbeCommand(node.command));
-        if (nodeUsesFileSource) {
-          pushViolation({
-            code: 'FILE_MODE_NOT_RUNTIME_EVIDENCE',
-            subcode: 'PROBE_FILE_MODE_REJECTED',
-            severity: 'FAIL',
-            source: entry.source,
-            location,
-            message: 'file 模式探针仅用于离线图片/乱码预检，禁止作为运行态验收证据（请使用 cdp / adb / playwright 或真实窗口探针）',
-            fixHint: '通过真实进程驱动（cdp / adb / playwright / 原生窗口探针）采集运行态截图与文本',
-            evidence: { evidenceSource: node.evidenceSource || node.runtimeEvidence?.evidenceSource || 'file', command: node.command || null },
-          });
-        } else {
-          for (const evKey of ['runtimeEvidence', 'runtimeProof', 'deviceEvidence']) {
-            if (hasPositiveRuntimeEvidenceObject(node[evKey])) {
-              hasRuntimeEvidence = true;
-              hasStructuredRuntimeEvidence = true;
-              break;
-            }
-          }
-        }
-        if (!hasStructuredRuntimeEvidence) {
-          if (hasPositiveViewportOrGfxMetric(node)) {
-            hasRuntimeEvidence = true;
-            hasStructuredRuntimeEvidence = true;
-          } else {
-            for (const [k, v] of Object.entries(node)) {
-              if (RUNTIME_TELEMETRY_POS_KEYS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
-                hasRuntimeEvidence = true;
-                hasStructuredRuntimeEvidence = true;
-                break;
-              }
-              if (ANDROID_DEVICE_ID_KEYS.has(k) && isNonPlaceholderString(v)) {
-                hasRuntimeEvidence = true;
-                hasStructuredRuntimeEvidence = true;
-                break;
-              }
-            }
-          }
-        }
-      }
-
-      if (!nextSkipGarbled) {
-        for (const [k, v] of Object.entries(node)) {
-          if (typeof v !== 'string' || !v) continue;
-          if (QA_CORRUPTION_SKIP_KEYS.has(k)) continue;
-          const isUiField = isUiTextKey(k);
-          const scanStr = isUiField ? v : v.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
-          const cor = detectTextCorruption(scanStr, { isUiTextField: isUiField });
-          if (!cor.ok) {
-            for (const f of cor.findings) {
-              recordGarbledFinding(`${location}.${k}`, f.code, f.snippet, f.recoveredPreview);
-            }
-          }
-        }
-      }
-
-      const localTelemetry = extractNodeTelemetry(node, 1);
-      const effectiveTelemetry = localTelemetry.hasPositiveField
-        ? localTelemetry
-        : ancestorTelemetry.hasPositiveField
-          ? ancestorTelemetry
-          : rootTelemetry;
-
-      let ratioViolationHit = false;
-      for (const [k, v] of Object.entries(node)) {
-        if (QA_UNRESOLVED_RATIO_KEY_RE.test(k) && typeof v === 'number' && Number.isFinite(v) && v > cfg.maxUnresolvedRatio) {
-          ratioViolationHit = true;
-          pushViolation({
-            code: 'TELEMETRY_BLIND',
-            subcode: 'HIGH_UNRESOLVED_RATIO',
-            source: entry.source,
-            location: `${location}.${k}`,
-            message: `遥测未解析占比过高 (${(v * 100).toFixed(1)}% > ${(cfg.maxUnresolvedRatio * 100).toFixed(1)}%)`,
-            fixHint: '修复探针抓包/日志解析规则，将未解析事件占比压低至阈值以下',
-            evidence: { field: k, ratio: v, maxUnresolvedRatio: cfg.maxUnresolvedRatio },
-          });
-        }
-      }
-
-      if (!ratioViolationHit) {
-        let unresolvedCnt = null;
-        let resolvedCnt = 0;
-        for (const [k, v] of Object.entries(node)) {
-          if (QA_UNRESOLVED_COUNT_KEY_RE.test(k) && typeof v === 'number' && Number.isFinite(v)) {
-            unresolvedCnt = (unresolvedCnt ?? 0) + v;
-          }
-          if (QA_RESOLVED_COUNT_KEY_RE.test(k) && typeof v === 'number' && Number.isFinite(v)) {
-            resolvedCnt += v;
-          }
-        }
-        if (unresolvedCnt !== null && unresolvedCnt > 0) {
-          const obsBase = localTelemetry.hasPositiveField && localTelemetry.maxPositiveCount > 0 ? localTelemetry.maxPositiveCount : 0;
-          const denom = Math.max(obsBase, unresolvedCnt + resolvedCnt);
-          if (denom > 0 && unresolvedCnt / denom > cfg.maxUnresolvedRatio) {
-            pushViolation({
-              code: 'TELEMETRY_BLIND',
-              subcode: 'HIGH_UNRESOLVED_RATIO',
-              source: entry.source,
-              location,
-              message: `未解析事件占比 ${((unresolvedCnt / denom) * 100).toFixed(1)}% 超过阈值 ${(cfg.maxUnresolvedRatio * 100).toFixed(1)}%`,
-              fixHint: '核查探针解析格式与过滤规则，避免大量事件丢失导致负向断言失真',
-              evidence: { unresolvedCount: unresolvedCnt, denom, ratio: Number((unresolvedCnt / denom).toFixed(4)), maxUnresolvedRatio: cfg.maxUnresolvedRatio },
-            });
-          }
-        }
-      }
-
-      const negNetKeys = detectNegativeNetworkAssertion(node);
-      if (negNetKeys.length > 0) {
-        if (!effectiveTelemetry.hasPositiveField || effectiveTelemetry.maxPositiveCount <= 0) {
-          pushViolation({
-            code: 'TELEMETRY_BLIND',
-            subcode: 'NO_POSITIVE_BASELINE',
-            source: entry.source,
-            location,
-            message: `存在负向网络/轮询断言 (${negNetKeys.join(', ')})，但缺少有效正向观测基线 (>0)`,
-            fixHint: '记录并硬断言 totalBackendReqs / totalObserved > 0，确认探针能真实观测到正常流量后再做零偷连/上限断言',
-            evidence: { negativeKeys: negNetKeys, observedBaseline: effectiveTelemetry.hasPositiveField ? effectiveTelemetry.maxPositiveCount : null },
-          });
-        }
-      }
-
-      if (claimedPass) {
-        const skipReasons = [];
-        for (const k of ['skipped', 'isSkipped', 'bypassed']) {
-          if (node[k] === true) skipReasons.push(`${k}=true`);
-        }
-        for (const k of ['tested', 'executed', 'ran', 'asserted', 'verified', 'preconditionMet', 'preconditionsMet']) {
-          if (node[k] === false) skipReasons.push(`${k}=false`);
-        }
-        for (const k of ['targetPresent', 'targetFound', 'elementFound', 'hadTarget', 'hasTarget']) {
-          if (node[k] === false) skipReasons.push(`${k}=false`);
-        }
-        for (const [k, v] of Object.entries(node)) {
-          if (
-            v === false &&
-            !QA_NEGATIVE_EVENT_HAD_HAS_RE.test(k) &&
-            /^(?:had|has)(?:Target|Btn|Button|Element|Control|Locator|Panel|Dialog|Modal|Menu|Tab|Input|Trigger)[A-Za-z0-9_]*$/i.test(k)
-          ) {
-            if (!skipReasons.includes(`${k}=false`)) skipReasons.push(`${k}=false`);
-          }
-        }
-        const allowZeroTargets = node.allowZeroTargets === true || node.expectedTargets === 0;
-        if (!allowZeroTargets) {
-          for (const [k, v] of Object.entries(node)) {
-            if (QA_PRECONDITION_ZERO_COUNT_KEY_RE.test(k) && v === 0) {
-              skipReasons.push(`${k}=0`);
-            }
-          }
-        }
-        if (node.count === 0 && node.allowZero !== true && !allowZeroTargets && node.expectedCount !== 0 && node.expected !== 0) {
-          const desc = getNodeDescriptorText(node);
-          const hasTargetSemantic =
-            Boolean(node.target || node.selector || node.action || node.element || node.locator || node.button || node.control) ||
-            (Boolean(desc) && !QA_NEGATIVE_COUNT_LABEL_RE.test(desc));
-          if (hasTargetSemantic) skipReasons.push('count=0');
-        }
-        if (node.allowSkipped !== true) {
-          if (typeof node.skippedCount === 'number' && node.skippedCount > 0) skipReasons.push(`skippedCount=${node.skippedCount}`);
-          if (typeof node.skippedSteps === 'number' && node.skippedSteps > 0) skipReasons.push(`skippedSteps=${node.skippedSteps}`);
-        }
-        if (skipReasons.length > 0) {
-          pushViolation({
-            code: 'PRECONDITION_SKIP_FAKE_GREEN',
-            subcode: 'PRECONDITION_MISSING_OR_SKIPPED',
-            source: entry.source,
-            location,
-            message: `节点宣称通过，但存在前置缺失或静默跳过信号 (${skipReasons.join(', ')})`,
-            fixHint: '前置元素/条件不满足时必须直接置为 FAIL 并中止该用例，严禁静默跳过记 PASS',
-            evidence: { skipReasons },
-          });
-        }
-
-        if (cfg.activeProfiles.enabled) {
-          cfg.activeProfiles.auditViewportNode({
-            node,
-            source: entry.source,
-            location,
-            pushViolation,
-          });
-        }
-
-        const exemptionFlags = [];
-        for (const ek of [
-          'allowColdMask', 'allowMask', 'maskExempted', 'failureExempted', 'exempted',
-          'bypassedGate', 'gateBypassed', 'allowFailure', 'ignoreFailure', 'coldMaskExempted',
-          'allowHeadlessCi', 'skipVisualCheck', 'ignoreGarbled',
+      if (credit) {
+        for (const [k, bad] of [
+          ['headless', true],
+          ['windowVisible', false],
+          ['windowHidden', true],
+          ['offscreen', true],
+          ['minimized', true],
         ]) {
-          if (node[ek] === true) exemptionFlags.push(`${ek}=true`);
+          if (node[k] === bad) hiddenHits.push({ location: `${loc}.${k}`, signal: `${k}=${bad}` });
         }
-        if (exemptionFlags.length > 0) {
-          pushViolation({
-            code: 'EXEMPTION_BACKDOOR_USED',
-            subcode: 'EXEMPTION_FLAG_ENABLED',
-            source: entry.source,
-            location,
-            message: `节点宣称通过，但启用了放水豁免开关 (${exemptionFlags.join(', ')})`,
-            fixHint: '删除验收脚本或报告中的豁免后门开关，禁止自我豁免视觉/乱码/遮罩门禁',
-            evidence: { exemptionFlags },
-          });
-        }
-        const unexpectedMask =
-          ((typeof node.maskDelta === 'number' && Number.isFinite(node.maskDelta) && node.maskDelta > 0) ||
-            node.maskVisible === true ||
-            node.coldMaskVisible === true) &&
-          node.expectedMaskVisible !== true;
-        if (unexpectedMask) {
-          pushViolation({
-            code: 'EXEMPTION_BACKDOOR_USED',
-            subcode: 'UNEXPECTED_MASK_VISIBLE',
-            source: entry.source,
-            location,
-            message: '节点宣称通过，但检测到非预期遮罩闪烁/暴露 (maskDelta > 0 或 maskVisible/coldMaskVisible)',
-            fixHint: '根治异常加载遮罩弹出问题，严禁将出现遮罩的场景标记为 PASS',
-            evidence: {
-              maskDelta: node.maskDelta,
-              maskVisible: node.maskVisible,
-              coldMaskVisible: node.coldMaskVisible,
-            },
-          });
-        }
-      }
-
-      const descText = getNodeDescriptorText(node);
-      const isExplicitSingleStep =
-        node.singleStep === true || node.plannedPans === 1 || node.expectedSteps === 1 || node.totalPans === 1;
-      const hasContinuousName = Boolean(descText) && QA_CONTINUOUS_ACTION_TEXT_RE.test(descText) && !isExplicitSingleStep;
-      const explicitMultiStepCount = pickFirstFiniteNumber(node, ['plannedPans', 'expectedSteps', 'totalPans', 'dragCount', 'scrollCount']);
-      const genericMultiStepCount = pickFirstFiniteNumber(node, ['pans', 'steps', 'iterations', 'rounds']);
-      const hasTopLevelCaseArray =
-        Array.isArray(node.steps) || Array.isArray(node.checks) || Array.isArray(node.cases) || Array.isArray(node.scenarios) || Array.isArray(node.tests);
-      const hasMultiStepDecl =
-        (explicitMultiStepCount !== null && explicitMultiStepCount > 1) ||
-        (genericMultiStepCount !== null && genericMultiStepCount > 1 && !hasTopLevelCaseArray);
-      const hasProfileStartEndPair = cfg.activeProfiles.startEndPairs.some(
-        ([startKey, endKey]) => node[startKey] !== undefined && node[endKey] !== undefined,
-      );
-      const hasStartEndPair =
-        (node.startEarliest !== undefined && node.endEarliest !== undefined) ||
-        (node.startOffset !== undefined && node.endOffset !== undefined) ||
-        hasProfileStartEndPair;
-      const rangeKeys = Object.entries(node)
-        .filter(([k, v]) => isRangeLiteralValue(k, v))
-        .map(([k, v]) => `${k}=${v}`);
-      const hasMinMax = hasMinMaxAggregatePair(node);
-      const isContinuousNode = hasContinuousName || hasMultiStepDecl || hasStartEndPair || rangeKeys.length > 0 || hasMinMax;
-
-      if (isContinuousNode) {
-        const traceRef = findTraceArrayOnNode(node);
-        if (!traceRef) {
-          pushViolation({
-            code: 'BLACKBOX_AGGREGATE_ONLY',
-            subcode: 'MISSING_TRACE_ARRAY',
-            source: entry.source,
-            location,
-            message: '连续交互/多步场景仅报汇总区间或起止值，缺少逐屏/逐步过程轨迹数组',
-            fixHint: '补充 perPan / perStep / samples 逐帧轨迹数组并记录每步状态推进与耗时',
-            evidence: { hasContinuousName, hasMultiStepDecl, hasStartEndPair, rangeKeys, hasMinMax },
-          });
-        } else if (traceRef.arr.length === 0) {
-          pushViolation({
-            code: 'BLACKBOX_AGGREGATE_ONLY',
-            subcode: 'EMPTY_TRACE_ARRAY',
-            source: entry.source,
-            location: `${location}.${traceRef.key}`,
-            message: `连续交互轨迹数组 (${traceRef.key}) 为空`,
-            fixHint: '记录实际执行的每一步轨迹样本，禁止输出空数组',
-            evidence: { traceKey: traceRef.key },
-          });
-        } else {
-          const expectedLen = explicitMultiStepCount ?? (genericMultiStepCount !== null && genericMultiStepCount > 1 ? genericMultiStepCount : null);
-          if (expectedLen !== null && traceRef.arr.length < expectedLen) {
-            const lastItem = traceRef.arr[traceRef.arr.length - 1];
-            const minBaseline = resolveEffectiveMinBaseline(node, cfg);
-            const loadedKeys = [...cfg.activeProfiles.loadedCountKeys, 'loadedCount', 'count', 'itemsCount', 'fetchedCount'];
-            const lastLoaded = isPlainObject(lastItem)
-              ? pickFirstFiniteNumber(lastItem, loadedKeys)
-              : null;
-            const lastUnderfilledBoundary =
-              minBaseline > 0 &&
-              lastLoaded !== null &&
-              lastLoaded < minBaseline &&
-              node.expectedShortHistory !== true &&
-              lastItem?.expectedShortHistory !== true;
-            const legalBoundaryStop =
-              traceRef.arr.length >= 3 &&
-              isPlainObject(lastItem) &&
-              (lastItem.reachedStart === true || lastItem.reachedEnd === true || lastItem.atBoundary === true) &&
-              lastItem.underfilled !== true &&
-              lastItem.partialPage !== true &&
-              lastItem.truncatedEarly !== true &&
-              !lastUnderfilledBoundary;
-            if (!legalBoundaryStop) {
-              pushViolation({
-                code: 'BLACKBOX_AGGREGATE_ONLY',
-                subcode: 'TRACE_LENGTH_MISMATCH',
-                source: entry.source,
-                location: `${location}.${traceRef.key}`,
-                message: `过程轨迹步数 (${traceRef.arr.length}) 少于声明步数 (${expectedLen}) 且未合法到顶`,
-                fixHint: '补全全部计划步数的逐屏轨迹记录，若中途提前结束须明确失败原因',
-                evidence: { traceKey: traceRef.key, actualLength: traceRef.arr.length, expectedLength: expectedLen },
-              });
+        if (!nextSkipG && !nextSkipE) {
+          for (const sk of SHOT_STR_KEYS) {
+            const v = node[sk];
+            if (nonPlaceholder(v)) shotCands.push({ path: v.trim(), location: `${loc}.${sk}` });
+            else if (isPlainObject(v) && !isNegFix(v) && !isFailedObj(v)) {
+              const p = v.path ?? v.file ?? v.filePath ?? v.relPath ?? v.absPath;
+              if (nonPlaceholder(p)) shotCands.push({ path: p.trim(), location: `${loc}.${sk}` });
             }
           }
-          if (!auditedTraceArrays.has(traceRef.arr)) {
-            auditedTraceArrays.add(traceRef.arr);
-            auditTraceSequence({
-              arr: traceRef.arr,
-              parentNode: node,
-              source: entry.source,
-              location: `${location}.${traceRef.key}`,
-              cfg,
-              pushViolation,
-            });
+          for (const ck of CONTENT_OBJ_KEYS) {
+            const ao = node[ck];
+            if (isPlainObject(ao) && !isNegFix(ao) && ao.ok !== false) {
+              const cnt = pickNum(ao, sp('checkedCount sampledCount textsChecked totalChecked sampleCount'));
+              const gc = pickNum(ao, sp('garbledCount corruptedTextCount mojibakeCount'));
+              const arr = Array.isArray(ao.samples) ? ao.samples : Array.isArray(ao.texts) ? ao.texts : null;
+              if (
+                (cnt > 0 ||
+                  Boolean(arr?.some((x) => (typeof x === 'string' ? nonPlaceholder(x) : isPlainObject(x))))) &&
+                !gc
+              )
+                hasContentEv = true;
+            }
           }
+          if ([...stepUiKeys].some((tk) => nonPlaceholder(node[tk]))) hasContentEv = true;
+        }
+        for (const gk of sp('garbledCount corruptedTextCount mojibakeCount')) {
+          if (isNum(node[gk]) && node[gk] > 0)
+            recGarbled(`${loc}.${gk}`, 'EXPLICIT_GARBLED_COUNT_POSITIVE', `${gk}=${node[gk]}`);
+        }
+        const expFile =
+          isFileSrc(node.evidenceSource) ||
+          isFileSrc(node.runtimeEvidence?.evidenceSource) ||
+          isFileSrc(node.telemetry?.evidenceSource);
+        if (expFile || (surface.isGui && isFileProbeCmd(node.command))) {
+          addV(
+            'FILE_MODE_NOT_RUNTIME_EVIDENCE',
+            'PROBE_FILE_MODE_REJECTED',
+            loc,
+            {
+              evidenceSource: node.evidenceSource || node.runtimeEvidence?.evidenceSource || 'file',
+              command: node.command || null,
+            },
+            'FAIL',
+          );
+        } else if (sp('runtimeEvidence runtimeProof deviceEvidence').some((k) => hasRtEvidenceObj(node[k])))
+          hasRt = hasStructRt = true;
+        if (
+          !hasStructRt &&
+          (hasGfxMetric(node) ||
+            Object.entries(node).some(
+              ([k, v]) => (TEL_POS_KEYS.has(k) && isNum(v) && v > 0) || (ADB_ID_KEYS.has(k) && nonPlaceholder(v)),
+            ))
+        ) {
+          hasRt = hasStructRt = true;
         }
       }
 
-      const getNodeSampleCount = (n) =>
-        typeof n.sampleCount === 'number' && Number.isFinite(n.sampleCount)
-          ? n.sampleCount
-          : Array.isArray(n.samples)
-            ? n.samples.length
-            : Array.isArray(n.frames)
-              ? n.frames.length
-              : Array.isArray(n.trace)
-                ? n.trace.length
-                : null;
-      let actualWindowMs = pickFirstFiniteNumber(node, QA_WINDOW_ACTUAL_KEYS);
-      if (actualWindowMs === null && typeof node.sampleIntervalMs === 'number' && Number.isFinite(node.sampleIntervalMs) && node.sampleIntervalMs > 0) {
-        const cnt = getNodeSampleCount(node);
-        if (cnt !== null) actualWindowMs = node.sampleIntervalMs * cnt;
-      }
-      let requiredDelayMs = null;
-      for (const k of QA_WINDOW_REQUIRED_KEYS) {
-        if (typeof node[k] === 'number' && Number.isFinite(node[k]) && node[k] > 0) {
-          requiredDelayMs = requiredDelayMs === null ? node[k] : Math.max(requiredDelayMs, node[k]);
-        }
-      }
-      if (claimedPass && actualWindowMs !== null && requiredDelayMs !== null && actualWindowMs < requiredDelayMs) {
-        pushViolation({
-          code: 'SAMPLING_WINDOW_TOO_SHORT',
-          subcode: 'WINDOW_SHORTER_THAN_DELAY',
-          source: entry.source,
-          location,
-          message: `观测采样窗口 (${actualWindowMs}ms) 短于目标 UI/防抖延迟 (${requiredDelayMs}ms)`,
-          fixHint: '延长持续观测窗口至大于 UI 延迟/防抖阈值（建议 >= 2x 延迟）后再判定结果',
-          evidence: { actualWindowMs, requiredDelayMs },
-        });
-      }
-      if (claimedPass && (node.earlyBreak === true || node.stoppedEarly === true || node.abortedSampling === true || node.windowTruncated === true)) {
-        pushViolation({
-          code: 'SAMPLING_WINDOW_TOO_SHORT',
-          subcode: 'EARLY_BREAK_FLAG',
-          source: entry.source,
-          location,
-          message: '采样过程存在提前早退/窗口截断标记却仍宣称通过',
-          fixHint: '移除固定次早退 break，确保跑满完整观测窗口后再产出结论',
-          evidence: {
-            earlyBreak: node.earlyBreak,
-            stoppedEarly: node.stoppedEarly,
-            abortedSampling: node.abortedSampling,
-            windowTruncated: node.windowTruncated,
-          },
-        });
-      }
-      const reqSamples = pickFirstFiniteNumber(node, ['minSamples', 'expectedSamples']);
-      if (claimedPass && reqSamples !== null && reqSamples > 0) {
-        const actualSamples = getNodeSampleCount(node);
-        if (actualSamples !== null && actualSamples < reqSamples) {
-          pushViolation({
-            code: 'SAMPLING_WINDOW_TOO_SHORT',
-            subcode: 'INSUFFICIENT_SAMPLES',
-            source: entry.source,
-            location,
-            message: `有效采样帧数 (${actualSamples}) 低于最低要求 (${reqSamples})`,
-            fixHint: '采集足够帧数后再做稳定性或抖动判定',
-            evidence: { actualSamples, requiredSamples: reqSamples },
-          });
+      if (!nextSkipG) {
+        for (const [k, v] of Object.entries(node)) {
+          if (typeof v !== 'string' || !v || QA_CORRUPTION_SKIP_KEYS.has(k)) continue;
+          const isUi = isUiKey(k);
+          const cor = detectTextCorruption(isUi ? v : v.replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''), { isUiTextField: isUi });
+          if (!cor.ok) cor.findings.forEach((f) => recGarbled(`${loc}.${k}`, f.code, f.snippet, f.recoveredPreview));
         }
       }
 
-      for (const [k, v] of Object.entries(node)) {
-        if (v && typeof v === 'object') {
-          walk(v, `${location}.${k}`, claimedPass, effectiveTelemetry, node, k, nextSkipGarbled, nextSkipEvidence);
-        }
-      }
+      const localTel = getTelemetry(node, 1);
+      const effTel = localTel.hasPositiveField ? localTel : ancTel.hasPositiveField ? ancTel : rootTel;
+      auditNodeChecks(node, loc, cp, effTel, localTel, cfg, entry.source, auditedTraces, addV, pushV);
+      for (const [k, v] of Object.entries(node))
+        if (v && typeof v === 'object') walk(v, `${loc}.${k}`, cp, effTel, node, k, nextSkipG, nextSkipE);
     };
 
-    walk(doc, 'root', resolveNodeClaimedPass(doc, false), rootTelemetry, null, '', false, false);
-
-    const rootExplicitlyFailed = isQaReportExplicitlyFailed(doc);
-
-    const linkedRawPaths = [];
-    if (isPlainObject(doc)) {
-      if (Array.isArray(doc.qaReportPaths)) {
-        for (const p of doc.qaReportPaths) {
-          if (typeof p === 'string' && p.trim()) linkedRawPaths.push(p.trim());
-        }
-      }
-      for (const k of ['qaReportPath', 'reportPath']) {
-        if (typeof doc[k] === 'string' && doc[k].trim()) linkedRawPaths.push(doc[k].trim());
-      }
-    }
-    let linkedAuditResult = null;
-    if (!rootExplicitlyFailed && linkedRawPaths.length > 0) {
-      const baseDir = projectDir ? resolve(projectDir) : entry.kind === 'file' ? dirname(resolve(entry.source)) : process.cwd();
-      const visitedLinked = options?._visitedPaths instanceof Set ? options._visitedPaths : new Set();
-      const selfKey = entry.kind === 'file' ? normalizePathKey(entry.source) : '';
-      const nextVisited = new Set(visitedLinked);
-      if (selfKey) nextVisited.add(selfKey);
-      const resolvedLinked = [...new Set(linkedRawPaths.map((p) => (isAbsolute(p) ? resolve(p) : resolve(baseDir, p))))];
-
-      let linkedOk = resolvedLinked.length > 0;
-      for (const lp of resolvedLinked) {
-        if (nextVisited.has(normalizePathKey(lp))) {
-          linkedOk = false;
-          pushViolation({
-            code: 'UNIT_ONLY_FAKE_QA_REPORT',
-            subcode: 'LINKED_QA_REPORT_CYCLE',
-            severity: 'FAIL',
-            source: entry.source,
-            location: 'root.qaReportPaths',
-            message: `外链 QA 报告存在循环引用: ${lp}`,
-            fixHint: '引用真实独立的 QA 验收报告文件，禁止自引用或循环引用',
-            evidence: { path: lp },
-          });
-          continue;
-        }
-        if (!existsSync(lp)) {
-          linkedOk = false;
-          pushViolation({
-            code: 'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
-            subcode: 'LINKED_QA_REPORT_MISSING',
-            severity: 'FAIL',
-            source: entry.source,
-            location: 'root.qaReportPaths',
-            message: `外链 QA 报告文件不存在: ${lp}`,
-            fixHint: '确保 qaReportPaths 中所有 QA 报告已由真实机器人生成落盘',
-            evidence: { path: lp },
-          });
-          continue;
-        }
-        let linkedDoc;
-        try {
-          linkedDoc = JSON.parse(readFileSync(lp, 'utf8'));
-        } catch {
-          linkedOk = false;
-          pushViolation({
-            code: 'QA_REPORT_UNREADABLE_OR_INVALID_JSON',
-            subcode: 'LINKED_QA_REPORT_INVALID_JSON',
-            severity: 'FAIL',
-            source: entry.source,
-            location: 'root.qaReportPaths',
-            message: `外链 QA 报告 JSON 解析失败: ${lp}`,
-            fixHint: '修复外链 QA 报告输出为合法 JSON 对象',
-            evidence: { path: lp },
-          });
-          continue;
-        }
-        if (isQaReportExplicitlyFailed(linkedDoc)) {
-          linkedOk = false;
-          pushViolation({
-            code: 'UNIT_ONLY_FAKE_QA_REPORT',
-            subcode: 'LINKED_QA_REPORT_NOT_PASSED',
-            severity: 'FAIL',
-            source: entry.source,
-            location: 'root.qaReportPaths',
-            message: `外层报告宣称通过，但外链 QA 报告处于失败/未通过态: ${lp}`,
-            fixHint: '修通失败用例并重新生成通过态 QA 报告后再签发外层回执',
-            evidence: { path: lp, ok: linkedDoc.ok, status: linkedDoc.status },
-          });
-        }
-      }
-
-      if (linkedOk) {
-        const linkedAudit = auditQaReport({
-          reportPaths: resolvedLinked,
-          projectDir: projectDir || baseDir,
-          auditDir,
-          options: { ...options, requireStructuredRuntimeEvidence: true, _visitedPaths: nextVisited },
-        });
-        if (!linkedAudit.ok || linkedAudit.violationCount > 0) {
-          linkedOk = false;
-          pushViolation({
-            code: 'UNIT_ONLY_FAKE_QA_REPORT',
-            subcode: 'LINKED_QA_REPORT_AUDIT_FAILED',
-            severity: 'FAIL',
-            source: entry.source,
-            location: 'root.qaReportPaths',
-            message: `外链 QA 报告未通过严格运行态审计 (${Object.keys(linkedAudit.summaryByCode).join(', ') || linkedAudit.code})`,
-            fixHint: '确保所有外链 QA 报告包含真实结构化运行态证据且 0 违规',
-            evidence: { paths: resolvedLinked, summaryByCode: linkedAudit.summaryByCode },
-          });
-        } else {
-          linkedAuditResult = linkedAudit;
-        }
-      }
-
-      if (linkedOk && !hasRuntimeEvidence) {
-        const hasValidNonShellCmd =
-          passedCommandRecords.length > 0 &&
-          passedCommandRecords.every((c) => c.kind !== 'STATIC_OR_UNIT' && !NOOP_SHELL_CMD_RE.test(c.command));
-        if (hasValidNonShellCmd) {
-          hasRuntimeEvidence = true;
-          hasStructuredRuntimeEvidence = true;
-        }
-      }
-    }
-
-    if (surface.isGui && !rootExplicitlyFailed) {
-      if (surface.downgradeAttempt) {
-        pushViolation({
-          code: 'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE',
-          subcode: 'GUI_PLATFORM_DISGUISED_AS_CLI',
-          severity: 'FAIL',
-          source: entry.source,
-          location: 'root.platform',
-          message: `GUI 项目或含视觉信号的报告试图降级伪装为非 GUI 平台 (${surface.declaredPlatform || 'cli'})`,
-          fixHint: '禁止将 GUI 验收降级为 CLI/Server/Headless 绕过真窗与截图审计',
-          evidence: {
-            declaredPlatform: surface.declaredPlatform,
-            projectGuiPlatforms: surface.projectGuiPlatforms,
-            reportGuiSignals: surface.reportGuiSignals.slice(0, 8),
-          },
-        });
-      }
-
-      if (hiddenWindowHits.length > 0 && !cfg.allowHeadlessCi) {
-        pushViolation({
-          code: 'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE',
-          subcode: 'HEADLESS_OR_HIDDEN_WINDOW_FORBIDDEN',
-          severity: 'FAIL',
-          source: entry.source,
-          location: hiddenWindowHits[0].location,
-          message: `GUI 验收严禁后台盲跑/隐藏窗口 (${hiddenWindowHits.map((h) => h.signal).slice(0, 3).join(', ')})`,
-          fixHint: '以真实可见桌面/浏览器窗口运行验收机器人并抓拍通过态真图（仅 CI 显式传 --allow-headless-ci 时例外）',
-          evidence: { hiddenWindowHits: hiddenWindowHits.slice(0, 5) },
-        });
-      }
-
-      const uniqueShots = [];
-      const seenShotPaths = new Set();
-      for (const cand of passingScreenshotCandidates) {
-        const key = process.platform === 'win32' ? cand.path.toLowerCase() : cand.path;
-        if (seenShotPaths.has(key)) continue;
-        seenShotPaths.add(key);
-        uniqueShots.push(cand);
-      }
-
-      const linkedProvidesVisual =
-        Boolean(linkedAuditResult) &&
-        uniqueShots.length === 0 &&
-        (linkedAuditResult.visualSummary?.validScreenshots || 0) >= cfg.minPassingScreenshots;
-      const linkedProvidesContent =
-        Boolean(linkedAuditResult) &&
-        !hasContentIntegrityEvidence &&
-        (linkedAuditResult.contentIntegritySummary?.auditedGuiReports || 0) > 0 &&
-        (linkedAuditResult.contentIntegritySummary?.unauditedGuiReports || 0) === 0;
-
-      if (linkedProvidesVisual) {
-        visualSummary.totalReferencedScreenshots += linkedAuditResult.visualSummary.totalReferencedScreenshots;
-        visualSummary.validScreenshots += linkedAuditResult.visualSummary.validScreenshots;
-        for (const img of linkedAuditResult.visualSummary.verifiedImages || []) {
-          visualSummary.verifiedImages.push(img);
-        }
-      } else {
-        visualSummary.totalReferencedScreenshots += uniqueShots.length;
-        if (uniqueShots.length < cfg.minPassingScreenshots) {
-          pushViolation({
-            code: 'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE',
-            subcode: 'NO_PASSING_SCREENSHOT_FOUND',
-            severity: 'FAIL',
-            source: entry.source,
-            location: 'root',
-            message: `GUI 验收通过态真图不足 (${uniqueShots.length} < ${cfg.minPassingScreenshots})，严禁无图盲测签发 PASS`,
-            fixHint: '在每个关键通过态步骤真实截屏落盘（PNG/JPEG/WebP），并在报告中写入真实截图路径',
-            evidence: { foundPassingScreenshots: uniqueShots.length, minPassingScreenshots: cfg.minPassingScreenshots },
-          });
-        } else {
-          const shotAllowedRoots = [];
-          if (projectDir) shotAllowedRoots.push(resolve(projectDir));
-          if (entry.kind === 'file') shotAllowedRoots.push(dirname(resolve(entry.source)));
-          const reportStartMs =
-            cfg.runStartedAtMs > 0
-              ? cfg.runStartedAtMs
-              : isPlainObject(doc) && typeof doc.startedAt === 'string' && Number.isFinite(Date.parse(doc.startedAt))
-                ? Date.parse(doc.startedAt)
-                : 0;
-          const seenValidShotShas = new Set();
-          let uniqueValidCountForReport = 0;
-          for (const shot of uniqueShots) {
-            const baseDir = resolveScreenshotBaseDir(shot.path, entry, projectDir);
-            const img = inspectImageFileSync(shot.path, {
-              baseDir,
-              allowedRoots: shotAllowedRoots,
-              minWidth: cfg.minScreenshotWidth,
-              minHeight: cfg.minScreenshotHeight,
-            });
-            if (img.ok) {
-              let staleShot = false;
-              if (reportStartMs > 0 && img.absPath && existsSync(img.absPath)) {
-                try {
-                  const shotMtimeMs = statSync(img.absPath).mtimeMs;
-                  if (shotMtimeMs > 0 && shotMtimeMs < reportStartMs - 5000) {
-                    staleShot = true;
-                    visualSummary.invalidScreenshots++;
-                    pushViolation({
-                      code: 'SCREENSHOT_STALE_BEFORE_RUN',
-                      subcode: 'HISTORICAL_SCREENSHOT_REPLAY',
-                      severity: 'FAIL',
-                      source: entry.source,
-                      location: shot.location,
-                      message: `通过态截图修改时间早于本次运行开始时间，禁止复用历史旧图 (${shot.path})`,
-                      fixHint: '每次运行验收机器人必须重新抓拍当次真实窗口截图',
-                      evidence: { path: shot.path, shotMtimeMs, reportStartMs },
-                    });
-                  }
-                } catch {}
-              }
-              if (!staleShot) {
-                const shaKey = String(img.sha256 || '').toLowerCase();
-                if (!shaKey || !seenValidShotShas.has(shaKey)) {
-                  if (shaKey) seenValidShotShas.add(shaKey);
-                  uniqueValidCountForReport++;
-                  visualSummary.validScreenshots++;
-                  visualSummary.verifiedImages.push({
-                    source: entry.source,
-                    location: shot.location,
-                    path: img.absPath,
-                    absPath: img.absPath,
-                    relPath: normRelPosix(img.relPath || ''),
-                    sha256: img.sha256,
-                    format: img.format,
-                    width: img.width,
-                    height: img.height,
-                    bytes: img.bytes,
-                    pixelStats: img.pixelStats,
-                  });
-                }
-              }
-            } else if (img.code === 'DEGENERATE_FULLY_TRANSPARENT' || img.code === 'DEGENERATE_SOLID_OR_BLANK_IMAGE') {
-              visualSummary.degenerateScreenshots++;
-              pushViolation({
-                code: 'SCREENSHOT_DEGENERATE_BLANK_OR_SOLID',
-                subcode: img.code,
-                severity: 'FAIL',
-                source: entry.source,
-                location: shot.location,
-                message: `通过态截图像素退化（黑屏/白屏/纯色/全透明）: ${img.reason}`,
-                fixHint: '核查窗口是否真正渲染完成并位于可见前台，修复黑屏/空白渲染后重新抓拍真图',
-                evidence: { path: shot.path, width: img.width, height: img.height, pixelStats: img.pixelStats },
-              });
-            } else if (img.code === 'RESOLUTION_TOO_SMALL') {
-              visualSummary.invalidScreenshots++;
-              pushViolation({
-                code: 'SCREENSHOT_RESOLUTION_TOO_SMALL',
-                subcode: img.code,
-                severity: 'FAIL',
-                source: entry.source,
-                location: shot.location,
-                message: `通过态截图分辨率过小: ${img.reason}`,
-                fixHint: `确保真实窗口以正常可见尺寸渲染（>= ${cfg.minScreenshotWidth}x${cfg.minScreenshotHeight}）后再截图`,
-                evidence: { path: shot.path, width: img.width, height: img.height, minWidth: cfg.minScreenshotWidth, minHeight: cfg.minScreenshotHeight },
-              });
-            } else {
-              visualSummary.invalidScreenshots++;
-              pushViolation({
-                code: 'SCREENSHOT_FILE_MISSING_OR_INVALID',
-                subcode: img.code,
-                severity: 'FAIL',
-                source: entry.source,
-                location: shot.location,
-                message: `通过态截图文件缺失或损坏 (${img.code}): ${img.reason}`,
-                fixHint: '确认截屏文件真实落盘且为完整未截断的 PNG/JPEG/WebP 图像',
-                evidence: { path: shot.path, absPath: img.absPath, code: img.code, bytes: img.bytes },
-              });
-            }
-          }
-          if (uniqueValidCountForReport < cfg.minPassingScreenshots && seenValidShotShas.size < uniqueShots.length) {
-            pushViolation({
-              code: 'GUI_BLIND_RUN_NO_VISUAL_EVIDENCE',
-              subcode: 'DUPLICATE_SCREENSHOT_REUSE',
-              severity: 'FAIL',
-              source: entry.source,
-              location: 'root',
-              message: `去重后唯一通过态截图数量不足 (${uniqueValidCountForReport} < ${cfg.minPassingScreenshots})，禁止复用同一张图充数`,
-              fixHint: '不同步骤必须抓拍各自独立的真实界面截图',
-              evidence: { uniqueValidCountForReport, minPassingScreenshots: cfg.minPassingScreenshots, referencedCount: uniqueShots.length },
-            });
-          }
-        }
-      }
-
-      if (hasContentIntegrityEvidence || linkedProvidesContent) {
-        contentIntegritySummary.auditedGuiReports++;
-      } else {
-        contentIntegritySummary.unauditedGuiReports++;
-        pushViolation({
-          code: 'GUI_CONTENT_INTEGRITY_UNAUDITED',
-          subcode: 'MISSING_CONTENT_INTEGRITY_EVIDENCE',
-          severity: 'FAIL',
-          source: entry.source,
-          location: 'root',
-          message: 'GUI 验收报告缺少可见文本内容完整性审计证据，无法证明界面零乱码',
-          fixHint: '在报告中补充 contentIntegrity ({ checkedCount > 0, garbledCount: 0 })、renderedTextSamples/visibleTexts 非空样本数组或通过态步骤 renderedText/visibleText',
-          evidence: { surface: surface.surface, declaredPlatform: surface.declaredPlatform || null },
-        });
-      }
-    }
-
-    const declaredPlatLower =
-      (isPlainObject(doc) && typeof doc.platform === 'string' ? doc.platform.trim().toLowerCase() : '') ||
-      cfg.targetPlatform.toLowerCase();
+    walk(doc, 'root', claimedPass(doc, false), rootTel, null, '');
+    const rootFail = isExplicitFail(doc);
+    const linked = rootFail
+      ? { ok: false, result: null }
+      : auditLinkedReports(doc, entry, projectDir, auditDir, options, addV);
     if (
-      !rootExplicitlyFailed &&
-      cfg.requireAndroidDeviceEvidence &&
-      (declaredPlatLower === 'android' || declaredPlatLower === 'full-accept-android') &&
-      !linkedAuditResult &&
-      !hasRealAndroidDeviceEvidence(doc)
-    ) {
-      pushViolation({
-        code: 'ANDROID_REAL_DEVICE_EVIDENCE_MISSING',
-        subcode: 'NO_REAL_ANDROID_DEVICE_SERIAL',
-        severity: 'FAIL',
-        source: entry.source,
-        location: 'root',
-        message: 'Android 验收报告缺少真实设备标识 (adbSerial/adbDevice/deviceId) 与有效运行步骤/图形帧证据',
-        fixHint: '在真机或模拟器运行 Android 验收并在报告记录非占位 adbSerial 及运行指标/截图',
-        evidence: { declaredPlatform: declaredPlatLower },
+      linked.ok &&
+      !hasRt &&
+      passedCmds.length &&
+      passedCmds.every((c) => c.kind !== 'STATIC_OR_UNIT' && !NOOP_CMD_RE.test(c.command))
+    )
+      hasRt = hasStructRt = true;
+    if (surface.isGui && !rootFail) {
+      auditGuiVisual({
+        doc,
+        entry,
+        projectDir,
+        surface,
+        cfg,
+        hiddenHits,
+        shotCands,
+        hasContentEv,
+        linkedRes: linked.result,
+        visualSummary,
+        contentSummary: contentIntegritySummary,
+        addV,
       });
     }
-
-    const requireStructured = options?.requireStructuredRuntimeEvidence === true;
-    const effectiveHasRuntime = requireStructured ? hasStructuredRuntimeEvidence : hasRuntimeEvidence;
-
-    if (!rootExplicitlyFailed && !effectiveHasRuntime) {
-      const effectiveCmds = passedCommandRecords.length > 0 ? passedCommandRecords : commandRecords;
-      const staticOrUnitCmds = effectiveCmds.filter((c) => c.kind === 'STATIC_OR_UNIT');
-      const allCmdsStaticOrUnit = effectiveCmds.length > 0 && staticOrUnitCmds.length === effectiveCmds.length;
-      const stepNodes = collectReportStepNodes(doc);
-      const activeStepNodes = stepNodes.filter(
-        (s) =>
-          resolveNodeClaimedPass(s, true) &&
-          s.skipped !== true &&
-          s.isSkipped !== true &&
-          s.executed !== false &&
-          s.ran !== false,
+    const platLower = trimStr(doc.platform).toLowerCase() || cfg.targetPlatform.toLowerCase();
+    if (
+      !rootFail &&
+      cfg.requireAndroidDeviceEvidence &&
+      (platLower === 'android' || platLower === 'full-accept-android') &&
+      !linked.result &&
+      !hasRealAndroidDeviceEvidence(doc)
+    ) {
+      addV(
+        'ANDROID_REAL_DEVICE_EVIDENCE_MISSING',
+        'NO_REAL_ANDROID_DEVICE_SERIAL',
+        'root',
+        { declaredPlatform: platLower },
+        'FAIL',
       );
-      const allStepsStaticOrUnit =
-        (activeStepNodes.length > 0 && activeStepNodes.every((s) => isStaticOrUnitStepNode(s))) ||
-        (stepNodes.length > 0 && stepNodes.every((s) => isStaticOrUnitStepNode(s)));
-      const declaredPlatform = isPlainObject(doc) && typeof doc.platform === 'string' ? doc.platform.trim() : '';
-      const declaredScope = isPlainObject(doc) && typeof doc.scope === 'string' ? doc.scope.trim() : '';
-      const platformNeedsRuntime =
-        REAL_RUNTIME_PLATFORM_RE.test(declaredPlatform) || /^full-accept$/i.test(declaredScope) || requireStructured;
-
+    }
+    const reqStruct = options?.requireStructuredRuntimeEvidence === true;
+    if (!rootFail && !(reqStruct ? hasStructRt : hasRt)) {
+      const effCmds = passedCmds.length ? passedCmds : cmds;
+      const staticCmds = effCmds.filter((c) => c.kind === 'STATIC_OR_UNIT');
+      const steps = sp('steps cases checks suites').flatMap((k) =>
+        Array.isArray(doc[k]) ? doc[k].filter(isPlainObject) : [],
+      );
+      const actSteps = steps.filter(
+        (s) =>
+          claimedPass(s, true) && s.skipped !== true && s.isSkipped !== true && s.executed !== false && s.ran !== false,
+      );
+      const dp = trimStr(doc.platform);
+      const ds = trimStr(doc.scope);
       const triggers = [];
-      if (allCmdsStaticOrUnit) triggers.push('ALL_COMMANDS_STATIC_OR_UNIT');
-      if (allStepsStaticOrUnit) triggers.push('ALL_STEPS_STATIC_OR_UNIT');
-      if (platformNeedsRuntime) triggers.push('PLATFORM_REPORT_MISSING_RUNTIME_EVIDENCE');
-
-      if (triggers.length > 0) {
-        pushViolation({
-          code: 'UNIT_ONLY_FAKE_QA_REPORT',
-          subcode: triggers[0],
-          severity: 'FAIL',
-          source: entry.source,
-          location: 'root',
-          message: 'QA 验收报告仅包含静态检查/单元测试或缺少真实运行态证据，禁止冒充真机/全功能验收通过',
-          fixHint: '运行项目全功能检测机器人并输出包含真实运行态探针命令、runtimeEvidence、非零遥测或逐过程采样轨迹的 QA 报告',
-          evidence: {
-            triggers,
-            totalCommands: commandRecords.length,
-            staticOrUnitCommands: staticOrUnitCmds.length,
-            stepCount: stepNodes.length,
-            declaredPlatform: declaredPlatform || null,
-            declaredScope: declaredScope || null,
-            sampleCommands: staticOrUnitCmds.slice(0, 5).map((c) => c.command),
-          },
-        });
+      if (effCmds.length && staticCmds.length === effCmds.length) triggers.push('ALL_COMMANDS_STATIC_OR_UNIT');
+      if ((actSteps.length && actSteps.every(isStaticStep)) || (steps.length && steps.every(isStaticStep)))
+        triggers.push('ALL_STEPS_STATIC_OR_UNIT');
+      if (REAL_PLAT_RE.test(dp) || /^full-accept$/i.test(ds) || reqStruct)
+        triggers.push('PLATFORM_REPORT_MISSING_RUNTIME_EVIDENCE');
+      if (triggers.length) {
+        addV(
+          'UNIT_ONLY_FAKE_QA_REPORT',
+          triggers[0],
+          'root',
+          { triggers, declaredPlatform: dp || null, sampleCommands: staticCmds.slice(0, 5).map((c) => c.command) },
+          'FAIL',
+        );
       }
     }
   }
 
+  const gCnt = surfaceSummary.guiReportCount;
   surfaceSummary.overallSurface =
-    surfaceSummary.guiReportCount > 0 && (surfaceSummary.cliReportCount > 0 || surfaceSummary.serverReportCount > 0)
+    gCnt && (surfaceSummary.cliReportCount || surfaceSummary.serverReportCount)
       ? 'mixed'
-      : surfaceSummary.guiReportCount > 0
+      : gCnt
         ? 'gui'
-        : surfaceSummary.serverReportCount > 0
+        : surfaceSummary.serverReportCount
           ? 'server'
           : 'cli';
-
-  visualSummary.required = surfaceSummary.guiReportCount > 0;
+  visualSummary.required = gCnt > 0;
   visualSummary.passingCount = visualSummary.validScreenshots;
   visualSummary.images = visualSummary.verifiedImages;
-  visualSummary.ok = visualSummary.required
-    ? visualSummary.validScreenshots >= cfg.minPassingScreenshots &&
-      visualSummary.invalidScreenshots === 0 &&
-      visualSummary.degenerateScreenshots === 0
-    : true;
-
-  contentIntegritySummary.required = surfaceSummary.guiReportCount > 0;
+  visualSummary.ok =
+    !visualSummary.required ||
+    (visualSummary.validScreenshots >= cfg.minPassingScreenshots &&
+      !visualSummary.invalidScreenshots &&
+      !visualSummary.degenerateScreenshots);
+  contentIntegritySummary.required = gCnt > 0;
   contentIntegritySummary.garbledCount = contentIntegritySummary.garbledFindingCount;
   contentIntegritySummary.ok = contentIntegritySummary.required
     ? contentIntegritySummary.auditedGuiReports > 0 &&
-      contentIntegritySummary.unauditedGuiReports === 0 &&
-      contentIntegritySummary.garbledFindingCount === 0
-    : contentIntegritySummary.garbledFindingCount === 0;
+      !contentIntegritySummary.unauditedGuiReports &&
+      !contentIntegritySummary.garbledFindingCount
+    : !contentIntegritySummary.garbledFindingCount;
 
-  const summaryByCode = summarizeViolationsByCode(violations);
+  const summaryByCode = {};
+  for (const v of violations) summaryByCode[v.code] = (summaryByCode[v.code] || 0) + 1;
   const inspectPaths = [...new Set(visualSummary.verifiedImages.map((img) => img.absPath))];
-  const visualInspectionSummary = {
-    required: surfaceSummary.guiReportCount > 0,
-    inspectPaths,
-    verifiedImages: visualSummary.verifiedImages,
-    note:
-      surfaceSummary.guiReportCount > 0
-        ? inspectPaths.length > 0
-          ? `共验证 ${inspectPaths.length} 张真实通过态截图，交付前请按门禁 9 用 read_file 目检确认无乱码与布局错位`
-          : '未发现合格通过态截图，禁止签发 GUI 验收通过'
-        : '非 GUI 表面，无需视觉目检',
-  };
-
   return {
-    ok: violations.length === 0,
-    code: violations.length === 0 ? 'OK' : 'QA_REPORT_FAKE_GREEN_DETECTED',
+    ok: !violations.length,
+    code: violations.length ? 'QA_REPORT_FAKE_GREEN_DETECTED' : 'OK',
     reportCount: sources.length,
     auditedSources,
     violationCount: violations.length,
@@ -2075,6 +1464,15 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
     surfaceSummary,
     visualSummary,
     contentIntegritySummary,
-    visualInspectionSummary,
+    visualInspectionSummary: {
+      required: gCnt > 0,
+      inspectPaths,
+      verifiedImages: visualSummary.verifiedImages,
+      note: gCnt
+        ? inspectPaths.length
+          ? `verified ${inspectPaths.length} screenshots; inspect with read_file`
+          : 'no valid passing screenshot'
+        : 'non-GUI surface',
+    },
   };
 }

@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { atomicWriteJson, ensureDir, isPlainObject, loadProjectProfile, safeReadJson } from './fs-safety.mjs';
+import { ensureDir, isPlainObject, safeReadJson } from './fs-safety.mjs';
 import { resolveSnapshotBaseDir } from './audit-snapshot.mjs';
+import { verifyReceiptSignature, writeSignedRemoteTrustCacheFile } from './receipt.mjs';
 
 const TOKEN_CHECK_CACHE = new Map();
 const TOKEN_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -12,11 +13,12 @@ function isCacheEntryFresh(entry, now = Date.now()) {
   if (!isPlainObject(entry) || !isPlainObject(entry.result)) return false;
   const at = Number(entry.at || 0);
   if (at <= 0) return false;
-  const ttl = Number.isFinite(Number(entry.ttlMs)) && Number(entry.ttlMs) > 0
-    ? Number(entry.ttlMs)
-    : entry.result.checked === false
-      ? NEGATIVE_CACHE_TTL_MS
-      : TOKEN_CACHE_TTL_MS;
+  const ttl =
+    Number.isFinite(Number(entry.ttlMs)) && Number(entry.ttlMs) > 0
+      ? Number(entry.ttlMs)
+      : entry.result.checked === false
+        ? NEGATIVE_CACHE_TTL_MS
+        : TOKEN_CACHE_TTL_MS;
   return now - at < ttl;
 }
 
@@ -33,6 +35,7 @@ function readDiskRemoteTrustCacheEntry(cacheKey) {
     if (!isPlainObject(doc)) return null;
     const entry = doc[cacheKey];
     if (!isCacheEntryFresh(entry)) return null;
+    if (!verifyReceiptSignature(entry, '')) return null;
     return entry;
   } catch {
     return null;
@@ -43,11 +46,13 @@ function writeDiskRemoteTrustCacheEntry(cacheKey, result) {
   try {
     const cachePath = resolveRemoteTrustCachePath();
     const doc = safeReadJson(cachePath, null);
-    const next = isPlainObject(doc) ? { ...doc } : {};
+    const next = {};
     const now = Date.now();
-    for (const [k, v] of Object.entries(next)) {
-      if (!isCacheEntryFresh(v, now)) {
-        delete next[k];
+    if (isPlainObject(doc)) {
+      for (const [k, v] of Object.entries(doc)) {
+        if (isCacheEntryFresh(v, now) && verifyReceiptSignature(v, '')) {
+          next[k] = v;
+        }
       }
     }
     const existing = next[cacheKey];
@@ -56,7 +61,7 @@ function writeDiskRemoteTrustCacheEntry(cacheKey, result) {
     }
     const ttlMs = result?.checked === false ? NEGATIVE_CACHE_TTL_MS : TOKEN_CACHE_TTL_MS;
     next[cacheKey] = { at: now, ttlMs, result };
-    atomicWriteJson(cachePath, next);
+    writeSignedRemoteTrustCacheFile(cachePath, next);
     return next[cacheKey];
   } catch {
     return null;
@@ -69,23 +74,38 @@ function evaluateMockTokenInfo(rawMock) {
     const isAdmin = mock.admin === true;
     const protectedBranch = mock.protectedBranch !== false;
     const enforceAdmins = mock.enforceAdmins !== false;
-    if (isAdmin || !protectedBranch || !enforceAdmins) {
+    const hasRequiredChecks = mock.hasRequiredChecks !== false;
+    if (isAdmin || !protectedBranch || !enforceAdmins || !hasRequiredChecks) {
       const issues = [];
       if (isAdmin) issues.push('当前令牌具备仓库管理员权限(admin=true)');
       if (!protectedBranch) issues.push('默认分支尚未开启分支保护(protectedBranch=false)');
-      else if (!enforceAdmins) issues.push('默认分支保护未勾选“管理员同样受约束”(enforce_admins=false)');
+      else {
+        if (!hasRequiredChecks) issues.push('默认分支保护尚未配置必过状态检查(required_status_checks)');
+        if (!enforceAdmins) issues.push('默认分支保护未勾选“管理员同样受约束”(enforce_admins=false)');
+      }
       return {
         checked: true,
         ok: false,
         admin: isAdmin,
         enforceAdmins,
         protectedBranch,
-        warning: `🔴 [安全告警 · 令牌/分支保护风险] ${issues.join('，')}，AI 可能绕过服务端 CI 分支保护！请为 AI 配置最小权限令牌（禁止 admin 权限）并在分支保护中勾选 Enforce for administrators。`,
+        hasRequiredChecks,
+        remoteUrl: mock.remoteUrl || null,
+        warning: `🔴 [安全告警 · 令牌/分支保护风险] ${issues.join('，')}，AI 可能绕过服务端 CI 分支保护！请为 AI 配置最小权限令牌（禁止 admin 权限）并在分支保护中勾选 Enforce for administrators 与必过状态检查。`,
       };
     }
-    return { checked: true, ok: true, admin: false, enforceAdmins, protectedBranch, warning: '' };
+    return {
+      checked: true,
+      ok: true,
+      admin: false,
+      enforceAdmins: true,
+      protectedBranch: true,
+      hasRequiredChecks: true,
+      remoteUrl: mock.remoteUrl || null,
+      warning: '',
+    };
   } catch {
-    return { checked: false, ok: true, warning: '', reason: 'INVALID_MOCK' };
+    return { checked: false, ok: false, warning: '', reason: 'INVALID_MOCK' };
   }
 }
 
@@ -108,10 +128,8 @@ function parseGitRemoteUrl(url) {
   return { host, owner: m[2], repo: m[3] };
 }
 
-export function detectRemoteTrustProfile(workspaceDir, profile = null) {
+export function detectRemoteTrustProfile(workspaceDir) {
   const root = resolve(workspaceDir || process.cwd());
-  const prof = isPlainObject(profile) ? profile : loadProjectProfile(root);
-  const trustCfg = isPlainObject(prof?.trustModel) ? prof.trustModel : {};
 
   let remoteUrl = '';
   if (existsSync(join(root, '.git'))) {
@@ -139,7 +157,6 @@ export function detectRemoteTrustProfile(workspaceDir, profile = null) {
   const parsed = parseGitRemoteUrl(remoteUrl);
   const hasRemote = Boolean(remoteUrl);
   const mode = hasRemote ? 'remote_ci' : 'local_guard';
-  const remoteCiEnforced = hasRemote && trustCfg.remoteCiEnforced === true && process.env.STUDIO_LOCAL_PUSH_LOCK !== '1';
 
   return {
     hasRemote,
@@ -148,7 +165,6 @@ export function detectRemoteTrustProfile(workspaceDir, profile = null) {
     remoteHost: parsed.host,
     owner: parsed.owner,
     repo: parsed.repo,
-    remoteCiEnforced,
   };
 }
 
@@ -161,14 +177,44 @@ export function readCachedRemoteTokenTrust(workspaceDir, remoteInfo = null) {
     return null;
   }
   const cacheKey = `${info.owner}/${info.repo}`.toLowerCase();
-  const mem = TOKEN_CHECK_CACHE.get(cacheKey);
-  if (isCacheEntryFresh(mem)) return mem.result;
   const disk = readDiskRemoteTrustCacheEntry(cacheKey);
   if (disk) {
     TOKEN_CHECK_CACHE.set(cacheKey, disk);
     return disk.result;
   }
+  TOKEN_CHECK_CACHE.delete(cacheKey);
   return null;
+}
+
+export function evaluateVerifiedRemoteCiEnforcement(workspaceDir, remoteInfo = null) {
+  if (process.env.STUDIO_LOCAL_PUSH_LOCK === '1') {
+    return { enforced: false, reason: 'LOCAL_PUSH_LOCK_FORCED' };
+  }
+  const info = remoteInfo || detectRemoteTrustProfile(workspaceDir);
+  if (!info.hasRemote || !info.remoteUrl) {
+    return { enforced: false, reason: 'NO_REMOTE' };
+  }
+  const cached = readCachedRemoteTokenTrust(workspaceDir, info);
+  if (!isPlainObject(cached)) {
+    return { enforced: false, reason: 'REMOTE_TRUST_CACHE_EMPTY_OR_UNSIGNED' };
+  }
+  if (
+    cached.checked !== true ||
+    cached.ok !== true ||
+    cached.protectedBranch !== true ||
+    cached.hasRequiredChecks !== true ||
+    cached.enforceAdmins !== true ||
+    cached.admin !== false
+  ) {
+    return { enforced: false, reason: 'REMOTE_PROTECTION_NOT_VERIFIED_SAFE' };
+  }
+  if (
+    cached.remoteUrl &&
+    String(cached.remoteUrl).trim().toLowerCase() !== String(info.remoteUrl).trim().toLowerCase()
+  ) {
+    return { enforced: false, reason: 'REMOTE_URL_MISMATCH' };
+  }
+  return { enforced: true, reason: 'VERIFIED_REMOTE_CI_PROTECTION' };
 }
 
 export function inspectRemoteTokenPermissions(workspaceDir, remoteInfo = null) {
@@ -214,9 +260,15 @@ export function inspectRemoteTokenPermissions(workspaceDir, remoteInfo = null) {
       const branch = repoJson.defaultBranch || 'main';
       let protectedBranch = false;
       let enforceAdmins = false;
+      let hasRequiredChecks = false;
       const bpRes = spawnSync(
         'gh',
-        ['api', `repos/${info.owner}/${info.repo}/branches/${branch}/protection`, '--jq', '{enforceAdmins:.enforce_admins.enabled}'],
+        [
+          'api',
+          `repos/${info.owner}/${info.repo}/branches/${branch}/protection`,
+          '--jq',
+          '{enforceAdmins:.enforce_admins.enabled,checks:((.required_status_checks.checks//[])|length),contexts:((.required_status_checks.contexts//[])|length)}',
+        ],
         {
           encoding: 'utf8',
           timeout: 1500,
@@ -226,27 +278,42 @@ export function inspectRemoteTokenPermissions(workspaceDir, remoteInfo = null) {
       if (bpRes.status === 0 && (bpRes.stdout || '').trim()) {
         protectedBranch = true;
         try {
-          enforceAdmins = JSON.parse(bpRes.stdout.trim()).enforceAdmins === true;
+          const bp = JSON.parse(bpRes.stdout.trim());
+          enforceAdmins = bp.enforceAdmins === true;
+          hasRequiredChecks = Number(bp.checks || 0) > 0 || Number(bp.contexts || 0) > 0;
         } catch {}
       } else if (!isAdmin) {
         const brRes = spawnSync(
           'gh',
-          ['api', `repos/${info.owner}/${info.repo}/branches/${branch}`, '--jq', '.protected'],
+          [
+            'api',
+            `repos/${info.owner}/${info.repo}/branches/${branch}`,
+            '--jq',
+            '{protected:.protected,checks:((.protection.required_status_checks.contexts//[])|length)}',
+          ],
           {
             encoding: 'utf8',
             timeout: 1500,
             windowsHide: true,
           },
         );
-        if (brRes.status === 0 && String(brRes.stdout || '').trim() === 'true') {
-          protectedBranch = true;
-          enforceAdmins = true;
+        if (brRes.status === 0 && (brRes.stdout || '').trim()) {
+          try {
+            const br = JSON.parse(brRes.stdout.trim());
+            if (br.protected === true) {
+              protectedBranch = true;
+              hasRequiredChecks = Number(br.checks || 0) > 0;
+            }
+          } catch {}
         }
       }
       const issues = [];
       if (isAdmin) issues.push('当前 gh 令牌具备仓库管理员权限(admin=true)');
       if (!protectedBranch) issues.push(`默认分支 ${branch} 尚未开启分支保护`);
-      else if (!enforceAdmins) issues.push(`默认分支 ${branch} 分支保护未勾选“管理员同样受约束”(enforce_admins=false)`);
+      else {
+        if (!hasRequiredChecks) issues.push(`默认分支 ${branch} 尚未配置必过状态检查(required_status_checks)`);
+        if (!enforceAdmins) issues.push(`默认分支 ${branch} 分支保护未勾选“管理员同样受约束”(enforce_admins=false)`);
+      }
       if (issues.length > 0) {
         result = {
           checked: true,
@@ -254,10 +321,21 @@ export function inspectRemoteTokenPermissions(workspaceDir, remoteInfo = null) {
           admin: isAdmin,
           protectedBranch,
           enforceAdmins,
-          warning: `🔴 [安全告警 · 令牌/分支保护风险] ${issues.join('，')}。请为 AI 使用最小权限令牌（无 admin 权限）并在 GitHub 分支保护勾选 Enforce for administrators。`,
+          hasRequiredChecks,
+          remoteUrl: info.remoteUrl,
+          warning: `🔴 [安全告警 · 令牌/分支保护风险] ${issues.join('，')}。请为 AI 使用最小权限令牌（无 admin 权限）并在 GitHub 分支保护勾选 Enforce for administrators 与必过状态检查。`,
         };
       } else {
-        result = { checked: true, ok: true, admin: false, protectedBranch: true, enforceAdmins: true, warning: '' };
+        result = {
+          checked: true,
+          ok: true,
+          admin: false,
+          protectedBranch: true,
+          enforceAdmins: true,
+          hasRequiredChecks: true,
+          remoteUrl: info.remoteUrl,
+          warning: '',
+        };
       }
     }
   } catch {}
@@ -269,7 +347,9 @@ export function inspectRemoteTokenPermissions(workspaceDir, remoteInfo = null) {
 }
 
 function formatYamlStepCommand(labelPrefix, rawCmd) {
-  const cleanCmd = String(rawCmd || '').replace(/[\r\n]+/g, ' ').trim();
+  const cleanCmd = String(rawCmd || '')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
   const safeName = JSON.stringify(`${labelPrefix} (${cleanCmd})`);
   const needsBlock = /[:#"'`{}[\]|>&*!?@%]/.test(cleanCmd);
   if (needsBlock) {
@@ -282,13 +362,23 @@ export function generateCiWorkflowYaml(profile = null, workspaceDir = '') {
   const root = workspaceDir ? resolve(workspaceDir) : '';
   const hasPkg = Boolean(root && existsSync(join(root, 'package.json')));
   const hasCargo = Boolean(root && existsSync(join(root, 'Cargo.toml')));
-  const hasPy = Boolean(root && (existsSync(join(root, 'pyproject.toml')) || existsSync(join(root, 'requirements.txt'))));
-  const testCmds = Array.isArray(profile?.commands?.test) && profile.commands.test.length > 0
-    ? profile.commands.test
-    : hasPkg ? ['npm test'] : hasCargo ? ['cargo test'] : hasPy ? ['pytest'] : [];
-  const acceptCmds = Array.isArray(profile?.commands?.fullAccept) && profile.commands.fullAccept.length > 0
-    ? profile.commands.fullAccept
-    : [];
+  const hasPy = Boolean(
+    root && (existsSync(join(root, 'pyproject.toml')) || existsSync(join(root, 'requirements.txt'))),
+  );
+  const testCmds =
+    Array.isArray(profile?.commands?.test) && profile.commands.test.length > 0
+      ? profile.commands.test
+      : hasPkg
+        ? ['npm test']
+        : hasCargo
+          ? ['cargo test']
+          : hasPy
+            ? ['pytest']
+            : [];
+  const acceptCmds =
+    Array.isArray(profile?.commands?.fullAccept) && profile.commands.fullAccept.length > 0
+      ? profile.commands.fullAccept
+      : [];
 
   const setupSteps = [];
   if (hasPkg) {
@@ -300,10 +390,7 @@ export function generateCiWorkflowYaml(profile = null, workspaceDir = '') {
     );
   }
   if (hasCargo) {
-    setupSteps.push(
-      '      - name: Setup Rust',
-      '        uses: dtolnay/rust-toolchain@stable',
-    );
+    setupSteps.push('      - name: Setup Rust', '        uses: dtolnay/rust-toolchain@stable');
   }
   if (hasPy) {
     setupSteps.push(
@@ -319,10 +406,16 @@ export function generateCiWorkflowYaml(profile = null, workspaceDir = '') {
     if (typeof cmd === 'string' && cmd.trim()) runSteps.push(...formatYamlStepCommand('Run test', cmd));
   }
   for (const cmd of acceptCmds) {
-    if (typeof cmd === 'string' && cmd.trim()) runSteps.push(...formatYamlStepCommand('Run full acceptance robot', cmd));
+    if (typeof cmd === 'string' && cmd.trim())
+      runSteps.push(...formatYamlStepCommand('Run full acceptance robot', cmd));
   }
   if (runSteps.length === 0) {
-    runSteps.push('      - name: Verify project', '        run: echo "Configure test/fullAccept commands in .agents/studio-project.json"');
+    runSteps.push(
+      '      - name: Verify project',
+      '        run: |',
+      '          echo "ERROR: No test/fullAccept commands configured in .agents/studio-project.json" >&2',
+      '          exit 1',
+    );
   }
 
   return [

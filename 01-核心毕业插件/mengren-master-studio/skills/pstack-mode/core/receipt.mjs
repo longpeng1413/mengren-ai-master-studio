@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
@@ -30,7 +30,7 @@ export function resolveSealKeyPath() {
   return join(resolveGeminiConfigDir(), SEAL_KEY_FILENAME);
 }
 
-export function ensureSealKeyFile(keyPath = resolveSealKeyPath()) {
+function readOrInitSealKeyInternal(keyPath = resolveSealKeyPath()) {
   if (existsSync(keyPath)) {
     try {
       const existing = readFileSync(keyPath, 'utf8').trim();
@@ -45,6 +45,11 @@ export function ensureSealKeyFile(keyPath = resolveSealKeyPath()) {
   return fresh;
 }
 
+export function ensureSealKeyFile(keyPath = resolveSealKeyPath()) {
+  readOrInitSealKeyInternal(keyPath);
+  return { ok: existsSync(keyPath), path: keyPath };
+}
+
 function parseTimestampMs(val) {
   if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
   if (typeof val === 'string' && val.trim()) {
@@ -57,7 +62,10 @@ function parseTimestampMs(val) {
 }
 
 export function normalizeEvidencePlatformToken(raw) {
-  const s = String(raw || '').trim().toLowerCase().replace(/^full-accept-/, '');
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^full-accept-/, '');
   if (!s) return null;
   if (['desktop', 'windows', 'win32', 'win', 'macos', 'linux', 'tauri', 'electron'].includes(s)) return 'desktop';
   if (['android', 'mobile', 'apk', 'aab'].includes(s)) return 'android';
@@ -67,13 +75,24 @@ export function normalizeEvidencePlatformToken(raw) {
   return null;
 }
 
-export function getSealKey(rootDir = '') {
+function resolveEffectiveSealKey(rootDir = '') {
   if (process.env.STUDIO_GATE_SEAL_KEY) return String(process.env.STUDIO_GATE_SEAL_KEY);
-  const baseKey = ensureSealKeyFile();
+  const baseKey = readOrInitSealKeyInternal();
   if (rootDir && process.env.STUDIO_SEAL_PER_PROJECT === '1') {
     return sha256Text(`${baseKey}|${resolve(rootDir)}`);
   }
   return baseKey;
+}
+
+export function computeSealKeyGuardDigest() {
+  const keyPath = resolveSealKeyPath();
+  if (!existsSync(keyPath)) return null;
+  try {
+    const raw = readFileSync(keyPath, 'utf8').trim();
+    return raw ? sha256Text(`seal-guard|${raw}`) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function canonicalizePayload(val) {
@@ -90,7 +109,7 @@ function computeReceiptSignature(obj, rootDir = '') {
   const clone = { ...(obj && typeof obj === 'object' ? obj : {}) };
   delete clone.integritySig;
   const canonical = JSON.stringify(canonicalizePayload(clone));
-  return createHmac('sha256', getSealKey(rootDir)).update(canonical, 'utf8').digest('hex');
+  return createHmac('sha256', resolveEffectiveSealKey(rootDir)).update(canonical, 'utf8').digest('hex');
 }
 
 export function verifyReceiptSignature(obj, rootDir = '') {
@@ -100,218 +119,62 @@ export function verifyReceiptSignature(obj, rootDir = '') {
   return computeReceiptSignature(obj, rootDir) === obj.integritySig;
 }
 
-function normalizeVisualEvidencePayload(visualEvidence, root) {
-  if (!isPlainObject(visualEvidence)) {
-    return { required: false, ok: true, passingCount: 0, images: [] };
+export function writeSignedGovernanceStateFile(statePath, stateDoc, rootDir = '') {
+  const base = basename(String(statePath || ''));
+  if (!/^ws-[0-9a-f]{16}\.json$/i.test(base) && !/^studio-gate-state-[^\\/]+\.json$/i.test(base)) {
+    throw new Error('INVALID_STATE_PATH');
   }
-  const rawImgs = Array.isArray(visualEvidence.images)
-    ? visualEvidence.images
-    : Array.isArray(visualEvidence.verifiedImages)
-      ? visualEvidence.verifiedImages
-      : [];
-  const images = rawImgs
-    .filter((it) => isPlainObject(it))
-    .map((it) => {
-      const rawPath = String(it.absPath || it.path || '').trim();
-      const absPath = rawPath ? (isAbsolute(rawPath) ? resolve(rawPath) : resolve(root, rawPath)) : '';
-      const relPath = it.relPath || (absPath && root ? normRelPosix(relative(root, absPath)) : rawPath);
-      const sha = typeof it.sha256 === 'string' && it.sha256.trim()
-        ? it.sha256.trim().toLowerCase()
-        : absPath && existsSync(absPath)
-          ? (sha256File(absPath) || '')
-          : '';
-      return {
-        path: absPath || rawPath,
-        absPath: absPath || rawPath,
-        relPath,
-        sha256: sha,
-        ...(it.format ? { format: it.format } : {}),
-        ...(Number.isFinite(it.width) ? { width: it.width } : {}),
-        ...(Number.isFinite(it.height) ? { height: it.height } : {}),
-        ...(Number.isFinite(it.bytes) ? { bytes: it.bytes } : {}),
-      };
-    });
-  return {
-    required: visualEvidence.required === true,
-    ok: visualEvidence.ok !== false,
-    passingCount: Number.isFinite(visualEvidence.passingCount) ? visualEvidence.passingCount : images.length,
-    images,
-  };
+  const signed = { ...stateDoc };
+  delete signed.integritySig;
+  signed.integritySig = computeReceiptSignature(signed, rootDir);
+  atomicWriteJson(statePath, signed);
+  return statePath;
 }
 
-function buildLayeredDigests(fp, primaryPlat) {
-  if (!isPlainObject(fp)) {
-    return {
-      productCodeDigest: null,
-      platformProductDigest: null,
-      testScriptDigest: null,
-      platformTestDigest: null,
-      docsDigest: null,
-    };
+export function writeSignedSnapshotFile(snapPath, snapDoc, rootDir = '') {
+  const base = basename(String(snapPath || ''));
+  if (!/^snap-[0-9a-f]{16}\.json$/i.test(base)) {
+    throw new Error('INVALID_SNAPSHOT_PATH');
   }
-  const productCodeDigest = fp.productCodeDigest || fp.digest || null;
-  const platKey = normalizeEvidencePlatformToken(primaryPlat);
-  const platformProductDigest =
-    (platKey && fp.productDigestByPlatform?.[platKey]) || productCodeDigest;
-  const testScriptDigest = fp.testScriptDigest || null;
-  const platformTestDigest =
-    (platKey && fp.testDigestByPlatform?.[platKey]) || testScriptDigest;
-  const docsDigest = fp.docsDigest || null;
-  return {
-    productCodeDigest,
-    platformProductDigest,
-    testScriptDigest,
-    platformTestDigest,
-    docsDigest,
-  };
+  const signed = { ...snapDoc };
+  delete signed.integritySig;
+  signed.integritySig = computeReceiptSignature(signed, rootDir);
+  atomicWriteJson(snapPath, signed);
+  return snapPath;
 }
 
-export function writeVerifiedRuntimeReceipt(opts = {}) {
-  const root = resolve(opts.projectDir || opts.workspaceDir || process.cwd());
-  const scope = String(opts.scope || 'platform').toLowerCase();
-  const platform = String(opts.platform || opts.receiptKey || 'desktop').toLowerCase();
-  const coveredPlatforms = Array.isArray(opts.coveredPlatforms)
-    ? [...new Set(opts.coveredPlatforms.map((p) => String(p || '').toLowerCase()).filter(Boolean))]
-    : [normalizeEvidencePlatformToken(platform) || platform];
-  const primaryPlat = coveredPlatforms.length === 1 ? coveredPlatforms[0] : normalizeEvidencePlatformToken(platform);
-  const verifiedAtMs = Number.isFinite(opts.verifiedAtMs) && opts.verifiedAtMs > 0 ? opts.verifiedAtMs : Date.now();
-  const timestamp = opts.timestamp || opts.verifiedAt || new Date(verifiedAtMs).toISOString();
-
-  const fp = isPlainObject(opts.fp) ? opts.fp : isPlainObject(opts.layeredFp) ? opts.layeredFp : null;
-  const layeredDigests = isPlainObject(opts.layeredDigests)
-    ? opts.layeredDigests
-    : buildLayeredDigests(fp, primaryPlat);
-  const treeDigest =
-    opts.treeDigest ??
-    layeredDigests.productCodeDigest ??
-    fp?.productCodeDigest ??
-    fp?.digest ??
-    null;
-
-  const rawQaReportPaths = Array.isArray(opts.qaReportPaths) ? [...opts.qaReportPaths] : [];
-  const qaReportPaths = [];
-  const originalQaReportPaths = [];
-  const qaReportSha256s = isPlainObject(opts.qaReportSha256s) ? { ...opts.qaReportSha256s } : {};
-  const receiptKey = String(opts.receiptKey || platform);
-  const safeReceiptSlug = receiptKey.replace(/[^a-z0-9_-]+/gi, '_');
-  const boundDir = join(root, '.audit', 'receipt-reports');
-
-  for (let idx = 0; idx < rawQaReportPaths.length; idx++) {
-    const rp = rawQaReportPaths[idx];
-    const absRp = isAbsolute(rp) ? resolve(rp) : resolve(root, rp);
-    originalQaReportPaths.push(rp);
-    if (existsSync(absRp)) {
-      const h = sha256File(absRp);
-      let boundAbs = absRp;
-      try {
-        ensureDir(boundDir);
-        const boundName = `${safeReceiptSlug}-${verifiedAtMs}-${idx}.json`;
-        boundAbs = join(boundDir, boundName);
-        copyFileSync(absRp, boundAbs);
-      } catch {
-        boundAbs = absRp;
-      }
-      const boundRel = normRelPosix(relative(root, boundAbs));
-      const mapKey = boundRel && !boundRel.startsWith('..') ? boundRel : boundAbs;
-      qaReportPaths.push(boundAbs);
-      if (h) {
-        qaReportSha256s[mapKey] = h;
-        const origRel = normRelPosix(relative(root, absRp));
-        const origKey = origRel && !origRel.startsWith('..') ? origRel : absRp;
-        if (!qaReportSha256s[origKey]) qaReportSha256s[origKey] = h;
-      }
-    } else {
-      qaReportPaths.push(rp);
-    }
+export function writeSignedRemoteTrustCacheFile(cachePath, cacheMap) {
+  const base = basename(String(cachePath || ''));
+  if (base.toLowerCase() !== 'remote-trust-cache.json') {
+    throw new Error('INVALID_REMOTE_TRUST_CACHE_PATH');
   }
-
-  const visualEvidence = normalizeVisualEvidencePayload(opts.visualEvidence, root);
-  const contentIntegrity = isPlainObject(opts.contentIntegrity)
-    ? opts.contentIntegrity
-    : { required: false, ok: true, auditedReportCount: 0, sampledTextCount: 0, garbledCount: 0 };
-
-  const absArtifact = opts.artifactPath
-    ? isAbsolute(opts.artifactPath)
-      ? resolve(opts.artifactPath)
-      : resolve(root, opts.artifactPath)
-    : null;
-  const artifactSha256 =
-    opts.artifactSha256 || (absArtifact && existsSync(absArtifact) ? sha256File(absArtifact) : null);
-
-  const auditDir = join(root, '.audit');
-  ensureDir(auditDir);
-  const receiptPath = opts.receiptPath ? resolve(opts.receiptPath) : join(auditDir, `runtime-verify-${receiptKey}.json`);
-  const updatedSnapRels = [normRelPosix(relative(root, receiptPath))];
-  for (const qrp of qaReportPaths) {
-    const relQ = normRelPosix(relative(root, resolve(qrp)));
-    if (relQ && !relQ.startsWith('..')) updatedSnapRels.push(relQ);
+  const out = {};
+  for (const [k, entry] of Object.entries(isPlainObject(cacheMap) ? cacheMap : {})) {
+    if (!isPlainObject(entry)) continue;
+    const signed = { ...entry };
+    delete signed.integritySig;
+    signed.integritySig = computeReceiptSignature(signed, '');
+    out[k] = signed;
   }
+  atomicWriteJson(cachePath, out);
+  return cachePath;
+}
 
-  const receipt = {
-    schema: 5,
-    ok: opts.ok === true,
-    scope,
-    platform: receiptKey,
-    coveredPlatforms,
-    surfaceKind: opts.surfaceKind || 'cli',
-    visualEvidence,
-    contentIntegrity,
-    visualInspection: isPlainObject(opts.visualInspection)
-      ? opts.visualInspection
-      : { declared: false, ok: false, inspectedSha256s: [] },
-    projectDir: root,
-    command: String(opts.command || '').slice(0, 400),
-    scenarios: String(opts.scenarios || '').slice(0, 400),
-    exitCode: Number.isFinite(opts.exitCode) ? opts.exitCode : opts.ok === true ? 0 : 1,
-    abortedSignal: opts.abortedSignal || null,
-    timedOut: Boolean(opts.timedOut),
-    fatalOutputHit: Boolean(opts.fatalOutputHit),
-    evidenceFailure: opts.evidenceFailure || null,
-    qaReportPaths,
-    originalQaReportPaths,
-    qaReportSha256s,
-    qaAudit: opts.qaAudit ?? null,
-    androidRuntimeEvidenceOk: opts.androidRuntimeEvidenceOk ?? null,
-    error: opts.error || null,
-    durationMs: Number.isFinite(opts.durationMs) ? opts.durationMs : 0,
-    verifiedAtMs,
-    verifiedAt: timestamp,
-    timestamp,
-    treeDigest,
-    layeredDigests,
-    artifactPath: absArtifact,
-    artifactSha256,
-    stdoutTail: String(opts.stdoutTail || '').slice(-1000),
-    stderrTail: String(opts.stderrTail || '').slice(-600),
-  };
-  receipt.integritySig = computeReceiptSignature(receipt, root);
-  atomicWriteJson(receiptPath, receipt);
-  if (opts.ok === true && receiptKey.startsWith('full-accept-')) {
-    const legacyPath = join(auditDir, 'runtime-verify-full-accept.json');
-    if (legacyPath !== receiptPath && existsSync(legacyPath)) {
-      const legacyDoc = safeReadJson(legacyPath, null);
-      const legacyTs = Number(legacyDoc?.verifiedAtMs || 0);
-      const newPlat = receiptKey.replace(/^full-accept-/i, '').toLowerCase();
-      const legacyPlats = Array.isArray(legacyDoc?.coveredPlatforms)
-        ? legacyDoc.coveredPlatforms.map((p) => String(p || '').toLowerCase()).filter(Boolean)
-        : [];
-      const coversOtherValidPlatform =
-        legacyDoc?.ok === true &&
-        legacyPlats.some((p) => p !== newPlat);
-      if (!coversOtherValidPlatform && (!legacyDoc || legacyTs < verifiedAtMs)) {
-        try {
-          const archDir = join(auditDir, 'archive');
-          ensureDir(archDir);
-          renameSync(legacyPath, join(archDir, `superseded-full-accept-${Date.now()}.json`));
-          updatedSnapRels.push('.audit/runtime-verify-full-accept.json');
-        } catch {}
-      }
-    }
+export function writeSignedVerifyPassFile(passPath, passDoc, rootDir = '') {
+  const base = basename(String(passPath || ''));
+  if (!/^verify-pass-.+\.json$/i.test(base)) {
+    throw new Error('INVALID_VERIFY_PASS_PATH');
   }
-  try {
-    patchTrustedProtectedSnapshot(root, updatedSnapRels);
-  } catch {}
-  return { ok: true, receiptPath, receipt };
+  const signed = { ...passDoc };
+  delete signed.integritySig;
+  signed.integritySig = computeReceiptSignature(signed, rootDir);
+  atomicWriteJson(passPath, signed);
+  if (rootDir) {
+    try {
+      patchTrustedProtectedSnapshot(rootDir, [`.audit/${base}`]);
+    } catch {}
+  }
+  return passPath;
 }
 
 function receiptCoversPlatform(doc, requestedPlatform) {
@@ -352,7 +215,9 @@ export function detectEvidenceFilePlatforms(fileName, doc, rawHead = '') {
       ...(Array.isArray(doc.platforms) ? doc.platforms : []),
     ];
     for (const tok of rawTokens) {
-      const s = String(tok || '').trim().toLowerCase();
+      const s = String(tok || '')
+        .trim()
+        .toLowerCase();
       if (!s) continue;
       if (s === 'all' || s === 'full-accept' || s === 'runtime' || s === 'general') {
         hasExplicitWildcard = true;
@@ -386,13 +251,18 @@ export function detectEvidenceFilePlatforms(fileName, doc, rawHead = '') {
     .slice(0, 2000)
     .replace(/https?:\/\/tauri\.localhost(?::\d+)?[^\s"'`<>)}\]]*/gi, '');
   const bodyPlats = new Set();
-  const hasAndroidBody = /(?<![a-z0-9_])(?:android|apk|aab|adb|gradle|mobile|autotest)(?![a-z0-9_])|手机/i.test(cleaned);
+  const hasAndroidBody = /(?<![a-z0-9_])(?:android|apk|aab|adb|gradle|mobile|autotest)(?![a-z0-9_])|手机/i.test(
+    cleaned,
+  );
   if (hasAndroidBody) bodyPlats.add('android');
   const hasStrongDesktopBody =
-    /(?<![a-z0-9_])(?:desktop|windows|win32|electron|webview2|ui-probe|src-tauri)(?![a-z0-9_])|\.exe\b|桌面/i.test(cleaned);
+    /(?<![a-z0-9_])(?:desktop|windows|win32|electron|webview2|ui-probe|src-tauri)(?![a-z0-9_])|\.exe\b|桌面/i.test(
+      cleaned,
+    );
   const hasTauriBody = /(?<![a-z0-9_])tauri(?![a-z0-9_])/i.test(cleaned);
   if (hasStrongDesktopBody || (hasTauriBody && !hasAndroidBody)) bodyPlats.add('desktop');
-  if (/(?<![a-z0-9_])(?:web|playwright|cypress|browser)(?![a-z0-9_])|(?<![a-z0-9_])localhost:\d+/i.test(cleaned)) bodyPlats.add('web');
+  if (/(?<![a-z0-9_])(?:web|playwright|cypress|browser)(?![a-z0-9_])|(?<![a-z0-9_])localhost:\d+/i.test(cleaned))
+    bodyPlats.add('web');
   if (/(?<![a-z0-9_])(?:server|backend|api-test|systemd)(?![a-z0-9_])/i.test(cleaned)) bodyPlats.add('server');
   if (/(?<![a-z0-9_])(?:ios|iphone|ipad|xcrun|xcodebuild|simulator)(?![a-z0-9_])/i.test(cleaned)) bodyPlats.add('ios');
   return [...bodyPlats];
@@ -489,10 +359,15 @@ export function checkRecentEvidenceFailure(root, sinceMs = 0, opts = {}) {
 
     if (Object.keys(latestPassMap).length > 0) {
       if (evPlats.length > 0 && evPlats.every((p) => Number(latestPassMap[p] || 0) > item.mtimeMs)) continue;
-      if (evPlats.length === 0 && targetPlatforms.size > 0 && [...targetPlatforms].every((p) => Number(latestPassMap[p] || 0) > item.mtimeMs)) {
+      if (
+        evPlats.length === 0 &&
+        targetPlatforms.size > 0 &&
+        [...targetPlatforms].every((p) => Number(latestPassMap[p] || 0) > item.mtimeMs)
+      ) {
         continue;
       }
-      if (evPlats.length === 0 && targetPlatforms.size === 0 && Number(latestPassMap.runtime || 0) > item.mtimeMs) continue;
+      if (evPlats.length === 0 && targetPlatforms.size === 0 && Number(latestPassMap.runtime || 0) > item.mtimeMs)
+        continue;
     }
 
     const failure = inspectEvidenceDocFailure(doc, item.name);
@@ -504,13 +379,20 @@ export function checkRecentEvidenceFailure(root, sinceMs = 0, opts = {}) {
 function checkLayeredFingerprintMatch(doc, platform, currentTreeDigest, layeredFp) {
   const platKey = normalizeEvidencePlatformToken(platform);
   const receiptLayered = isPlainObject(doc.layeredDigests) ? doc.layeredDigests : null;
-  const curFp = isPlainObject(layeredFp)
-    ? layeredFp
-    : isPlainObject(currentTreeDigest)
-      ? currentTreeDigest
-      : null;
+  const curFp = isPlainObject(layeredFp) ? layeredFp : isPlainObject(currentTreeDigest) ? currentTreeDigest : null;
 
-  if (curFp && curFp.isGit !== false && !curFp.productCodeDigest && !curFp.digest) {
+  const docDigestAny =
+    (receiptLayered && (receiptLayered.platformProductDigest || receiptLayered.productCodeDigest)) ||
+    (typeof doc.treeDigest === 'string' && doc.treeDigest.trim() ? doc.treeDigest.trim() : null);
+
+  if (!docDigestAny) {
+    return {
+      ok: false,
+      reason: 'RECEIPT_MISSING_FINGERPRINT:回执缺少源码指纹，按 Fail-Closed 拒收',
+    };
+  }
+
+  if (curFp && (curFp.ok === false || (curFp.isGit !== false && !curFp.productCodeDigest && !curFp.digest))) {
     return {
       ok: false,
       reason: 'FINGERPRINT_UNAVAILABLE_DRIFT:无法获取当前仓库指纹（git 异常或超时），按 Fail-Closed 视为已漂移',
@@ -518,25 +400,48 @@ function checkLayeredFingerprintMatch(doc, platform, currentTreeDigest, layeredF
   }
 
   if (receiptLayered && curFp) {
-    const curPlatProd = (platKey && curFp.productDigestByPlatform?.[platKey]) || curFp.productCodeDigest || curFp.digest || null;
-    const recPlatProd = receiptLayered.platformProductDigest || receiptLayered.productCodeDigest || doc.treeDigest || null;
+    const docPlatKey = normalizeEvidencePlatformToken(doc.platform);
+    const usePlatScope = Boolean(platKey && docPlatKey === platKey);
+    const curPlatProd =
+      (usePlatScope && curFp.productDigestByPlatform?.[platKey]) || curFp.productCodeDigest || curFp.digest || null;
+    const recPlatProd =
+      (usePlatScope ? receiptLayered.platformProductDigest : null) ||
+      receiptLayered.productCodeDigest ||
+      doc.treeDigest ||
+      null;
     if (!curPlatProd) {
       return {
         ok: false,
         reason: 'FINGERPRINT_UNAVAILABLE_DRIFT:当前平台产品源码指纹缺失，按 Fail-Closed 视为已漂移',
       };
     }
-    if (recPlatProd && curPlatProd !== recPlatProd) {
-      return { ok: false, reason: `RECEIPT_TREE_DRIFT:${basename(doc.platform || 'receipt')} 本端产品源码在验收后发生改动` };
+    if (!recPlatProd) {
+      return {
+        ok: false,
+        reason: 'RECEIPT_MISSING_FINGERPRINT:回执缺少平台产品源码指纹，按 Fail-Closed 拒收',
+      };
+    }
+    if (curPlatProd !== recPlatProd) {
+      return {
+        ok: false,
+        reason: `RECEIPT_TREE_DRIFT:${basename(doc.platform || 'receipt')} 本端产品源码在验收后发生改动`,
+      };
     }
 
-    if (platKey) {
+    if (usePlatScope) {
       const curPlatTest = curFp.testDigestByPlatform?.[platKey] || null;
       const recPlatTest = receiptLayered.platformTestDigest || null;
       if (curPlatTest && recPlatTest && curPlatTest !== recPlatTest) {
-        return { ok: false, reason: `RECEIPT_TEST_SCRIPT_DRIFT:${platKey} 专属测试/机器人脚本已改动，需重跑 ${platKey} 端验证` };
+        return {
+          ok: false,
+          reason: `RECEIPT_TEST_SCRIPT_DRIFT:${platKey} 专属测试/机器人脚本已改动，需重跑 ${platKey} 端验证`,
+        };
       }
-    } else if (curFp.testScriptDigest && receiptLayered.testScriptDigest && curFp.testScriptDigest !== receiptLayered.testScriptDigest) {
+    } else if (
+      curFp.testScriptDigest &&
+      receiptLayered.testScriptDigest &&
+      curFp.testScriptDigest !== receiptLayered.testScriptDigest
+    ) {
       return { ok: false, reason: 'RECEIPT_TEST_SCRIPT_DRIFT:通用测试/机器人脚本已改动，需重跑验证' };
     }
     return { ok: true, layeredMatched: true };
@@ -546,14 +451,22 @@ function checkLayeredFingerprintMatch(doc, platform, currentTreeDigest, layeredF
     typeof currentTreeDigest === 'string' && currentTreeDigest
       ? currentTreeDigest
       : curFp?.productCodeDigest || curFp?.digest || null;
-  const docDigest = receiptLayered?.productCodeDigest || doc.treeDigest || null;
-  if (curFp && !scalarDigest) {
-    return {
-      ok: false,
-      reason: 'FINGERPRINT_UNAVAILABLE_DRIFT:当前源码指纹缺失，按 Fail-Closed 视为已漂移',
-    };
+  if (!scalarDigest && (curFp || currentTreeDigest !== undefined)) {
+    if (curFp || currentTreeDigest === null || currentTreeDigest === '') {
+      return {
+        ok: false,
+        reason: 'FINGERPRINT_UNAVAILABLE_DRIFT:当前源码指纹缺失，按 Fail-Closed 视为已漂移',
+      };
+    }
   }
-  if (scalarDigest && docDigest && docDigest !== scalarDigest) {
+  const scalarMatched = Boolean(
+    scalarDigest &&
+    (docDigestAny === scalarDigest ||
+      doc.treeDigest === scalarDigest ||
+      receiptLayered?.productCodeDigest === scalarDigest ||
+      receiptLayered?.platformProductDigest === scalarDigest),
+  );
+  if (scalarDigest && !scalarMatched) {
     return { ok: false, reason: 'RECEIPT_TREE_DRIFT:源码在真机验证后又发生了改动' };
   }
   return { ok: true, layeredMatched: false };
@@ -561,11 +474,12 @@ function checkLayeredFingerprintMatch(doc, platform, currentTreeDigest, layeredF
 
 function normalizeInspectArgs(workspaceDir, arg2, arg3, arg4, arg5) {
   if (isPlainObject(arg2)) {
+    const hasExplicitDigest = Object.prototype.hasOwnProperty.call(arg2, 'currentTreeDigest');
     return {
       root: resolve(workspaceDir),
       platform: String(arg2.platform || 'runtime'),
       sinceMs: Number(arg2.sinceMs || 0),
-      currentTreeDigest: arg2.currentTreeDigest ?? null,
+      currentTreeDigest: hasExplicitDigest ? arg2.currentTreeDigest : undefined,
       layeredFp: arg2.fp || arg2.layeredFp || null,
       invalidatedAt: Number(arg2.invalidatedAt || 0),
       profile: isPlainObject(arg2.profile) ? arg2.profile : null,
@@ -575,7 +489,7 @@ function normalizeInspectArgs(workspaceDir, arg2, arg3, arg4, arg5) {
     root: resolve(workspaceDir),
     platform: String(arg2 || 'runtime'),
     sinceMs: Number(arg3 || 0),
-    currentTreeDigest: arg4 ?? null,
+    currentTreeDigest: arg4 !== undefined ? arg4 : undefined,
     layeredFp: isPlainObject(arg4) ? arg4 : null,
     invalidatedAt: Number(arg5 || 0),
     profile: null,
@@ -583,13 +497,15 @@ function normalizeInspectArgs(workspaceDir, arg2, arg3, arg4, arg5) {
 }
 
 export function inspectValidRuntimeProofOnDisk(workspaceDir, arg2 = {}, arg3 = 0, arg4 = null, arg5 = 0) {
-  const { root, platform, sinceMs, currentTreeDigest, layeredFp, invalidatedAt, profile: optProfile } = normalizeInspectArgs(
-    workspaceDir,
-    arg2,
-    arg3,
-    arg4,
-    arg5,
-  );
+  const {
+    root,
+    platform,
+    sinceMs,
+    currentTreeDigest,
+    layeredFp,
+    invalidatedAt,
+    profile: optProfile,
+  } = normalizeInspectArgs(workspaceDir, arg2, arg3, arg4, arg5);
   const auditDir = join(root, '.audit');
   if (!existsSync(auditDir)) return { ok: false, reason: 'NO_AUDIT_DIR' };
 
@@ -604,11 +520,8 @@ export function inspectValidRuntimeProofOnDisk(workspaceDir, arg2 = {}, arg3 = 0
     platform === 'web' ||
     platform === 'full-accept-web';
   const isDesktopGuiRequest =
-    (platform === 'desktop' || platform === 'full-accept-desktop') &&
-    projectGuiPlatforms.includes('desktop');
-  const isGeneralGuiRequest =
-    (platform === 'full-accept' || platform === 'runtime') &&
-    projectGuiPlatforms.length > 0;
+    (platform === 'desktop' || platform === 'full-accept-desktop') && projectGuiPlatforms.includes('desktop');
+  const isGeneralGuiRequest = (platform === 'full-accept' || platform === 'runtime') && projectGuiPlatforms.length > 0;
   const isPlatformGuiRequest =
     !isServerRequest && (isExplicitGuiPlatformRequest || isDesktopGuiRequest || isGeneralGuiRequest);
 
@@ -674,8 +587,7 @@ export function inspectValidRuntimeProofOnDisk(workspaceDir, arg2 = {}, arg3 = 0
       };
     }
 
-    const isGuiProofRequired =
-      doc.surfaceKind === 'gui' || doc.surfaceKind === 'mixed' || isPlatformGuiRequest;
+    const isGuiProofRequired = doc.surfaceKind === 'gui' || doc.surfaceKind === 'mixed' || isPlatformGuiRequest;
     if (isGuiProofRequired) {
       if (Number(doc.schema || 0) < 5) {
         return {
@@ -697,11 +609,7 @@ export function inspectValidRuntimeProofOnDisk(workspaceDir, arg2 = {}, arg3 = 0
       for (const img of doc.visualEvidence.images) {
         const rawImgPath = String(img?.absPath || img?.path || '').trim();
         const expectedImgSha = typeof img?.sha256 === 'string' ? img.sha256.trim().toLowerCase() : '';
-        const absImg = rawImgPath
-          ? isAbsolute(rawImgPath)
-            ? resolve(rawImgPath)
-            : resolve(root, rawImgPath)
-          : '';
+        const absImg = rawImgPath ? (isAbsolute(rawImgPath) ? resolve(rawImgPath) : resolve(root, rawImgPath)) : '';
         if (!absImg || !existsSync(absImg) || !/^[0-9a-f]{64}$/.test(expectedImgSha)) {
           return {
             ok: false,
@@ -860,7 +768,12 @@ export function collectLatestPassAtByPlatform(root, sinceMs = 0, currentTreeDige
     if (verifiedAt <= 0 || verifiedAt > Date.now() + MAX_FUTURE_CLOCK_SKEW_MS) continue;
     if (invalidatedAt > 0 && verifiedAt <= invalidatedAt) continue;
     if (sinceMs > 0 && verifiedAt < sinceMs - 1500) continue;
-    const fpOk = checkLayeredFingerprintMatch(doc, doc.platform || 'runtime', currentTreeDigest, isPlainObject(currentTreeDigest) ? currentTreeDigest : null);
+    const fpOk = checkLayeredFingerprintMatch(
+      doc,
+      doc.platform || 'runtime',
+      currentTreeDigest,
+      isPlainObject(currentTreeDigest) ? currentTreeDigest : null,
+    );
     if (!fpOk.ok) continue;
     if (doc.artifactPath && doc.artifactSha256 && existsSync(doc.artifactPath)) {
       const actualSha = sha256File(doc.artifactPath);
@@ -882,14 +795,17 @@ export function collectLatestPassAtByPlatform(root, sinceMs = 0, currentTreeDige
 
 export function deriveCircuitBreakerReasonKinds({ corrupt = false, blockingReasons = [], missingRoles = [] } = {}) {
   if (corrupt) return ['CIRCUIT_BREAKER_CORRUPT'];
-  const reasons = Array.isArray(blockingReasons) ? blockingReasons.map((r) => String(r || '').trim()).filter(Boolean) : [];
+  const reasons = Array.isArray(blockingReasons)
+    ? blockingReasons.map((r) => String(r || '').trim()).filter(Boolean)
+    : [];
   const roles = Array.isArray(missingRoles) ? missingRoles.map((r) => String(r || '').trim()).filter(Boolean) : [];
   const kinds = new Set();
   if (roles.length > 0) kinds.add('MISSING_ROLE');
   for (const r of reasons) {
     if (/SNAPSHOT_TAMPER_DETECTED|篡改受保护治理文件|事后快照比对检测到/i.test(r)) kinds.add('SNAPSHOT_TAMPER');
     else if (/GUI_VISUAL_INSPECTION_MISSING|缺门禁\s*9/i.test(r)) kinds.add('VISUAL_INSPECTION_MISSING');
-    else if (/缺门禁\s*7|五岗物理分权|pstack-(?:architect|builder|comment-sicko|qa-monkey)/i.test(r)) kinds.add('MISSING_ROLE');
+    else if (/缺门禁\s*7|五岗物理分权|pstack-(?:architect|builder|comment-sicko|qa-monkey)/i.test(r))
+      kinds.add('MISSING_ROLE');
     else if (/红灯合同|verify-latest-/i.test(r)) kinds.add('CONTRACT_FAILED');
     else if (/MISSING_FULL_ACCEPT_ROBOT/i.test(r)) kinds.add('MISSING_ROBOT');
     else if (/熔断文件损坏|CORRUPT/i.test(r)) kinds.add('CIRCUIT_BREAKER_CORRUPT');
@@ -987,9 +903,7 @@ export function readSignedCircuitBreaker(workspaceDir, state = null) {
   }
   if (doc.tripped !== true) return corruptRes('INVALID_TRIPPED_STATE');
   const diskTrippedAtMs =
-    parseTimestampMs(doc.trippedAtMs) ||
-    parseTimestampMs(doc.trippedAt) ||
-    Math.floor(lst.mtimeMs || 0);
+    parseTimestampMs(doc.trippedAtMs) || parseTimestampMs(doc.trippedAt) || Math.floor(lst.mtimeMs || 0);
   const blockingReasons = Array.isArray(doc.blockingReasons) ? [...doc.blockingReasons] : baseStatus.blockingReasons;
   const missingRoles = Array.isArray(doc.missingRoles)
     ? [...new Set(doc.missingRoles.map((x) => String(x || '').trim()).filter(Boolean))]
@@ -1010,7 +924,9 @@ export function readSignedCircuitBreaker(workspaceDir, state = null) {
     passedPlatforms: Array.isArray(doc.passedPlatforms) ? [...doc.passedPlatforms] : baseStatus.passedPlatforms,
     pendingPlatforms: Array.isArray(doc.pendingPlatforms) ? [...doc.pendingPlatforms] : baseStatus.pendingPlatforms,
     blockingReasons,
-    unresolvedBlockers: Array.isArray(doc.unresolvedBlockers) ? [...doc.unresolvedBlockers] : baseStatus.unresolvedBlockers,
+    unresolvedBlockers: Array.isArray(doc.unresolvedBlockers)
+      ? [...doc.unresolvedBlockers]
+      : baseStatus.unresolvedBlockers,
     reasonKinds,
     missingRoles,
   };
@@ -1018,7 +934,7 @@ export function readSignedCircuitBreaker(workspaceDir, state = null) {
 
 export const readCircuitBreakerStatus = readSignedCircuitBreaker;
 
-export function writeSignedCircuitBreaker(workspaceDir, cbDoc = {}) {
+export function tripSignedCircuitBreaker(workspaceDir, cbDoc = {}) {
   const root = resolve(workspaceDir);
   const now = Number.isFinite(cbDoc.trippedAtMs) && cbDoc.trippedAtMs > 0 ? cbDoc.trippedAtMs : Date.now();
   const blockingReasons = Array.isArray(cbDoc.blockingReasons) ? cbDoc.blockingReasons.slice(0, 8) : [];

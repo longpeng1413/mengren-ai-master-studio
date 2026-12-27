@@ -65,7 +65,12 @@ function buildVerifyRichPng(width = 240, height = 240) {
     }
   }
   const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
+  return Buffer.concat([
+    sig,
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw, { level: 1 })),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
 export function parseNodeTestSummary(output) {
@@ -207,7 +212,9 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
 
   let installState = null;
   if (existsSync(paths.installStatePath)) {
-    try { installState = JSON.parse(readFileSync(paths.installStatePath, 'utf8')); } catch {}
+    try {
+      installState = JSON.parse(readFileSync(paths.installStatePath, 'utf8'));
+    } catch {}
   }
   const preToolUseConsolidated = Boolean(installState?.preToolUseConsolidated);
   let hasActiveGlobalPreToolUse = false;
@@ -283,7 +290,9 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   });
   const preToolConsolidationOk = preToolUseConsolidated ? preToolCountInfo.total === 1 : preToolCountInfo.total >= 1;
   if (!preToolConsolidationOk) {
-    errors.push(`PRE_TOOL_USE_CONSOLIDATION_MISMATCH:expected=${preToolUseConsolidated ? 1 : '>=1'},actual=${preToolCountInfo.total}`);
+    errors.push(
+      `PRE_TOOL_USE_CONSOLIDATION_MISMATCH:expected=${preToolUseConsolidated ? 1 : '>=1'},actual=${preToolCountInfo.total}`,
+    );
   }
 
   checks.pluginIntegrity = {
@@ -323,7 +332,9 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       const h = JSON.parse(readFileSync(paths.hooksPath, 'utf8'));
       hasHookEntry = Boolean(h?.[HOOK_KEY_NAME]?.SessionStart?.length);
       const dg = h?.[DELIVERY_GATE_HOOK_KEY_NAME];
-      hasDeliveryGateEntry = Boolean(hasValidGlobalDeliveryPreToolUse(h) && dg?.PostToolUse?.length && dg?.Stop?.length);
+      hasDeliveryGateEntry = Boolean(
+        hasValidGlobalDeliveryPreToolUse(h) && dg?.PostToolUse?.length && dg?.Stop?.length,
+      );
     } catch {}
   }
   if (!existsSync(hookScript)) errors.push('MISSING_SESSION_START_HOOK_SCRIPT');
@@ -477,13 +488,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     if (!cpCorruptOk) errors.push('SESSION_HOOK_CORRUPT_CHECKPOINT_FAILED');
 
     checks.globalAutomationAndCheckpoints = {
-      ok:
-        autoInitDetected &&
-        bootstrapOk &&
-        loadedDetected &&
-        cpInProgressOk &&
-        cpDoneOk &&
-        cpCorruptOk,
+      ok: autoInitDetected && bootstrapOk && loadedDetected && cpInProgressOk && cpDoneOk && cpCorruptOk,
       autoInitDetected,
       bootstrapOk,
       loadedDetected,
@@ -577,7 +582,10 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     const jsArrowNotBlocked =
       callGate('pre-tool', {
         workspacePaths: [tauriProj],
-        toolCall: { name: 'run_command', args: { CommandLine: 'node -e "arr.map(x => x + 1); console.log(\'runtime-verify\')"' } },
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: 'node -e "arr.map(x => x + 1); console.log(\'runtime-verify\')"' },
+        },
       }).out?.decision === 'allow';
     const tamperBlocked =
       callGate('pre-tool', {
@@ -607,7 +615,10 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     const desktopCopyBlocked =
       callGate('pre-tool', {
         workspacePaths: [tauriProj],
-        toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' } },
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' },
+        },
       }).out?.decision === 'deny';
     const stopRes = callGate('stop', {
       workspacePaths: [tauriProj],
@@ -636,7 +647,19 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     const generalReceiptPath = join(tauriProj, '.audit', 'runtime-verify-full-accept.json');
     const cargoFakeRun = spawnSync(
       process.execPath,
-      [deliveryGateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', tauriProj, '--', 'cargo', 'test'],
+      [
+        deliveryGateScript,
+        '--run-verified',
+        '--scope',
+        'full-accept',
+        '--platform',
+        'desktop',
+        '--project',
+        tauriProj,
+        '--',
+        'cargo',
+        'test',
+      ],
       { encoding: 'utf8', env: gateEnv, timeout: 30000 },
     );
     const unitTestFakeBlocked =
@@ -646,7 +669,20 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       !existsSync(generalReceiptPath);
     const inlineFakeRun = spawnSync(
       process.execPath,
-      [deliveryGateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', tauriProj, '--', 'node', '-e', 'console.log("OK")'],
+      [
+        deliveryGateScript,
+        '--run-verified',
+        '--scope',
+        'full-accept',
+        '--platform',
+        'desktop',
+        '--project',
+        tauriProj,
+        '--',
+        'node',
+        '-e',
+        'console.log("OK")',
+      ],
       { encoding: 'utf8', env: gateEnv, timeout: 30000 },
     );
     const inlineEvalFakeBlocked =
@@ -656,7 +692,20 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       !existsSync(generalReceiptPath);
     const verifiedRun = spawnSync(
       process.execPath,
-      [deliveryGateScript, '--run-verified', '--scope', 'full-accept', '--platform', 'desktop', '--project', tauriProj, '--', 'npm', 'run', 'verify:accept'],
+      [
+        deliveryGateScript,
+        '--run-verified',
+        '--scope',
+        'full-accept',
+        '--platform',
+        'desktop',
+        '--project',
+        tauriProj,
+        '--',
+        'npm',
+        'run',
+        'verify:accept',
+      ],
       { encoding: 'utf8', env: gateEnv, timeout: 60000 },
     );
     let verifiedSchema5Issued = false;
@@ -680,7 +729,10 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       verifiedSchema5Issued &&
       callGate('pre-tool', {
         workspacePaths: [tauriProj],
-        toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' } },
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' },
+        },
       }).out?.decision === 'allow';
     callGate('post-tool', {
       workspacePaths: [tauriProj],
@@ -690,7 +742,10 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     const desktopCopyBlockedAfterKill =
       callGate('pre-tool', {
         workspacePaths: [tauriProj],
-        toolCall: { name: 'run_command', args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' } },
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: 'Copy-Item target/release/demo.exe $env:USERPROFILE\\Desktop\\demo.exe' },
+        },
       }).out?.decision === 'deny';
     const afterKillStop = callGate('stop', {
       workspacePaths: [tauriProj],
@@ -703,9 +758,13 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       desktopCopyBlockedAfterKill &&
       afterKillStop?.decision === 'continue' &&
       /VERIFY_ABORTED_BY_KILL|RECEIPT_INVALIDATED_BY_ABORT/.test(String(afterKillStop?.reason || ''));
+    const pureQaProj = join(sandboxBase, 'pure-qa-demo');
+    mkdirSync(pureQaProj, { recursive: true });
+    writeFileSync(join(pureQaProj, 'package.json'), '{"name":"pure-qa-demo"}\n', 'utf8');
     const pureQaAllowed =
       Object.keys(
-        callGate('stop', { workspacePaths: [fakeProject], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }).out || {},
+        callGate('stop', { workspacePaths: [pureQaProj], terminationReason: 'NO_TOOL_CALL', fullyIdle: true }).out ||
+          {},
       ).length === 0;
     const gateOk =
       bareCargoBlocked &&
@@ -747,7 +806,9 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   }
 
   if (!skipOfficialTests) {
-    process.stderr.write(`[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT}+ 项官方全量回归矩阵（毕业回归 + 安全/多语言/CLI/联接 + 反假绿 4.0 全栈视觉/零乱码 + 原生多端/Cargo Workspace + v2.0.0 自治微内核与标准探针 + v2.1.0 五大确定性状态机正反红队回归，预计 2~3 分钟）...\n`);
+    process.stderr.write(
+      `[verify] 正在运行 ${EXPECTED_OFFICIAL_TEST_COUNT}+ 项官方全量回归矩阵（毕业回归 + 安全/多语言/CLI/联接 + 反假绿 4.0 全栈视觉/零乱码 + 原生多端/Cargo Workspace + 自治微内核与标准探针 + 五大确定性状态机正反红队回归，预计 2~3 分钟）...\n`,
+    );
     const cleanEnv = { ...process.env };
     delete cleanEnv.NODE_TEST_CONTEXT;
     const testsDir = join(paths.targetPluginDir, 'tests');
@@ -759,7 +820,9 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       'v1-6-native-workspace.test.mjs',
     ];
     const discovered = existsSync(testsDir)
-      ? readdirSync(testsDir).filter((f) => f.endsWith('.test.mjs')).sort()
+      ? readdirSync(testsDir)
+          .filter((f) => f.endsWith('.test.mjs'))
+          .sort()
       : [];
     const testFiles = [
       ...orderedBase.filter((f) => discovered.includes(f)),
@@ -828,7 +891,13 @@ if (isMainEntry(import.meta.url)) {
     if (!res.ok) process.exit(1);
   } catch (err) {
     const code = isCliArgError(err) ? err.code : undefined;
-    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    console.error(
+      JSON.stringify(
+        { ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) },
+        null,
+        2,
+      ),
+    );
     process.exit(isCliArgError(err) ? 2 : 1);
   }
 }

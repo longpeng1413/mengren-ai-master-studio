@@ -23,7 +23,9 @@ function writeLf(path, text) {
 
 function countOfficialTests(pluginDir) {
   const testDir = join(pluginDir, 'tests');
-  const files = readdirSync(testDir).filter((f) => f.endsWith('.test.mjs')).map((f) => join('tests', f));
+  const files = readdirSync(testDir)
+    .filter((f) => f.endsWith('.test.mjs'))
+    .map((f) => join('tests', f));
   const run = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...files], {
     cwd: pluginDir,
     encoding: 'utf8',
@@ -130,7 +132,9 @@ export function rebaseline({ kitRoot = KIT_ROOT_DIR, countTests = true, packageO
   ];
   writeLf(join(manifestDir, PLUGIN_BASELINE_SUMS_NAME), sums.join('\n'));
   for (const name of readdirSync(manifestDir)) {
-    if (/^(?:approved-plugin-files-sha256-[0-9a-f]{12}\.json|PLUGIN-BASELINE-[0-9a-f]{12}-SHA256SUMS\.txt)$/i.test(name)) {
+    if (
+      /^(?:approved-plugin-files-sha256-[0-9a-f]{12}\.json|PLUGIN-BASELINE-[0-9a-f]{12}-SHA256SUMS\.txt)$/i.test(name)
+    ) {
       rmSync(join(manifestDir, name), { force: true });
     }
   }

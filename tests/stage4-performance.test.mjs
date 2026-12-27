@@ -71,7 +71,7 @@ function benchHook(args, payload, runs = 9, envExtra = {}) {
   };
 }
 
-test('S4-1: read_file 非图片 post-tool p50 < 60ms（零重模块短路，CI 按净增量核验）', () => {
+test('S4-1: read_file 非图片 post-tool p50 < 60ms（零重模块短路）', () => {
   const sb = mkdtempSync(join(tmpdir(), 's4-read-'));
   try {
     const res = benchHook(
@@ -85,17 +85,13 @@ test('S4-1: read_file 非图片 post-tool p50 < 60ms（零重模块短路，CI �
     );
     const netMs = Number(Math.max(0, res.p50 - BARE_NODE_P50).toFixed(1));
     console.log('[S4-1 read_file post-tool]', JSON.stringify({ ...res, bareNodeP50: BARE_NODE_P50, netMs, isCi: IS_CI }));
-    if (IS_CI) {
-      assert.ok(netMs < 50, `CI read_file 非图片 post-tool 净增量=${netMs}ms (p50=${res.p50}ms, bare=${BARE_NODE_P50}ms)，超过 50ms 目标`);
-    } else {
-      assert.ok(res.p50 < 60, `read_file 非图片 post-tool p50=${res.p50}ms，超过 60ms 目标`);
-    }
+    assert.ok(res.p50 < 60, `read_file 非图片 post-tool p50=${res.p50}ms (bare=${BARE_NODE_P50}ms, net=${netMs}ms)，超过 60ms 阈值`);
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }
 });
 
-test('S4-2: run_command 正常命令 pre-tool p50 < 120ms（按事件动态 import + 懒指纹，CI 按净增量核验）', () => {
+test('S4-2: run_command 正常命令 pre-tool p50 < 120ms（不放宽 CI 阈值）', () => {
   const sb = mkdtempSync(join(tmpdir(), 's4-pre-'));
   try {
     const ws = join(sb, 'ws');
@@ -126,13 +122,8 @@ test('S4-2: run_command 正常命令 pre-tool p50 < 120ms（按事件动态 impo
     const npmNetMs = Number(Math.max(0, npmRes.p50 - BARE_NODE_P50).toFixed(1));
     console.log('[S4-2 pre-tool git status]', JSON.stringify({ ...gitRes, bareNodeP50: BARE_NODE_P50, netMs: gitNetMs, isCi: IS_CI }));
     console.log('[S4-2 pre-tool npm test]', JSON.stringify({ ...npmRes, bareNodeP50: BARE_NODE_P50, netMs: npmNetMs, isCi: IS_CI }));
-    if (IS_CI) {
-      assert.ok(gitNetMs < 150, `CI pre-tool (git status) 净增量=${gitNetMs}ms (p50=${gitRes.p50}ms, bare=${BARE_NODE_P50}ms)，超过 150ms 目标`);
-      assert.ok(npmNetMs < 150, `CI pre-tool (npm test) 净增量=${npmNetMs}ms (p50=${npmRes.p50}ms, bare=${BARE_NODE_P50}ms)，超过 150ms 目标`);
-    } else {
-      assert.ok(gitRes.p50 < 120, `pre-tool (git status) p50=${gitRes.p50}ms，超过 120ms 目标`);
-      assert.ok(npmRes.p50 < 120, `pre-tool (npm test) p50=${npmRes.p50}ms，超过 120ms 目标`);
-    }
+    assert.ok(gitRes.p50 < 120, `pre-tool (git status) p50=${gitRes.p50}ms (bare=${BARE_NODE_P50}ms, net=${gitNetMs}ms)，超过 120ms 阈值`);
+    assert.ok(npmRes.p50 < 120, `pre-tool (npm test) p50=${npmRes.p50}ms (bare=${BARE_NODE_P50}ms, net=${npmNetMs}ms)，超过 120ms 阈值`);
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

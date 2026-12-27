@@ -127,7 +127,9 @@ function detectExistingCurrentRefs(root, { prevVersion = '', prevShortId = '' } 
 
   const pluginJsonTxt = readTextIfExists(join(root, PLUGIN_DIR_NAME, 'mengren-master-studio', 'plugin.json'));
   if (pluginJsonTxt) {
-    try { addVer(JSON.parse(pluginJsonTxt).version); } catch {}
+    try {
+      addVer(JSON.parse(pluginJsonTxt).version);
+    } catch {}
   }
   const readmeTxt = readTextIfExists(join(root, 'README.md'));
   if (readmeTxt) {
@@ -145,7 +147,9 @@ function detectExistingCurrentRefs(root, { prevVersion = '', prevShortId = '' } 
       addShort(gm[2]);
     }
   }
-  const htmlTxt = readTextIfExists(join(root, '04-安装指南与方法论传授手册', '一图看懂-AI大师独立接管体系实战手册.html'));
+  const htmlTxt = readTextIfExists(
+    join(root, '04-安装指南与方法论传授手册', '一图看懂-AI大师独立接管体系实战手册.html'),
+  );
   if (htmlTxt) {
     const hm = htmlTxt.match(/AI 大师一站式手册 · v(\d+\.\d+\.\d+) \(基线 ([0-9a-f]{12})\)/);
     if (hm) {
@@ -156,7 +160,21 @@ function detectExistingCurrentRefs(root, { prevVersion = '', prevShortId = '' } 
   return { prevVersions: [...versions], prevShortIds: [...shortIds] };
 }
 
-function replaceVersionAndBaselineInDoc(text, { version, prevVersions = [], shortId, prevShortIds = [], pluginTreeSha256, prevTreeSha, engineSha256, prevEngineSha, fileCount, officialTestCount }) {
+function replaceVersionAndBaselineInDoc(
+  text,
+  {
+    version,
+    prevVersions = [],
+    shortId,
+    prevShortIds = [],
+    pluginTreeSha256,
+    prevTreeSha,
+    engineSha256,
+    prevEngineSha,
+    fileCount,
+    officialTestCount,
+  },
+) {
   let out = text;
 
   for (const pv of prevVersions) {
@@ -182,14 +200,20 @@ function replaceVersionAndBaselineInDoc(text, { version, prevVersions = [], shor
     out = out.replace(/(核心插件包（\*\*)\d+(\s*文件\*\*，基线)/g, `$1${fileCount}$2`);
     out = out.replace(/(共\s*\*\*)\d+(\s*个纯\s*LF\s*文件\*\*)/g, `$1${fileCount}$2`);
     out = out.replace(/(基线\s*(?:<code>)?[0-9a-f]{12}(?:<\/code>)?\s*·\s*)\d+(\s*文件纯\s*LF)/g, `$1${fileCount}$2`);
-    out = out.replace(/(核心基线\s*(?:<code>|`)?[0-9a-f]{12}(?:<\/code>|`)?\s*·\s*)\d+(\s*文件纯\s*LF)/g, `$1${fileCount}$2`);
+    out = out.replace(
+      /(核心基线\s*(?:<code>|`)?[0-9a-f]{12}(?:<\/code>|`)?\s*·\s*)\d+(\s*文件纯\s*LF)/g,
+      `$1${fileCount}$2`,
+    );
   }
 
   if (Number.isFinite(officialTestCount) && officialTestCount > 0) {
     const pair = `${officialTestCount}/${officialTestCount}`;
     out = out.replace(/(跑完\s*)\d+\/\d+(\s*官方全量回归)/g, `$1${pair}$2`);
-    out = out.replace(/(·\s*)\d+\/\d+(\s*官方回归)/g, `$1${pair}$2`);
+    out = out.replace(/(跑通\s*(?:<strong>)?)\d+\/\d+((?:<\/strong>)?\s*官方全量回归)/g, `$1${pair}$2`);
+    out = out.replace(/(官方全量回归[（(])\d+\/\d+([）)])/g, `$1${pair}$2`);
+    out = out.replace(/(·\s*)\d+\/\d+(\s*(?:官方)?回归)/g, `$1${pair}$2`);
     out = out.replace(/(\*\*)\d+\/\d+(\*\*\s*官方回归)/g, `$1${pair}$2`);
+    out = out.replace(/(61文件\s*)\d+\/\d+/g, `$1${pair}`);
     out = out.replace(/(看着\s*)\d+(\s*项官方测试)/g, `$1${officialTestCount}$2`);
   }
 
@@ -287,7 +311,10 @@ export function syncOuterVersionAndCounts({
   const syncMultiBatAbs = join(root, syncMultiBatRel);
   const syncMultiBatTxt = readTextIfExists(syncMultiBatAbs);
   if (syncMultiBatTxt !== null) {
-    const nextMultiBat = syncMultiBatTxt.replace(/(全平台多\s*AI\s*软件一键同步向导\s*\()v\d+\.\d+\.\d+(\))/, `$1v${effVersion}$2`);
+    const nextMultiBat = syncMultiBatTxt.replace(
+      /(全平台多\s*AI\s*软件一键同步向导\s*\()v\d+\.\d+\.\d+(\))/,
+      `$1v${effVersion}$2`,
+    );
     applyIfChanged(syncMultiBatAbs, nextMultiBat, { forceLf: false, updated, rel: syncMultiBatRel });
   }
 

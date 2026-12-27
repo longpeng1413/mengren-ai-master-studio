@@ -2,40 +2,17 @@ import { isPlainObject, loadProjectProfile } from '../core/fs-safety.mjs';
 
 export const CHART_PROFILE_ID = 'chart-kline';
 
-export const CHART_SNAP_DIFF_KEYS = Object.freeze([
-  'barCount',
-  'bars',
-  'loadedBars',
-  'totalBars',
-]);
+export const CHART_SNAP_DIFF_KEYS = Object.freeze(['barCount', 'bars', 'loadedBars', 'totalBars']);
 
-export const CHART_DELTA_KEYS = Object.freeze([
-  'deltaBars',
-  'newBars',
-  'addedBars',
-]);
+export const CHART_DELTA_KEYS = Object.freeze(['deltaBars', 'newBars', 'addedBars']);
 
-export const CHART_LOADED_COUNT_KEYS = Object.freeze([
-  'bars',
-  'barCount',
-  'loadedBars',
-  'totalBars',
-]);
+export const CHART_LOADED_COUNT_KEYS = Object.freeze(['bars', 'barCount', 'loadedBars', 'totalBars']);
 
-export const CHART_START_END_PAIRS = Object.freeze([
-  Object.freeze(['startBars', 'endBars']),
-]);
+export const CHART_START_END_PAIRS = Object.freeze([Object.freeze(['startBars', 'endBars'])]);
 
-export const CHART_START_SNAP_FIELDS = Object.freeze([
-  Object.freeze({ parentKey: 'startBars', snapKey: 'bars' }),
-]);
+export const CHART_START_SNAP_FIELDS = Object.freeze([Object.freeze({ parentKey: 'startBars', snapKey: 'bars' })]);
 
-export const CHART_GUI_SIGNAL_KEYS = Object.freeze([
-  'filledRatio',
-  'leftBlankRatio',
-  'chartWidthPx',
-  'chartHeightPx',
-]);
+export const CHART_GUI_SIGNAL_KEYS = Object.freeze(['filledRatio', 'leftBlankRatio', 'chartWidthPx', 'chartHeightPx']);
 
 export const CHART_UI_TEXT_KEYS = Object.freeze(['symbolName']);
 
@@ -49,12 +26,26 @@ export const CHART_RUNTIME_METRIC_KEYS = Object.freeze([
 
 export function isChartProfileEnabled({ projectDir = '', profile = null, options = {} } = {}) {
   const optProfiles = Array.isArray(options?.profiles) ? options.profiles : [];
-  if (optProfiles.some((p) => String(p || '').trim().toLowerCase() === CHART_PROFILE_ID)) {
+  if (
+    optProfiles.some(
+      (p) =>
+        String(p || '')
+          .trim()
+          .toLowerCase() === CHART_PROFILE_ID,
+    )
+  ) {
     return true;
   }
   const prof = isPlainObject(profile) ? profile : projectDir ? loadProjectProfile(projectDir) : null;
   const projProfiles = Array.isArray(prof?.profiles) ? prof.profiles : [];
-  if (projProfiles.some((p) => String(p || '').trim().toLowerCase() === CHART_PROFILE_ID)) {
+  if (
+    projProfiles.some(
+      (p) =>
+        String(p || '')
+          .trim()
+          .toLowerCase() === CHART_PROFILE_ID,
+    )
+  ) {
     return true;
   }
   if (
@@ -77,7 +68,7 @@ export function resolveChartThresholds(options = {}) {
     minItemsBaseline,
     minBarsBaseline: minItemsBaseline,
     maxLeftBlankRatio: Number.isFinite(options?.maxLeftBlankRatio) ? options.maxLeftBlankRatio : 0.15,
-    minFilledRatio: Number.isFinite(options?.minFilledRatio) ? options.minFilledRatio : 0.90,
+    minFilledRatio: Number.isFinite(options?.minFilledRatio) ? options.minFilledRatio : 0.9,
   };
 }
 

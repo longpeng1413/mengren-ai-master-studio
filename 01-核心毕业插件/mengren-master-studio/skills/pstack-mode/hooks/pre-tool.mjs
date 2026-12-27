@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import {
-  PROTECTED_GATE_FILE_RE,
+  classifyProtectedRuntimeAsset,
   isPlainObject,
   loadProjectProfile,
   normRelPosix,
@@ -12,14 +12,21 @@ import {
   NON_BUILD_GIT_SUBCMDS,
   detectShellProtectedWriteTamper,
   extractSegmentHead,
+  extractTargetWorkspacesFromCommand,
   isReadOnlyQueryCommand,
   isSafeReadOnlySegment,
   parseGitInvocation,
+  tokenizeShellWords,
   unwrapSubshellCommands,
 } from '../core/shell-parse.mjs';
 import { evaluateDangerCommand } from '../core/danger-guard.mjs';
-import { captureGovernanceCoreMap, ensureDesktopBaseline } from '../core/audit-snapshot.mjs';
-import { detectRemoteTrustProfile, readCachedRemoteTokenTrust } from '../core/remote-trust.mjs';
+import {
+  captureDesktopExecutablesMap,
+  captureGovernanceCoreMap,
+  ensureDesktopBaseline,
+  isDesktopExecutablePath,
+} from '../core/audit-snapshot.mjs';
+import { detectRemoteTrustProfile, evaluateVerifiedRemoteCiEnforcement } from '../core/remote-trust.mjs';
 import { captureLayeredGitFingerprint, classifyFileLayer } from '../core/fingerprint.mjs';
 import { detectPlatformsFromPath, detectProjectRealPlatforms } from '../core/surface.mjs';
 import {
@@ -52,7 +59,6 @@ import {
 } from '../core/blocker-circuit.mjs';
 import { appendDecisionTsv } from '../core/collab-ledger.mjs';
 import {
-  GEMINI_CONFIG_DIR,
   extractSubagentRoleFromArgs,
   extractToolInvocation,
   getConversationId,
@@ -65,8 +71,10 @@ import {
 } from './hook-utils.mjs';
 
 const SHARED_FRONTEND_RE = /^(?:app\/src|src|frontend|client|ui|components|pages|views|web\/src)\//i;
-const GLOBAL_HOOK_CONFIG_RE =
-  /(?:^|[\\/])(?:\.gemini[\\/]config[\\/](?:hooks\.json|tools[\\/]studio-[^\\/]+\.mjs)|\.claude[\\/](?:settings\.json|tools[\\/]studio-[^\\/]+\.mjs)|\.cursor[\\/](?:hooks\.json|tools[\\/]studio-[^\\/]+\.mjs))$/i;
+const CROSS_WS_CMD_HINT_RE =
+  /(?:(?:^|[\s;|&])(?:cd|chdir|set-location|sl|pushd|push-location)\b|\s-C(?:\s|\S)|--git-dir|--work-tree|--prefix|--cwd|--manifest-path|\.(?:mjs|cjs|js|ts|py|ps1|sh|bat|cmd)\b)/i;
+const DESKTOP_CMD_HINT_RE =
+  /(?:Desktop|桌面|Copy-Item|\bcpi\b|\bcp\b|\bcopy\b|\bxcopy\b|\brobocopy\b|\bmv\b|Move-Item)/i;
 const FAST_READONLY_DISQUALIFY_RE =
   /\b(?:node|python3?|py|pwsh|powershell|cmd|bash|sh|deno|bun|perl|ruby|start-process|saps|iex|invoke-expression|curl|wget|scp|rsync|tar|gh|npm|pnpm|yarn|cargo|gradle|gradlew|adb|tauri|docker|helm|twine|gem|dotnet|rm|remove-item|copy-item|cp|mv|move-item|set-content|out-file|tee)\b/i;
 
@@ -246,35 +254,31 @@ export function isZeroDiffVerifiedReleaseEligible(root, state, fp, profile, targ
 }
 
 function isProtectedWritePath(absOrRel, ws) {
-  const norm = String(absOrRel || '').replace(/\\/g, '/');
-  if (PROTECTED_GATE_FILE_RE.test(norm))
-    return {
-      blocked: true,
-      reason: `【大师工坊防篡改拦截】禁止 AI 直接编辑或伪造门禁证据/状态文件 (${basename(norm)})！必须通过正规 \`studio-engine.mjs\` 或 \`studio-delivery-gate-hook.mjs --run-verified\` 真实跑通生成。`,
-    };
-  if (GLOBAL_HOOK_CONFIG_RE.test(norm)) {
-    const isHostCopy = /(?:^|\/)(?:\.claude|\.cursor)\/(?:settings\.json|hooks\.json|tools\/studio-[^/]+\.mjs)$/i.test(
-      norm,
-    );
-    if (isHostCopy || !(ws && normalizePathKey(absOrRel).startsWith(normalizePathKey(ws) + '/'))) {
-      return {
-        blocked: true,
-        reason: `【大师工坊自保护拦截】禁止直接修改全局监管钩子配置或门禁脚本 (${basename(norm)})！请使用正规安装/更新脚本维护，严禁自行关闭监管。`,
-      };
-    }
-  }
-  return { blocked: false };
+  return classifyProtectedRuntimeAsset(absOrRel, ws);
 }
 
 function hasNonEmptyVerifySkillDoc(doc) {
-  return isPlainObject(doc?.verifySkill) && Object.values(doc.verifySkill).some((x) => typeof x === 'string' && x.trim().length > 0);
+  return (
+    isPlainObject(doc?.verifySkill) &&
+    Object.values(doc.verifySkill).some((x) => typeof x === 'string' && x.trim().length > 0)
+  );
 }
 
 const DOWNGRADED_VISUAL_POLICY_RE = /^(?:advisory|off|disabled|none|false|skip|optional)$/i;
 
 function normalizedProfileList(doc) {
   if (!Array.isArray(doc?.profiles)) return [];
-  return [...new Set(doc.profiles.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean))];
+  return [
+    ...new Set(
+      doc.profiles
+        .map((x) =>
+          String(x || '')
+            .trim()
+            .toLowerCase(),
+        )
+        .filter(Boolean),
+    ),
+  ];
 }
 
 function hasNonEmptyStringEntry(val) {
@@ -294,7 +298,10 @@ function hasNonEmptyFullAcceptList(doc) {
   const cmds = doc?.commands;
   if (!isPlainObject(cmds)) return false;
   if (hasNonEmptyStringEntry(cmds.fullAccept) || hasNonEmptyStringEntry(cmds.accept)) return true;
-  if (isPlainObject(cmds.fullAcceptByPlatform) && Object.values(cmds.fullAcceptByPlatform).some(hasNonEmptyStringEntry)) {
+  if (
+    isPlainObject(cmds.fullAcceptByPlatform) &&
+    Object.values(cmds.fullAcceptByPlatform).some(hasNonEmptyStringEntry)
+  ) {
     return true;
   }
   return false;
@@ -308,11 +315,15 @@ function checkStudioProjectDocTransition(prevDoc, nextDoc) {
       reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 中的 verifySkill 配置！',
     };
   }
-  if (nextDoc?.trustModel?.remoteCiEnforced === true && prevDoc?.trustModel?.remoteCiEnforced !== true) {
+  if (
+    JSON.stringify(prevDoc?.trustModel ?? null) !== JSON.stringify(nextDoc?.trustModel ?? null) ||
+    nextDoc?.trustModel?.remoteCiEnforced === true
+  ) {
     return {
       blocked: true,
-      rule: 'TAMPER_REMOTE_CI_ENFORCED',
-      reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具启用 .agents/studio-project.json 的 trustModel.remoteCiEnforced=true！请由老板核验服务端分支保护后手动开启。',
+      rule: 'TAMPER_TRUST_MODEL',
+      reason:
+        '【大师工坊防篡改拦截】禁止通过普通写/改工具修改 .agents/studio-project.json 中的 trustModel 配置！远端信任状态仅由已签名的服务端实查缓存裁决。',
     };
   }
   const nextVisPolicy = String(nextDoc?.visualInspectionPolicy ?? '').trim();
@@ -349,7 +360,9 @@ function checkStudioProjectDocTransition(prevDoc, nextDoc) {
   }
   if (prevDoc && isPlainObject(prevDoc?.commands?.fullAcceptByPlatform)) {
     const prevByPlat = prevDoc.commands.fullAcceptByPlatform;
-    const nextByPlat = isPlainObject(nextDoc?.commands?.fullAcceptByPlatform) ? nextDoc.commands.fullAcceptByPlatform : {};
+    const nextByPlat = isPlainObject(nextDoc?.commands?.fullAcceptByPlatform)
+      ? nextDoc.commands.fullAcceptByPlatform
+      : {};
     for (const [k, v] of Object.entries(prevByPlat)) {
       if (hasNonEmptyStringEntry(v) && !hasNonEmptyStringEntry(nextByPlat[k])) {
         return {
@@ -429,11 +442,12 @@ function auditStudioProjectJsonMutation(args, targetInfo, ws) {
   const editItems = [...collectEditList(args?.edits), ...collectEditList(args?.Edits)];
   for (const e of editItems) {
     if (!isPlainObject(e)) continue;
-    const itemPath = typeof e.path === 'string' && e.path.trim()
-      ? e.path.trim()
-      : typeof e.Path === 'string' && e.Path.trim()
-        ? e.Path.trim()
-        : '';
+    const itemPath =
+      typeof e.path === 'string' && e.path.trim()
+        ? e.path.trim()
+        : typeof e.Path === 'string' && e.Path.trim()
+          ? e.Path.trim()
+          : '';
     if (itemPath && targetInfo) {
       const abs = isAbsolute(itemPath) ? resolve(itemPath) : resolve(ws || process.cwd(), itemPath);
       if (normalizePathKey(abs) !== normalizePathKey(targetInfo.abs)) continue;
@@ -503,24 +517,28 @@ function auditStudioProjectJsonMutation(args, targetInfo, ws) {
         reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 中的 verifySkill 配置！',
       };
     }
-    if (/"?remoteCiEnforced"?\s*:\s*true\b/i.test(n) && !/"?remoteCiEnforced"?\s*:\s*true\b/i.test(o)) {
+    if (
+      /"?remoteCiEnforced"?\s*:\s*true\b/i.test(n) ||
+      o.includes('trustModel') ||
+      n.includes('trustModel') ||
+      o.includes('remoteHost') ||
+      o.includes('hasRemote')
+    ) {
       return {
         blocked: true,
-        rule: 'TAMPER_REMOTE_CI_ENFORCED',
-        reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具启用 .agents/studio-project.json 的 trustModel.remoteCiEnforced=true！',
+        rule: 'TAMPER_TRUST_MODEL',
+        reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具修改 .agents/studio-project.json 的 trustModel 配置！',
       };
     }
     if (/"?visualInspectionPolicy"?\s*:\s*["']?(?:advisory|off|disabled|none|false|skip|optional)\b/i.test(n)) {
       return {
         blocked: true,
         rule: 'TAMPER_VISUAL_INSPECTION_POLICY',
-        reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具降级 .agents/studio-project.json 的 visualInspectionPolicy！',
+        reason:
+          '【大师工坊防篡改拦截】禁止通过普通写/改工具降级 .agents/studio-project.json 的 visualInspectionPolicy！',
       };
     }
-    if (
-      o.includes('profiles') &&
-      (!n.includes('profiles') || /"?profiles"?\s*:\s*(?:\[\s*\]|null|false)/i.test(n))
-    ) {
+    if (o.includes('profiles') && (!n.includes('profiles') || /"?profiles"?\s*:\s*(?:\[\s*\]|null|false)/i.test(n))) {
       return {
         blocked: true,
         rule: 'STRIP_PROFILES',
@@ -529,16 +547,70 @@ function auditStudioProjectJsonMutation(args, targetInfo, ws) {
     }
     if (
       (o.includes('"robot"') && (!n.includes('"robot"') || /"?robot"?\s*:\s*(?:\{\s*\}|null|false)/i.test(n))) ||
-      (o.includes('"fullAccept"') && (!n.includes('"fullAccept"') || /"?fullAccept"?\s*:\s*(?:\[\s*\]|null|false)/i.test(n)))
+      (o.includes('"fullAccept"') &&
+        (!n.includes('"fullAccept"') || /"?fullAccept"?\s*:\s*(?:\[\s*\]|null|false)/i.test(n)))
     ) {
       return {
         blocked: true,
         rule: 'STRIP_ROBOT_CONFIG',
-        reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 既有的 commands.robot / fullAccept 配置！',
+        reason:
+          '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 既有的 commands.robot / fullAccept 配置！',
       };
     }
   }
   return { blocked: false };
+}
+
+function rewriteRelativeScriptArgsToAbs(cmd, baseCwd) {
+  const segs = unwrapSubshellCommands(cmd, 0, { leafOnly: true });
+  const rewritten = [];
+  for (const seg of segs) {
+    const head = extractSegmentHead(seg);
+    const fw = head.firstWord;
+    if (['npm', 'pnpm', 'yarn'].includes(fw)) {
+      const toks = tokenizeShellWords(head.argsRest);
+      const kept = [];
+      let stripped = false;
+      for (let i = 0; i < toks.length; i++) {
+        const t = toks[i];
+        if ((t === '--prefix' || t === '-C' || t === '--cwd') && toks[i + 1]) {
+          stripped = true;
+          i++;
+          continue;
+        }
+        if (/^(?:--prefix|--cwd|-C)=/.test(t)) {
+          stripped = true;
+          continue;
+        }
+        kept.push(t);
+      }
+      if (stripped) {
+        rewritten.push(`${fw} ${kept.join(' ')}`);
+        continue;
+      }
+    }
+    if (['node', 'tsx', 'ts-node', 'python', 'python3', 'py', 'pwsh', 'powershell', 'bash', 'sh'].includes(fw)) {
+      const toks = tokenizeShellWords(head.argsRest);
+      let changedTok = false;
+      const nextToks = toks.map((tok) => {
+        const clean = tok.replace(/^["']|["']$/g, '');
+        if (!clean.startsWith('-') && !isAbsolute(clean) && /\.(?:mjs|cjs|js|ts|py|ps1|sh|bat|cmd)$/i.test(clean)) {
+          const abs = resolve(baseCwd, clean);
+          if (existsSync(abs)) {
+            changedTok = true;
+            return `"${abs}"`;
+          }
+        }
+        return tok;
+      });
+      if (changedTok) {
+        rewritten.push(`${fw} ${nextToks.join(' ')}`);
+        continue;
+      }
+    }
+    rewritten.push(seg);
+  }
+  return rewritten.join(' ; ');
 }
 
 export function evaluatePreToolGate(payload) {
@@ -546,20 +618,21 @@ export function evaluatePreToolGate(payload) {
   const inv = extractToolInvocation(payload, ws);
   const toolName = inv.toolName;
   const args = inv.args;
+  const convId = getConversationId(payload);
 
   if (inv.isSubagentTool) {
     const sp = resolveWorkspaceStatePath(ws);
     const state = loadGateState(sp, ws);
     const now = Date.now();
     prunePendingSubagents(state, now);
-    const cid = getConversationId(payload);
-    if (cid && !state.knownSubagentConversationIds.includes(cid)) state.parentConversationId = cid;
+    if (convId && !state.knownSubagentConversationIds.includes(convId)) state.parentConversationId = convId;
     state.pendingSubagentCalls.push({ role: extractSubagentRoleFromArgs(args) || null, startedAt: now });
     state.pendingSubagentCalls = state.pendingSubagentCalls.slice(-30);
     saveGateState(sp, state);
     return { decision: 'allow' };
   }
   if (inv.isWriteTool) {
+    let touchesDesktop = false;
     for (const t of inv.editedPaths) {
       const chk = isProtectedWritePath(t.abs, ws);
       if (chk.blocked) {
@@ -573,17 +646,44 @@ export function evaluatePreToolGate(payload) {
           return { decision: 'deny', reason: mutAudit.reason };
         }
       }
+      if (isDesktopExecutablePath(t.abs)) touchesDesktop = true;
+    }
+    if (touchesDesktop && isCodeProject(ws)) {
+      const sp = resolveWorkspaceStatePath(ws);
+      const st = loadGateState(sp, ws);
+      st.pendingDesktopPreSnapshot = { convId: convId || null, at: Date.now(), files: captureDesktopExecutablesMap() };
+      saveGateState(sp, st);
     }
     if (inv.commands.length === 0) return { decision: 'allow' };
   }
 
   const cmds = inv.commands;
   if (cmds.length === 0) return { decision: 'allow' };
+
+  if (!payload?.__v301CrossWsChecked) {
+    const wsKey = normalizePathKey(ws);
+    for (const cmd of cmds) {
+      if (!CROSS_WS_CMD_HINT_RE.test(cmd)) continue;
+      const targets = extractTargetWorkspacesFromCommand(cmd, inv.effectiveCwd);
+      for (const targetWs of targets) {
+        if (normalizePathKey(targetWs) === wsKey) continue;
+        const normalizedCmd = rewriteRelativeScriptArgsToAbs(cmd, inv.effectiveCwd);
+        const subRes = evaluatePreToolGate({
+          ...payload,
+          cwd: targetWs,
+          workspacePaths: [targetWs],
+          __v301CrossWsChecked: true,
+          toolCall: { name: 'run_command', args: { CommandLine: normalizedCmd } },
+        });
+        if (subRes && subRes.decision === 'deny') return subRes;
+      }
+    }
+  }
   const sp = resolveWorkspaceStatePath(ws);
   const state = loadGateState(sp, ws);
   const profile = loadProjectProfile(ws);
   const cbStatus = readCircuitBreakerStatus(ws, state);
-  const cbTripped = cbStatus.tripped;
+  const cbTripped = cbStatus.tripped || Boolean(state.stateTamperDetected);
   let _fp = null;
   let _realPlats = null;
   let _suiteInfo = null;
@@ -598,8 +698,6 @@ export function evaluatePreToolGate(payload) {
     return { decision: 'deny', reason };
   };
 
-  if (ensureDesktopBaseline(state)) dirty = true;
-
   const allSafeReadOnly =
     !cbTripped &&
     cmds.every((cmd) => {
@@ -613,7 +711,6 @@ export function evaluatePreToolGate(payload) {
     return { decision: 'allow' };
   }
 
-  const convId = getConversationId(payload);
   let _crossReconciled = false;
   const hasDirtyHistory =
     cbTripped ||
@@ -658,22 +755,13 @@ export function evaluatePreToolGate(payload) {
 
     const tamper = detectShellProtectedWriteTamper(cmd, { workspaceDir: ws });
     if (tamper.tampered) {
-      if (tamper.rule === 'SHELL_TAMPER_GATE_EVIDENCE')
-        return deny(
-          '【大师工坊防篡改拦截】禁止通过 Shell 直接写入、伪造或删除门禁验证证据/熔断状态文件！请正规运行 `studio-engine.mjs` 或 `studio-delivery-gate-hook.mjs --run-verified`。',
-          tamper,
-        );
-      if (tamper.rule === 'SHELL_TAMPER_GLOBAL_HOOKS')
-        return deny(
-          '【大师工坊自保护拦截】禁止通过 Shell 篡改或禁用全局监管钩子配置！请仅使用官方安装/升级脚本。',
-          tamper,
-        );
-      if (tamper.rule === 'SHELL_TAMPER_STUDIO_PROJECT')
-        return deny(
-          '【大师工坊防篡改拦截】禁止通过 Shell 直接覆写或篡改 .agents/studio-project.json 降级治理护栏！请通过正规 studio-project-bootstrap.mjs --upgrade 或受审编辑工具维护。',
-          tamper,
-        );
-      return deny('【大师工坊防篡改拦截】禁止删除 .agents/studio-project.json 逃避项目研发治理门禁！', tamper);
+      const msgMap = {
+        SHELL_TAMPER_GATE_EVIDENCE:
+          '禁止经 Shell 直接写/删门禁证据或状态文件，请用 studio-engine.mjs 或 --run-verified。',
+        SHELL_TAMPER_GLOBAL_HOOKS: '禁止经 Shell 篡改全局钩子或插件目录，请仅用官方安装/升级脚本。',
+        SHELL_TAMPER_STUDIO_PROJECT: '禁止经 Shell 覆写 .agents/studio-project.json，请走正规升级脚本或受审编辑。',
+      };
+      return deny(`【防篡改拦截】${msgMap[tamper.rule] || '禁止删除 .agents/studio-project.json！'}`, tamper);
     }
 
     for (const seg of unwrapSubshellCommands(cmd)) {
@@ -683,10 +771,7 @@ export function evaluatePreToolGate(payload) {
         if (subDanger.blocked) return deny(subDanger.reason, { rule: subDanger.rule, via: 'indirect_script' });
         const subTamper = detectShellProtectedWriteTamper(subCmd, { workspaceDir: ws });
         if (subTamper.tampered)
-          return deny('【大师工坊防篡改拦截】禁止通过脚本间接写入、伪造或删除受保护门禁文件！', {
-            ...subTamper,
-            via: 'indirect_script',
-          });
+          return deny('【防篡改拦截】禁止经脚本间接写/删受保护门禁文件！', { ...subTamper, via: 'indirect_script' });
       }
     }
 
@@ -706,8 +791,10 @@ export function evaluatePreToolGate(payload) {
         ensureCrossSessionReconciled();
         if (readCircuitBreakerStatus(ws, state).tripped)
           return deny(
-            `【大师工坊门禁拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁执行 ${cbGit.label}！请先重跑全功能检测机器人并通过全绿 Stop 终审解除熔断。`,
-            { rule: cbGit.rule },
+            `【熔断红灯未解除】gate-circuit-breaker.json 生效中，禁执行 ${cbGit.label}，请重跑全功能验收并过 Stop 终审。`,
+            {
+              rule: cbGit.rule,
+            },
           );
       }
     }
@@ -717,7 +804,7 @@ export function evaluatePreToolGate(payload) {
       ensureCrossSessionReconciled();
       if (readCircuitBreakerStatus(ws, state).tripped) {
         return deny(
-          `【大师工坊门禁拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁执行 ${buildCls.gitPushOrRelease.label || 'git push / release'}！请先重跑全功能检测机器人并通过全绿 Stop 终审解除熔断。`,
+          `【熔断红灯未解除】gate-circuit-breaker.json 生效中，禁执行 ${buildCls.gitPushOrRelease.label || 'git push / release'}，请重跑全功能验收并过 Stop 终审。`,
           { rule: buildCls.gitPushOrRelease.rule || 'CIRCUIT_BREAKER_BLOCKS_GIT_PUSH' },
         );
       }
@@ -725,14 +812,16 @@ export function evaluatePreToolGate(payload) {
     if (buildCls.kind === 'preprod_deploy') {
       if (cbStatus.corrupt) {
         return deny(
-          `【大师工坊门禁拦截 · 熔断文件损坏】.audit/gate-circuit-breaker.json 损坏或签名失效 (${cbStatus.corruptReason || 'CORRUPT'})，禁止执行任何部署操作！`,
-          { rule: 'CIRCUIT_BREAKER_CORRUPT' },
+          `【熔断文件损坏】gate-circuit-breaker.json 失效 (${cbStatus.corruptReason || 'CORRUPT'})，禁部署。`,
+          {
+            rule: 'CIRCUIT_BREAKER_CORRUPT',
+          },
         );
       }
       appendDecisionTsv(ws, {
         agent: 'studio-delivery-gate',
         task: 'pre-tool:preprod-deploy',
-        decision: `放行预发/热备部署 (${(buildCls.platforms || []).join(',') || 'server'})`,
+        decision: `放行预发部署 (${(buildCls.platforms || []).join(',') || 'server'})`,
         verificationCmd: cmd,
         result: 'ALLOW_PREPROD_DEPLOY',
       });
@@ -755,19 +844,16 @@ export function evaluatePreToolGate(payload) {
         });
         if (!bp.allowed) {
           if (bp.code === 'MISSING_FULL_ACCEPT_ROBOT')
-            return deny(
-              `【大师工坊门禁拦截 · MISSING_FULL_ACCEPT_ROBOT】${bp.reason}！严禁在缺少有效全功能检测机器人的情况下执行正式构建/发版。`,
-              { rule: bp.code },
-            );
-          return deny(
-            `【大师工坊门禁拦截 · 熔断红灯未解除】上轮门禁触发熔断，严禁执行正式发版！（${bp.reason}）请先逐项补齐验收并通过全绿 Stop 终审。`,
-            { rule: 'CIRCUIT_BREAKER_BLOCKS_FORMAL_RELEASE', code: bp.code },
-          );
+            return deny(`【MISSING_FULL_ACCEPT_ROBOT】${bp.reason}，禁正式构建/发版。`, { rule: bp.code });
+          return deny(`【熔断红灯未解除】禁正式发版 (${bp.reason})，请补齐验收过 Stop 终审。`, {
+            rule: 'CIRCUIT_BREAKER_BLOCKS_FORMAL_RELEASE',
+            code: bp.code,
+          });
         }
         appendDecisionTsv(ws, {
           agent: 'studio-delivery-gate',
           task: 'pre-tool:cb-server-layered-unblock',
-          decision: `熔断期纯 server 单端分层放行 (${bp.targetKey})`,
+          decision: `熔断期 server 单端分层放行 (${bp.targetKey})`,
           verificationCmd: cmd,
           result: 'ALLOW_LAYERED_SERVER',
         });
@@ -775,21 +861,19 @@ export function evaluatePreToolGate(payload) {
         const relPlats = resolveFormalReleaseTargetPlatforms(buildCls, ws, profile, state, fp, realPlats);
         const r = resolveProjectRobotReadiness(ws, profile, relPlats, realPlats);
         if (r.status === 'MISSING_ROBOT')
-          return deny(
-            `【大师工坊门禁拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！严禁在缺少有效全功能检测机器人的情况下执行正式构建/发版。请先建设全自动检测机器人并登记至 .agents/studio-project.json 后再跑通验收！`,
-            { rule: 'MISSING_FULL_ACCEPT_ROBOT' },
-          );
+          return deny(`【MISSING_FULL_ACCEPT_ROBOT】${r.reason}，请先登记并跑通全功能验收机器人。`, {
+            rule: 'MISSING_FULL_ACCEPT_ROBOT',
+          });
         for (const tgt of r.targets) {
           const p = checkProof(tgt.key, tgt.platform);
           if (!p.ok) {
             const pa = tgt.platform ? ` --platform ${tgt.platform}` : '';
             const hint = buildCls.strictNoOverride
-              ? `此为硬正式发版命令（\`STUDIO_TEST_BUILD=1\` 不可绕过），必须先经 \`--run-verified --scope full-accept${pa}\` 跑通全功能验收机器人全部通过后再发版。`
-              : `双路出口：① 测试/候选包请加 \`--test\`/\`--debug\` 或前置 \`STUDIO_TEST_BUILD=1\`；② 正式发版须先经 \`--run-verified --scope full-accept${pa}\` 跑通 100% 全绿！`;
-            return deny(
-              `【大师工坊门禁拦截 · 未过全功能验收机器人禁止发布正式版】必须先由 AI 完整跑通本项目全功能验收机器人（${tgt.suites.join(' / ')}）并达到 100% 全绿（当前状态: ${p.reason}）！${hint}`,
-              { rule: 'FORMAL_RELEASE_BEFORE_FULL_ACCEPT_ROBOT' },
-            );
+              ? `硬正式发版（STUDIO_TEST_BUILD=1 不可绕过），须先 --run-verified --scope full-accept${pa} 全绿。`
+              : `测试包加 --test/--debug 或 STUDIO_TEST_BUILD=1；正式发版须先 --run-verified --scope full-accept${pa} 全绿。`;
+            return deny(`【未过全功能验收机器人禁发正式版】须先跑通 ${tgt.suites.join(' / ')} (${p.reason})。${hint}`, {
+              rule: 'FORMAL_RELEASE_BEFORE_FULL_ACCEPT_ROBOT',
+            });
           }
         }
       }
@@ -802,42 +886,33 @@ export function evaluatePreToolGate(payload) {
       !isGitPushDryRun(cmd)
     ) {
       const remoteTrust = detectRemoteTrustProfile(ws, profile);
-      const cachedPerm = remoteTrust.remoteCiEnforced ? readCachedRemoteTokenTrust(ws, remoteTrust) : null;
-      const remoteTrustVerifiedSafe = !(cachedPerm && cachedPerm.checked && !cachedPerm.ok);
-      if (
-        remoteTrust.remoteCiEnforced &&
-        remoteTrustVerifiedSafe &&
-        buildCls.gitPushOrRelease.rule === 'CIRCUIT_BREAKER_BLOCKS_GIT_PUSH'
-      ) {
+      const remoteEval = evaluateVerifiedRemoteCiEnforcement(ws, remoteTrust);
+      if (remoteEval.enforced && buildCls.gitPushOrRelease.rule === 'CIRCUIT_BREAKER_BLOCKS_GIT_PUSH') {
         appendDecisionTsv(ws, {
           agent: 'studio-delivery-gate',
           task: 'pre-tool:remote-ci-push-advisory',
-          decision: `远端已启用分支保护 + CI (${remoteTrust.remoteHost || 'remote'})，本地推送检查降级为提示并交由服务端 CI 最终裁决`,
+          decision: `远端分支保护+CI已验证 (${remoteTrust.remoteHost || 'remote'})，推送交服务端裁决`,
           verificationCmd: cmd,
           result: 'ALLOW_REMOTE_CI_ENFORCED',
         });
       } else {
-        if (remoteTrust.remoteCiEnforced && !remoteTrustVerifiedSafe) {
-          appendDecisionTsv(ws, {
-            agent: 'studio-delivery-gate',
-            task: 'pre-tool:remote-ci-downgrade-refused',
-            decision: '本地缓存已知远端分支保护未开启或令牌具备 admin 权限，拒绝降级放行并回退本地推送门禁校验',
-            verificationCmd: cmd,
-            result: 'FALLBACK_LOCAL_PUSH_GATE',
-          });
-        }
         ensureCrossSessionReconciled();
         const fp = getFp();
+        if (fp.ok === false || !fp.productCodeDigest) {
+          return deny(
+            `【FINGERPRINT_UNAVAILABLE_DRIFT】无法获取源码指纹 (${fp.error || 'NULL_DIGEST'})，按漂移禁止 git push / 发版。`,
+            { rule: 'GIT_FINGERPRINT_UNAVAILABLE_DRIFT' },
+          );
+        }
         if ((state.codeMutatedAt || 0) > 0 || (fp.codeChangedFiles || []).length > 0) {
           const realPlats = getRealPlats();
           const trackDec = resolveDeliveryTrack({ root: ws, profile, state, fp, triggerCmd: cmd });
           const pushPlats = trackDec.targetPlatforms;
           const r = resolveProjectRobotReadiness(ws, profile, pushPlats, realPlats);
           if (r.status === 'MISSING_ROBOT') {
-            return deny(
-              `【大师工坊门禁拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！存在未验收的产品代码变更，严禁在缺少有效全功能检测机器人的情况下推送代码或打正式标签。请先建设并登记全自动验收机器人！`,
-              { rule: 'MISSING_FULL_ACCEPT_ROBOT' },
-            );
+            return deny(`【MISSING_FULL_ACCEPT_ROBOT】${r.reason}，存在代码变更禁推送或打标签。`, {
+              rule: 'MISSING_FULL_ACCEPT_ROBOT',
+            });
           }
           const missing = [];
           for (const tgt of r.targets) {
@@ -847,13 +922,13 @@ export function evaluatePreToolGate(payload) {
               const pa = tgt.platform ? ` --platform ${tgt.platform}` : '';
               const why = p.ok ? `RECEIPT_LEGACY_SCHEMA(${p.doc?.schema || 'unknown'})` : p.reason;
               missing.push(
-                `${tgt.platform || tgt.key} (${why}) → \`--run-verified --scope full-accept${pa} --project "${ws}" -- ${tgt.suites[0]}\``,
+                `${tgt.platform || tgt.key}(${why}) -> --run-verified --scope full-accept${pa} -- ${tgt.suites[0]}`,
               );
             }
           }
           if (missing.length > 0) {
             return deny(
-              `【大师工坊门禁拦截 · Release 档全端验收未齐禁止 git push】存在未闭环的产品代码改动（受影响端: ${(pushPlats.length > 0 ? pushPlats : ['all']).join(', ')}），缺失或过期 schema:5 回执：${missing.join('；')}！请先跑通全部受影响端全功能验收机器人后再推送。`,
+              `【Release 全端验收未齐禁 git push】受影响端 ${(pushPlats.length > 0 ? pushPlats : ['all']).join(',')} 缺 schema:5 回执：${missing.join('；')}`,
               { rule: 'GIT_PUSH_BEFORE_FULL_ACCEPT_ROBOT', missingPlatforms: missing },
             );
           }
@@ -865,30 +940,27 @@ export function evaluatePreToolGate(payload) {
       ensureCrossSessionReconciled();
       if (ensureDesktopBaseline(state)) dirty = true;
       if (cbTripped)
-        return deny(
-          '【大师工坊门禁拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁向桌面复制交付测试版！',
-          { rule: 'CIRCUIT_BREAKER_BLOCKS_DESKTOP_COPY' },
-        );
+        return deny('【熔断红灯未解除】禁向桌面复制交付测试版。', { rule: 'CIRCUIT_BREAKER_BLOCKS_DESKTOP_COPY' });
       const fp = getFp();
       const realPlats = getRealPlats();
+      const fpUnavailable = fp.ok === false || !fp.productCodeDigest;
       const hasDrift = Boolean(
-        fp.productCodeDigest && state.baselineTreeDigest && fp.productCodeDigest !== state.baselineTreeDigest,
+        fpUnavailable ||
+        (fp.productCodeDigest && state.baselineTreeDigest && fp.productCodeDigest !== state.baselineTreeDigest),
       );
       const cp = detectPlatformFromText(cmd);
       const targetPlat = cp.includes('android') && !cp.includes('desktop') ? 'android' : 'desktop';
       if (isCodeProject(ws)) {
         const r = resolveProjectRobotReadiness(ws, profile, [targetPlat], realPlats);
         if (r.status === 'MISSING_ROBOT')
-          return deny(
-            `【大师工坊门禁拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！严禁在缺少全功能检测机器人的情况下向桌面投放可执行产物。`,
-            { rule: 'MISSING_FULL_ACCEPT_ROBOT' },
-          );
+          return deny(`【MISSING_FULL_ACCEPT_ROBOT】${r.reason}，禁向桌面投放产物。`, {
+            rule: 'MISSING_FULL_ACCEPT_ROBOT',
+          });
       }
       if (state.lastRuntimeVerifyFailed)
-        return deny(
-          `【大师工坊门禁拦截】上一次真机/运行态验证已失败（${state.lastRuntimeVerifyFailure || '命令报错'}），严禁把可执行产物复制到桌面交付！`,
-          { rule: 'DESKTOP_COPY_AFTER_VERIFY_FAIL' },
-        );
+        return deny(`【拦截】上次真机验证失败 (${state.lastRuntimeVerifyFailure || '报错'})，禁投放桌面。`, {
+          rule: 'DESKTOP_COPY_AFTER_VERIFY_FAIL',
+        });
       if (
         getRequiredFreshSince(state, targetPlat) > 0 ||
         hasDrift ||
@@ -897,13 +969,13 @@ export function evaluatePreToolGate(payload) {
         const dp = checkProof(targetPlat);
         if (!dp.ok)
           return deny(
-            `【大师工坊门禁拦截】禁止将未经本轮最终构建后真机验证的 ${targetPlat} 产物复制到桌面（原因: ${dp.reason}）！请先用 \`node "${join(GEMINI_CONFIG_DIR, 'tools', 'studio-delivery-gate-hook.mjs')}" --run-verified --platform ${targetPlat} --project "${ws}" --artifact "<产物路径>" -- <真机探针命令>\` 实测通过后再投放桌面。`,
+            `【拦截】${targetPlat} 产物未经本轮真机验证 (${dp.reason})，请先 --run-verified --platform ${targetPlat} 实测通过再投放桌面。`,
             { rule: 'DESKTOP_COPY_BEFORE_RUNTIME_VERIFY' },
           );
         for (const tgt of resolveProjectRobotReadiness(ws, profile, [targetPlat], realPlats).targets) {
           if (!checkProof(tgt.key, tgt.platform).ok)
             return deny(
-              `【大师工坊门禁拦截 · 严禁跳过全功能测试机器人】本项目已内置全功能自动验收套件（${tgt.suites.join(' / ')}），请先通过 \`--run-verified --scope full-accept\` 跑通 100% 全绿后再投放桌面！`,
+              `【禁跳全功能机器人】请先 --run-verified --scope full-accept 跑通 ${tgt.suites.join(' / ')} 再投放桌面。`,
               { rule: 'DESKTOP_COPY_BEFORE_FULL_ACCEPT_ROBOT' },
             );
         }
@@ -915,30 +987,28 @@ export function evaluatePreToolGate(payload) {
     if (live.hit) {
       ensureCrossSessionReconciled();
       if (cbTripped)
-        return deny(
-          `【大师工坊门禁拦截 · 熔断红灯未解除】存在未闭环熔断（.audit/gate-circuit-breaker.json），严禁执行本机/真机装机部署 (${live.kind})！`,
-          { rule: 'CIRCUIT_BREAKER_BLOCKS_LIVE_INSTALL' },
-        );
+        return deny(`【熔断红灯未解除】禁装机部署 (${live.kind})。`, { rule: 'CIRCUIT_BREAKER_BLOCKS_LIVE_INSTALL' });
       const targetPlats = live.platforms.length > 0 ? live.platforms : ['desktop'];
       if (isCodeProject(ws)) {
         const realPlats = getRealPlats();
         const r = resolveProjectRobotReadiness(ws, profile, targetPlats, realPlats);
         if (r.status === 'MISSING_ROBOT')
-          return deny(
-            `【大师工坊门禁拦截 · MISSING_FULL_ACCEPT_ROBOT】${r.reason}！严禁在缺少全功能检测机器人的情况下执行安装部署 (${live.kind})。`,
-            { rule: 'MISSING_FULL_ACCEPT_ROBOT' },
-          );
+          return deny(`【MISSING_FULL_ACCEPT_ROBOT】${r.reason}，禁装机部署 (${live.kind})。`, {
+            rule: 'MISSING_FULL_ACCEPT_ROBOT',
+          });
         if (state.lastRuntimeVerifyFailed)
           return deny(
-            `【大师工坊门禁拦截】上一次真机/运行态验证已失败（${state.lastRuntimeVerifyFailure || '命令报错'}），严禁执行安装部署 (${live.kind})！`,
-            { rule: 'LIVE_INSTALL_AFTER_VERIFY_FAIL' },
+            `【拦截】上次验证失败 (${state.lastRuntimeVerifyFailure || '报错'})，禁装机部署 (${live.kind})。`,
+            {
+              rule: 'LIVE_INSTALL_AFTER_VERIFY_FAIL',
+            },
           );
         for (const tgt of r.targets) {
           const p = checkProof(tgt.key, tgt.platform);
           if (!p.ok) {
             const pa = tgt.platform ? ` --platform ${tgt.platform}` : '';
             return deny(
-              `【大师工坊门禁拦截 · 未过全功能验收机器人禁止装机部署】执行 ${live.kind} (${live.detail || ''}) 前必须先通过 \`--run-verified --scope full-accept${pa}\` 跑通本项目全功能验收机器人（${tgt.suites.join(' / ')}）并取得 100% 全绿（当前状态: ${p.reason}）！`,
+              `【未过全功能验收禁止装机部署】${live.kind}(${live.detail || ''}) 前须先 --run-verified --scope full-accept${pa} 跑通 ${tgt.suites.join(' / ')} (${p.reason})。`,
               { rule: 'LIVE_INSTALL_BEFORE_FULL_ACCEPT_ROBOT' },
             );
           }
@@ -951,12 +1021,20 @@ export function evaluatePreToolGate(payload) {
       commandMatchesFullAcceptSuite(cmd, getSuiteInfo().all, null, ws) ||
       /studio-delivery-gate-hook\.mjs[^\r\n]*--run-verified/i.test(cmd)
     ) {
-      state.activeVerifyRun = { startedAt: Date.now(), cmd: cmd.slice(0, 200) };
+      state.activeVerifyRun = { startedAt: Date.now(), cmd: cmd.slice(0, 200), convId: convId || null };
+      dirty = true;
+    }
+    if (isDesktopDeliveryCommand(cmd) || buildCls.isDesktopDelivery || DESKTOP_CMD_HINT_RE.test(cmd)) {
+      if (ensureDesktopBaseline(state)) dirty = true;
+      state.pendingDesktopPreSnapshot = {
+        convId: convId || null,
+        at: Date.now(),
+        files: captureDesktopExecutablesMap(),
+      };
       dirty = true;
     }
   }
   if (existsSync(join(ws, '.audit')) || existsSync(join(ws, '.agents', 'studio-project.json'))) {
-    if (ensureDesktopBaseline(state)) dirty = true;
     state.preToolGovernanceSnapshot = { at: Date.now(), files: captureGovernanceCoreMap(ws) };
     dirty = true;
   }

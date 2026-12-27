@@ -94,7 +94,7 @@ test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻�
       });
     }
   }
-  assert.ok(totalGzip <= 320 * 1024, `微内核 gzip 体积 ${totalGzip}B 超出 320KB 预算`);
+  assert.ok(totalGzip <= 296000, `微内核 gzip 体积 ${totalGzip}B 超出收紧预算 296,000B (<=290KB 且 <=实际+5%)`);
   assert.deepEqual(walls, [], `存在压行超长单行墙: ${walls.join(', ')}`);
 
   const agentsMd = readFileSync(join(PLUGIN_ROOT, 'rules', 'AGENTS.md'), 'utf8');
@@ -202,7 +202,7 @@ test('S5-2: P1-5 指纹分类（src/automation、src/build、src/dist 归产品�
   }
 });
 
-test('S5-3: P1-16 studio-engine.mjs gc 清理过期任务产物、孤儿 receipt-reports 与超大日志并保活引用', () => {
+test('S5-3: P1-16 studio-engine.mjs gc 清理过期任务产物、孤儿 receipt-reports 与超大日志并保活引用', async () => {
   const sb = mkdtempSync(join(tmpdir(), 's5-gc-'));
   try {
     const ws = join(sb, 'proj');
@@ -255,6 +255,15 @@ test('S5-3: P1-16 studio-engine.mjs gc 清理过期任务产物、孤儿 receipt
     utimesSync(liveSnapFile, oldTime, oldTime);
 
     const gcEnv = { ...process.env, STUDIO_GATE_STATE_DIR: snapDir };
+    const prevEnvSnapDir = process.env.STUDIO_GATE_STATE_DIR;
+    process.env.STUDIO_GATE_STATE_DIR = snapDir;
+    try {
+      const snapMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'audit-snapshot.mjs')).href);
+      snapMod.recordTrustedProtectedSnapshot(ws);
+    } finally {
+      if (prevEnvSnapDir === undefined) delete process.env.STUDIO_GATE_STATE_DIR;
+      else process.env.STUDIO_GATE_STATE_DIR = prevEnvSnapDir;
+    }
     const dryRes = spawnSync(process.execPath, [ENGINE_CLI, 'gc', '--project', ws, '--dry-run', '--include-rework'], {
       encoding: 'utf8',
       windowsHide: true,
@@ -753,6 +762,7 @@ test('S5-7: Major-1 单进程 PreToolUse 防空壳绕过 + Nit-2 HIGH_RISK_RAW_R
       utimesSync(p, t, t);
     }
     const snapMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'audit-snapshot.mjs')).href);
+    snapMod.recordTrustedProtectedSnapshot(gcWs);
     const gcRes = snapMod.runAuditGarbageCollection({ workspaceDir: gcWs, keepRecentTasks: 0, retentionDays: 365 });
     assert.equal(gcRes.removedCount, 2, `Nit-3: keepRecentTasks=0 应按 Math.max(1, 0)=1 仅留 1 个最新任务而非误退回 4，实际删除=${gcRes.removedCount}`);
   } finally {

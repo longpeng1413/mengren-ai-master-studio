@@ -25,6 +25,7 @@ import {
   sha256File,
 } from './fs-safety.mjs';
 import { patchTrustedProtectedSnapshot, writeProtectedAuditFile } from './audit-snapshot.mjs';
+import { writeSignedVerifyPassFile } from './receipt.mjs';
 import { detectPlatformsFromPath, detectProjectRealPlatforms } from './surface.mjs';
 import {
   collectProjectSourceHashes,
@@ -42,11 +43,7 @@ const CP_DONE_RE = /^(?:completed|done|delivered|closed|finished)$/i;
 const CP_EMPTY_NEXT_RE = /^(?:none|null|n\/a|无|已完成|无需续跑|done|completed)$/i;
 const DATA_EXT_RE = /\.(?:json|jsonl|txt|csv|tsv|md|xml|yaml|yml|html|out|log)$/i;
 const SCRIPT_EXT_RE = /\.(?:mjs|cjs|js|ts|py)$/i;
-const PRIVATE_ABS_RES = [
-  /(?:^|\/)mengren\/private(?:\/|$)/i,
-  /(?:^|\/)private-signing(?:\/|$)/i,
-  /(?:^|\/)(?:\.ssh|\.gnupg)(?:\/|$)/i,
-];
+const PRIVATE_ABS_RES = [/(?:^|\/)private-signing(?:\/|$)/i, /(?:^|\/)(?:\.ssh|\.gnupg)(?:\/|$)/i];
 const ENTRY_STOP = new Set([
   'and',
   'or',
@@ -139,11 +136,11 @@ const isPlaceholder = (t) =>
   );
 
 const HARD_READONLY_DIRECTIVE_RE =
-  /(?:先别动手|先不要动手|先别改|暂不修改|暂时不改|暂时不要写|先不写代码|不写代码|不要写代码|别写代码|不碰代码|不动代码|(?:禁止|不得|不要|别|勿)\s*(?:修改|改动|改|动|写)\s*(?:任何)?(?:代码|文件|源码)|任何文件都不要动|不要动任何文件|别动任何文件|\baudit\s+only\b|\binvestigate\s+only\b|\bdo\s+not\s+(?:edit|modify|change|touch|write)\s+(?:any\s+)?(?:code|files?|source)\b)/i;
+  /(?:先别动手|先不要动手|先别改|暂不修改|暂时不改|暂时不要写|先不写代码|不写代码|不要写代码|别写代码|不碰代码(?!风格|格式|排版|样式|注释|命名)|不动代码(?!风格|格式|排版|样式|注释|命名)|(?:禁止|不得|不要|别|勿)\s*(?:修改|改动|改|动|写)\s*(?:任何)?(?:代码(?!风格|格式|排版|样式|注释|命名)|文件|源码)|任何文件都不要动|不要动任何文件|别动任何文件|\baudit\s+only\b|\binvestigate\s+only\b|\bdo\s+not\s+(?:edit|modify|change|touch|write)\s+(?:any\s+)?(?:code|files?|source)\b)/i;
 const READONLY_DOMAIN_NOUN_RE =
   /(?:只读(?:模式|状态|属性|字段|权限|视图|接口|副本|缓存|挂载|连接|查询|账号|角色|配置|文件|表|库|流|设计官|审计官|检查|命令)|无副作用|零副作用|纯函数|\bside-effect-free\b)/gi;
 const SCOPED_NO_TOUCH_RE =
-  /(?:别动|不要动|不得改动|不要改动|不改动|禁止修改|不得修改|不要改|别改|不修改|不要修改|勿改|勿动)\s*(?:原笔记|原件|原文件|原数据|原来的数据|原有数据|用户数据|原文档|源文件|原配置|既有接口|原有接口|旧接口|其他平台|其它平台|历史数据|已有数据|生产数据|其他模块|其它模块|其他文件|其它文件|外部仓库|线上数据)/gi;
+  /(?:别动|不要动|不得改动|不要改动|不改动|禁止修改|不得修改|不要改|别改|不修改|不要修改|勿改|勿动)\s*(?:原笔记|原件|原文件|原数据|原来的数据|原有数据|用户数据|原文档|源文件|原配置|既有接口|原有接口|旧接口|其他平台|其它平台|历史数据|已有数据|生产数据|其他模块|其它模块|其他文件|其它文件|外部仓库|线上数据|代码风格|代码格式|原有风格|原有格式|格式|排版|样式|命名|注释|其余部分)/gi;
 const WRITE_ACTION_VERB_RE =
   /(?:修复|修一下|修好|改好|改一下|改掉|修改|根治|解决|改造|重构|实现|新增|添加|补充|补齐|开发|编写|重写|升级|优化|调整|拆分|合并|迁移|接入|固化|落地|删除|移除|清理|\b(?:fix|implement|refactor|add|create|update|upgrade|rewrite|migrate|remove|build)\b)/i;
 const NEGATED_WRITE_CLAUSE_RE =
@@ -153,6 +150,9 @@ const SOFT_READONLY_RE =
   /(?:只审核|只审查|仅审核|仅审查|只审|只查|只排查|仅排查|只定位|仅定位|只看|只找原因|只分析|只诊断|只评估|只读|\bread-?only\b|别改|不要改|别动|不要动|勿改|勿动|不修改|不要修改|禁止修改|不得修改|不改动|不要改动|\bdo\s+not\s+(?:edit|modify|change|touch)\b)/i;
 const CHITCHAT_CLAUSE_RE =
   /^(?:慢慢来|别着急|不着急|不用急|别急|辛苦了|辛苦|谢谢你?|感谢|多谢|麻烦了|麻烦你了?|拜托了?|加油|太棒了|好的|好吧|行吧|可以的|没问题|有劳了?|请耐心|注意休息|先这样|就这样吧?|不急|thanks?|thank\s+you|no\s+rush|take\s+your\s+time|please)$/i;
+const NON_REQ_BOUNDARY_CLAUSE_RE =
+  /^(?:(?:最大|最小|最多|最少|不超过|不少于|上限|下限|限制(?:在|为)?)\s*\d+(?:\.\d+)?\s*(?:[KMGT]?i?B|ms|s|秒|分钟|小时|个|条|次|行|px|%)?|(?:不要动|别动|不要改|别改|不动|不改|不得改动|不要改动|不影响)\s*(?:其他|其它)?(?:模块|代码风格|风格|格式|排版|注释|其余部分|别处))$/i;
+const CASUAL_SLOW_PHRASE_RE = /(?:慢慢来|慢慢看|慢慢做|慢慢聊|慢慢查|慢慢排查|慢慢弄)/g;
 
 export function detectReadOnlyConstraint(plainRequest) {
   const t = String(plainRequest || '').trim();
@@ -181,7 +181,11 @@ export function selectPlaybookRoute(plainRequest) {
   const t = String(plainRequest || '').trim();
   if (detectReadOnlyConstraint(t)) return 'read-only-investigation';
   if (/回滚|撤回版本|暂停运行|紧急停止|rollback/i.test(t)) return 'safe-pause-or-rollback';
-  if (/卡顿|慢|提速|延迟|内存|性能|benchmark|perf/i.test(t)) return 'perf-hillclimb';
+  const tPerf = t.replace(CASUAL_SLOW_PHRASE_RE, '');
+  if (
+    /卡顿|变慢|很慢|太慢|过慢|响应慢|加载慢|启动慢|速度慢|执行慢|运行慢|提速|延迟|内存|性能|benchmark|perf/i.test(tPerf)
+  )
+    return 'perf-hillclimb';
   if (/报错|出错|修复|修一下|故障|不对|异常|失败|崩溃|出来了两份|重复导出|又出来了|复发|bug|error|fail/i.test(t))
     return 'scientific-bugfix';
   if (/重构|拆分|清理架构|refactor/i.test(t)) return 'behavior-preserving-refactor';
@@ -720,7 +724,9 @@ export function extractVerifiableRequirements(
     (seg) =>
       !/^(?:只排查原因|暂时不要写代码|先看看问题出在哪|先别动手|只找原因|任何文件都不要动|禁止修改代码|先不要改代码|继续上次任务)$/i.test(
         seg,
-      ) && !CHITCHAT_CLAUSE_RE.test(seg.trim()),
+      ) &&
+      !CHITCHAT_CLAUSE_RE.test(seg.trim()) &&
+      !NON_REQ_BOUNDARY_CLAUSE_RE.test(seg.trim()),
   );
   const isHeader = (s) => {
     if (
@@ -865,19 +871,16 @@ export function analyzeRequirementClauseSemantics(req) {
 }
 
 function buildExamples(route, platforms, reqs) {
+  const isRo = route === 'read-only-investigation';
   const pos = [
-    route === 'read-only-investigation'
-      ? `只读分析「${platforms.join(' / ')}」且源码零修改`
-      : `在「${platforms.join(' / ')}」验证合法输入产出预期结果`,
+    isRo ? `只读分析(${platforms.join('/')})且源码零改动` : `在(${platforms.join('/')})验证合法输入产出预期`,
   ];
-  const neg = [
-    route === 'read-only-investigation' ? '禁止修改原项目任何文件' : '非法、空值或越界输入被安全拦截且原数据零损坏',
-  ];
-  for (const r of reqs)
-    if (r.kind !== 'read_only_investigation') {
-      pos.push(`正例（${r.id}）：验证「${r.clause}」`);
-      if (r.kind !== 'functional_goal') neg.push(`反例（${r.id}）：拦截违反「${r.clause}」或纯空白/重复输入`);
-    }
+  const neg = [isRo ? '禁止修改原项目任何文件' : '非法或空值输入被安全拦截且原数据零损坏'];
+  for (const r of reqs) {
+    if (r.kind === 'read_only_investigation') continue;
+    pos.push(`正例(${r.id})：${r.clause}`);
+    if (r.kind !== 'functional_goal') neg.push(`反例(${r.id})：拦截违反「${r.clause}」`);
+  }
   return { positive: pos, negative: neg };
 }
 
@@ -918,12 +921,16 @@ function supersedeVerifyPasses(dirs, taskId, nextRev, nowIso, prevHashes = []) {
     const sha = sha256File(vp);
     if (sha && !hashes.includes(sha)) hashes.push(sha);
     try {
-      writeProtectedAuditFile(resolveSnapRootFromAuditDir(d), vp, {
-        ...JSON.parse(readFileSync(vp, 'utf8')),
-        supersededByContractRevision: nextRev,
-        supersededAt: nowIso,
-        validForCurrentContract: false,
-      });
+      writeSignedVerifyPassFile(
+        vp,
+        {
+          ...JSON.parse(readFileSync(vp, 'utf8')),
+          supersededByContractRevision: nextRev,
+          supersededAt: nowIso,
+          validForCurrentContract: false,
+        },
+        resolveSnapRootFromAuditDir(d),
+      );
     } catch {}
   }
   return hashes;
@@ -976,10 +983,10 @@ export function generateOnePageContract({
   const reqs = extractVerifiableRequirements(reqText, route, resolvedPlats, declaredEps, declaredOuts);
   const ex = buildExamples(route, resolvedPlats, reqs);
   const defForb = [
-    '只补内部健壮性，未经明确要求或外部平台/场所强制，不得擅自增设用户操作、确认步骤、模式、策略、参数、开关或固定等待',
-    '未经授权不得连接或发布生产环境',
-    '不得破坏用户既有数据或其他并发窗口改动',
-    '不得跳过失败检查（SKIP/TODO）或伪造通过证据',
+    '仅补内部健壮性，未经明确要求不得擅自增设用户操作、开关或固定等待',
+    '未经授权禁止操作或发布生产环境',
+    '禁止破坏既有数据或并发窗口改动',
+    '禁止跳过失败检查（SKIP/TODO）或伪造证据',
   ];
   const baseForb = [
     ...new Set([
@@ -988,7 +995,7 @@ export function generateOnePageContract({
     ]),
   ];
   if (readOnly && !baseForb.some((x) => /只读审计约束/.test(x)))
-    baseForb.unshift('只读审计约束：禁止修改、重命名或删除任何被审源码文件');
+    baseForb.unshift('只读审计约束：禁止修改或删除任何被审源码');
   const snapBefore = collectProjectSourceHashes(root);
   const auditDir = resolveStudioAuditDir(root, readOnly);
   const nowIso = new Date().toISOString();

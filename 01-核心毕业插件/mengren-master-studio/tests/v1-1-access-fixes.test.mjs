@@ -174,7 +174,7 @@ test('Fix 1: trusted path exclusion blocks private dirs, Junction bypass, and pr
   const junctionToPrivate = join(proj, 'src', 'link-to-private');
   const junctionToOutside = join(proj, 'src', 'link-outside');
   try {
-    writeText(proj, 'mengren/private/key.txt', 'NON_SECRET_PLACEHOLDER_SHURUFA');
+    writeText(proj, 'custom-private/key.txt', 'NON_SECRET_PLACEHOLDER_SHURUFA');
     writeText(proj, 'private-signing/cert.txt', 'NON_SECRET_PLACEHOLDER_KUAICHUAN');
     writeText(proj, 'secrets/api.txt', 'NON_SECRET_PLACEHOLDER_SECRET');
     writeText(proj, 'custom-vault/vault.txt', 'NON_SECRET_PLACEHOLDER_VAULT');
@@ -190,7 +190,7 @@ test('Fix 1: trusted path exclusion blocks private dirs, Junction bypass, and pr
         {
           projectName: 'synthetic-proj',
           excludedSensitivePaths: [
-            'mengren/private',
+            'custom-private',
             'private-signing',
             'custom-vault',
             'src',
@@ -204,11 +204,12 @@ test('Fix 1: trusted path exclusion blocks private dirs, Junction bypass, and pr
       ),
     );
 
-    symlinkSync(join(proj, 'mengren', 'private'), junctionToPrivate, 'junction');
+    symlinkSync(join(proj, 'custom-private'), junctionToPrivate, 'junction');
     symlinkSync(outsideSecret, junctionToOutside, 'junction');
 
     const policy = evaluatePathExclusionPolicy(proj);
     assert.ok(policy.acceptedProjectExclusions.includes('custom-vault'));
+    assert.ok(policy.acceptedProjectExclusions.includes('custom-private'));
     assert.ok(policy.rejectedProjectExclusions.some((r) => r.raw === 'src'));
     assert.ok(policy.rejectedProjectExclusions.some((r) => r.raw === 'src/app.mjs'));
     assert.ok(policy.rejectedProjectExclusions.some((r) => r.raw === '*'));
@@ -218,7 +219,7 @@ test('Fix 1: trusted path exclusion blocks private dirs, Junction bypass, and pr
     const keys = Object.keys(hashes);
     assert.ok(keys.includes('src/app.mjs'), 'normal business source must remain hashed');
     assert.ok(keys.includes('src/sample.txt'), 'normal regular file must remain hashed');
-    assert.ok(!keys.some((k) => k.includes('mengren/private')), 'mengren/private must be excluded');
+    assert.ok(!keys.some((k) => k.includes('custom-private')), 'configured custom-private must be excluded');
     assert.ok(!keys.some((k) => k.includes('private-signing')), 'private-signing must be excluded');
     assert.ok(!keys.some((k) => k.includes('secrets/')), 'secrets must be excluded');
     assert.ok(!keys.some((k) => k.includes('custom-vault/')), 'trusted custom-vault must be excluded');
@@ -237,7 +238,7 @@ test('Fix 1: trusted path exclusion blocks private dirs, Junction bypass, and pr
     const snapKeys = Object.keys(ffDoc.sourceSnapshot || {});
     assert.ok(snapKeys.includes('src/app.mjs'));
     assert.ok(snapKeys.includes('src/sample.txt'));
-    assert.ok(!snapKeys.some((k) => /mengren\/private|private-signing|secrets\/|custom-vault|link-to-private|link-outside/.test(k)));
+    assert.ok(!snapKeys.some((k) => /custom-private|private-signing|secrets\/|custom-vault|link-to-private|link-outside/.test(k)));
 
     const coord = join(base, 'coord');
     const lease = acquireStudioLease({ coordDir: coord, resource: 'fix1', owner: 'w1' }).lease;
@@ -251,7 +252,7 @@ test('Fix 1: trusted path exclusion blocks private dirs, Junction bypass, and pr
       nextStep: 'fix app',
     });
     const cpKeys = Object.keys(cp.record.fileHashes || {});
-    assert.ok(!cpKeys.some((k) => /mengren\/private|private-signing|secrets\/|custom-vault|link-to-private|link-outside/.test(k)));
+    assert.ok(!cpKeys.some((k) => /custom-private|private-signing|secrets\/|custom-vault|link-to-private|link-outside/.test(k)));
 
     writeText(proj, 'src/sample.txt', 'NORMAL_DATA_V2\n');
     const drift = verifyFrozenCandidateUnchanged(proj);
@@ -262,7 +263,7 @@ test('Fix 1: trusted path exclusion blocks private dirs, Junction bypass, and pr
     writeFileSync(bundleManifest, JSON.stringify({ files: { 'src/app.mjs': hashes['src/app.mjs'] } }), 'utf8');
     const bundleCheck = verifyDeliveryBundleIntegrity({ bundleDir: proj, manifestPath: bundleManifest });
     assert.equal(bundleCheck.ok, false);
-    assert.ok(bundleCheck.forbiddenFound.some((p) => p.includes('private-signing') || p.includes('mengren/private')));
+    assert.ok(bundleCheck.forbiddenFound.some((p) => p.includes('private-signing') || p.includes('secrets')));
     assert.ok(bundleCheck.symlinksFound.some((p) => p.includes('link-to-private')));
   } finally {
     try { rmSync(junctionToPrivate, { force: true }); } catch {}
@@ -702,7 +703,7 @@ test('Fix 3b: Python pytest and unittest handle pass/fail/all-skip/empty/py_comp
   }
 });
 
-test('Fix 3c: Flutter output parser handles real +2 pass, fail, skip, empty, JSON reporter, and flutter analyze rejection', () => {
+test('Fix 3c: Flutter output parser handles real +2 pass, fail, skip, empty, JSON reporter, and rejects wrapper fake runner (N7)', () => {
   const realSnippet = [
     '00:00 +0: loading L:/app/test/app_version_test.dart',
     '00:00 +0: Windows package exposes Chinese executable and matching firewall path',
@@ -710,8 +711,8 @@ test('Fix 3c: Flutter output parser handles real +2 pass, fail, skip, empty, JSO
     '00:00 +2: All tests passed!',
   ].join('\n');
   const passParsed = parseTestRunnerOutput({
-    cmd: 'powershell.exe',
-    args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\\scripts\\flutter.ps1', 'test', 'test/app_version_test.dart'],
+    cmd: 'flutter',
+    args: ['test', 'test/app_version_test.dart'],
     stdout: realSnippet,
     exitCode: 0,
   });
@@ -724,6 +725,15 @@ test('Fix 3c: Flutter output parser handles real +2 pass, fail, skip, empty, JSO
     'Windows package exposes Chinese executable and matching firewall path',
     'displayed versions match pubspec and Windows title',
   ]);
+
+  // N7: wrapper powershell script printing fake flutter stdout must NOT be classified as flutter runner
+  const wrapperFake = parseTestRunnerOutput({
+    cmd: 'powershell.exe',
+    args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\\scripts\\custom-wrapper.ps1', 'test', 'test/app_version_test.dart'],
+    stdout: realSnippet,
+    exitCode: 0,
+  });
+  assert.equal(wrapperFake.runnerKind, 'none');
 
   const skipParsed = parseTestRunnerOutput({
     cmd: 'flutter',
@@ -754,8 +764,8 @@ test('Fix 3c: Flutter output parser handles real +2 pass, fail, skip, empty, JSO
   assert.equal(emptyParsed.realPassedCount, 0);
 
   const analyzeParsed = parseTestRunnerOutput({
-    cmd: 'powershell.exe',
-    args: ['-File', '.\\scripts\\flutter.ps1', 'analyze'],
+    cmd: 'flutter',
+    args: ['analyze'],
     stdout: 'No issues found!\n',
     exitCode: 0,
   });
@@ -778,173 +788,6 @@ test('Fix 3c: Flutter output parser handles real +2 pass, fail, skip, empty, JSO
   assert.equal(jsonParsed.skipCount, 1);
   assert.deepEqual(jsonParsed.passedCases, ['version check passes']);
   assert.deepEqual(jsonParsed.skippedCases, ['skipped case']);
-
-  const base = makeTempDir('studio-fix3-flutter-');
-  const proj = join(base, 'fl-synthetic');
-  try {
-    writeText(proj, 'private-signing/dummy.jks', 'NON_SECRET_PLACEHOLDER');
-    writeText(proj, 'app/pubspec.yaml', 'name: fl_synthetic\nversion: 1.0.0\n');
-    writeText(proj, 'app/lib/version.dart', 'const appVersion = "0.9.0";\n');
-    writeText(proj, 'app/test/app_version_test.dart', "import '../lib/version.dart';\nvoid main() {\n  test('displayed version matches pubspec', () {\n    expect(appVersion, equals('1.0.0'));\n  });\n}\n");
-    writeText(
-      proj,
-      'scripts/flutter.ps1',
-      [
-        'param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Args)',
-        'if ($Args -contains "analyze") { Write-Output "No issues found!"; exit 0 }',
-        '$target = $Args[-1]',
-        '$verFile = Join-Path $PSScriptRoot "..\\app\\lib\\version.dart"',
-        '$testFile = Join-Path $PSScriptRoot ("..\\app\\" + $target)',
-        '$vText = Get-Content -Raw -LiteralPath $verFile',
-        '$tText = Get-Content -Raw -LiteralPath $testFile',
-        'Write-Output "00:00 +0: loading $target"',
-        'if ($tText -match "skip:\\s*true") { Write-Output "00:00 +0 ~1: displayed version matches pubspec (skipped)"; Write-Output "00:00 +0 ~1: All tests passed!"; exit 0 }',
-        'if ($tText -match "EMPTY_SUITE") { Write-Output "00:00 +0: No tests ran."; exit 0 }',
-        'Write-Output "00:00 +0: displayed version matches pubspec"',
-        'if ($vText -match "1\\.0\\.0") { Write-Output "00:00 +1: All tests passed!"; exit 0 }',
-        'Write-Output "00:00 +0 -1: displayed version matches pubspec [E]"',
-        'Write-Output "00:00 +0 -1: Some tests failed."',
-        'exit 1',
-      ].join('\n') + '\n',
-    );
-    const flArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\\scripts\\flutter.ps1', 'test', 'test/app_version_test.dart'];
-
-    generateOnePageContract({
-      projectDir: proj,
-      taskId: 'fl-fix-1',
-      plainRequest: '修复 appVersion 与 pubspec 版本不一致的问题',
-      platforms: ['windows-desktop'],
-    });
-
-    const flAnalyze = freezeAndVerifyCandidate({
-      projectDir: proj,
-      taskId: 'fl-fix-1',
-      verifyCmd: 'powershell.exe',
-      verifyArgs: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\\scripts\\flutter.ps1', 'analyze'],
-    });
-    assert.equal(flAnalyze.ok, false);
-    assert.equal(flAnalyze.code, 'VERIFY_SYNTAX_ONLY_NOT_ACCEPTED');
-
-    const flFirstFail = freezeAndVerifyCandidate({
-      projectDir: proj,
-      taskId: 'fl-fix-1',
-      verifyCmd: 'powershell.exe',
-      verifyArgs: flArgs,
-    });
-    assert.equal(flFirstFail.ok, false);
-    assert.equal(flFirstFail.code, 'VERIFY_FAILED');
-    const flFfDoc = JSON.parse(readFileSync(flFirstFail.firstFailurePreservedAt, 'utf8'));
-    assert.ok(!Object.keys(flFfDoc.sourceSnapshot || {}).some((k) => k.includes('private-signing')));
-
-    writeText(proj, 'app/lib/version.dart', 'const appVersion = "1.0.0";\n');
-    const flSynced = syncProjectRegressionGate({
-      projectDir: proj,
-      defectId: 'DEF-FL-1',
-      symptom: 'version.dart 未对齐 pubspec',
-      regressionTestRelPath: 'app/test/app_version_test.dart',
-      verifyCmd: 'powershell.exe',
-      verifyArgs: flArgs,
-    });
-    assert.equal(flSynced.ok, true);
-
-    const flPass = freezeAndVerifyCandidate({
-      projectDir: proj,
-      taskId: 'fl-fix-1',
-      verifyCmd: 'powershell.exe',
-      verifyArgs: flArgs,
-    });
-    assert.equal(flPass.ok, true, JSON.stringify(flPass));
-    assert.equal(flPass.testSummary.runnerKind, 'flutter');
-    assert.equal(flPass.testSummary.realPassedCount, 1);
-
-    const flLesson = backfillStudioLesson({
-      projectDir: proj,
-      taskId: 'fl-fix-1',
-      defectId: 'DEF-FL-1',
-      symptom: 'version.dart 未对齐 pubspec',
-      rootCause: '硬编码了旧版本 0.9.0',
-      regressionTestRelPath: 'app/test/app_version_test.dart',
-      firstFailureEvidenceRelPath: '.audit/first-failure-fl-fix-1.json',
-      fixPassEvidenceRelPath: '.audit/verify-pass-fl-fix-1.json',
-      regressionVerifyCmd: 'powershell.exe',
-      regressionVerifyArgs: flArgs,
-    });
-    assert.equal(flLesson.ok, true);
-    assert.equal(flLesson.item.counterfactualReintroduction.verified, true);
-
-    const flDeliv = evaluateTaskDelivery({ projectDir: proj, taskId: 'fl-fix-1' });
-    assert.equal(flDeliv.ok, true, JSON.stringify(flDeliv));
-
-    generateOnePageContract({
-      projectDir: proj,
-      taskId: 'fl-relapse-2',
-      plainRequest: '新增次级测试并确保旧版本缺陷不复发',
-      platforms: ['windows-desktop'],
-    });
-    writeText(proj, 'app/lib/version.dart', 'const appVersion = "0.9.0";\n');
-    writeText(proj, 'app/test/other_test.dart', "void main() { test('other', () {}); }\n");
-    const flRelapse = freezeAndVerifyCandidate({
-      projectDir: proj,
-      taskId: 'fl-relapse-2',
-      verifyCmd: 'powershell.exe',
-      verifyArgs: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\\scripts\\flutter.ps1', 'test', 'test/other_test.dart'],
-    });
-    assert.equal(flRelapse.ok, false);
-
-    const flUnrelProj = join(base, 'fl-unrelated');
-    writeText(flUnrelProj, 'app/pubspec.yaml', 'name: fl_unrel\nversion: 1.0.0\n');
-    writeText(flUnrelProj, 'app/lib/calc.dart', 'int cleanPrice(int v) => v == 100 ? 90 : v;\nint half(int v) => v ~/ 2;\n');
-    writeText(flUnrelProj, 'app/test/half_test.dart', "import '../lib/calc.dart';\nvoid main() {\n  test('half only', () {\n    expect(half(10), equals(5));\n  });\n}\n");
-    writeText(flUnrelProj, 'app/test/partial_test.dart', "import '../lib/calc.dart';\nvoid main() {\n  test('price 100 only', () {\n    expect(cleanPrice(100), equals(90));\n  });\n}\n");
-    writeText(
-      flUnrelProj,
-      'scripts/flutter.ps1',
-      [
-        'param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Args)',
-        '$target = $Args[-1]',
-        '$title = if ($target -match "half") { "half only" } else { "price 100 only" }',
-        'Write-Output "00:00 +0: loading $target"',
-        'Write-Output "00:00 +0: $title"',
-        'Write-Output "00:00 +1: All tests passed!"',
-        'exit 0',
-      ].join('\n') + '\n',
-    );
-    generateOnePageContract({
-      projectDir: flUnrelProj,
-      taskId: 'fl-unrel',
-      plainRequest: '修复 cleanPrice 未扣除 10% 税额的问题。输入 100 必须返回 90，输入 200 必须返回 180。',
-      platforms: ['windows-desktop'],
-    });
-    const flUnrelFreeze = freezeAndVerifyCandidate({
-      projectDir: flUnrelProj,
-      taskId: 'fl-unrel',
-      verifyCmd: 'powershell.exe',
-      verifyArgs: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\\scripts\\flutter.ps1', 'test', 'test/half_test.dart'],
-    });
-    assert.equal(flUnrelFreeze.ok, true);
-    const flUnrelDeliv = evaluateTaskDelivery({ projectDir: flUnrelProj, taskId: 'fl-unrel' });
-    assert.equal(flUnrelDeliv.ok, false);
-    assert.equal(flUnrelDeliv.code, 'DELIVERY_REQUIREMENT_UNVERIFIED');
-
-    generateOnePageContract({
-      projectDir: flUnrelProj,
-      taskId: 'fl-partial',
-      plainRequest: '修复 cleanPrice 未扣除 10% 税额的问题。输入 100 必须返回 90，输入 200 必须返回 180。',
-      platforms: ['windows-desktop'],
-    });
-    const flPartialFreeze = freezeAndVerifyCandidate({
-      projectDir: flUnrelProj,
-      taskId: 'fl-partial',
-      verifyCmd: 'powershell.exe',
-      verifyArgs: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\\scripts\\flutter.ps1', 'test', 'test/partial_test.dart'],
-    });
-    assert.equal(flPartialFreeze.ok, true);
-    const flPartialDeliv = evaluateTaskDelivery({ projectDir: flUnrelProj, taskId: 'fl-partial' });
-    assert.equal(flPartialDeliv.ok, false);
-    assert.equal(flPartialDeliv.code, 'DELIVERY_REQUIREMENT_UNVERIFIED');
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
 });
 
 test('Fix 6 (v1.4.0): studio-engine CLI supports --help, --project, --contract, and non-greedy bool flags', () => {

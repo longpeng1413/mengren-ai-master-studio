@@ -343,7 +343,11 @@ export function discoverManagedProjects(scanRoots = [], { maxDepth = 2 } = {}) {
         return;
       }
       if (info.hasStudioProfile || hasCodeContent(dir, info.entries, scopes)) {
-        record(dir, 'active_code_project', info.hasStudioProfile ? 'MANIFEST_WITH_STUDIO_PROFILE' : 'MANIFEST_WITH_SOURCE_CONTENT');
+        record(
+          dir,
+          'active_code_project',
+          info.hasStudioProfile ? 'MANIFEST_WITH_STUDIO_PROFILE' : 'MANIFEST_WITH_SOURCE_CONTENT',
+        );
         return;
       }
       record(dir, 'container_or_export_wrapper', 'MANIFEST_ONLY_WITHOUT_SOURCE');
@@ -414,7 +418,13 @@ function serializePreservedItem(item) {
 
 function verifyCustomFieldPreservation(before, afterProfile) {
   const missing = [];
-  for (const field of ['sensitiveBoundaries', 'releaseBoundaries', 'excludedSensitivePaths', 'allowedIgnoredTests', 'profiles']) {
+  for (const field of [
+    'sensitiveBoundaries',
+    'releaseBoundaries',
+    'excludedSensitivePaths',
+    'allowedIgnoredTests',
+    'profiles',
+  ]) {
     const beforeArr = Array.isArray(before[field]) ? before[field] : [];
     const afterArr = Array.isArray(afterProfile?.[field]) ? afterProfile[field] : [];
     const beforeKeys = new Set(beforeArr.map(serializePreservedItem));
@@ -488,7 +498,9 @@ function scanSuspiciousReceipts(projectDir, profile, classifyVerifyCommand) {
     }
     const coversAndroid =
       /android/i.test(ent.name) ||
-      String(doc.platform || '').toLowerCase().includes('android') ||
+      String(doc.platform || '')
+        .toLowerCase()
+        .includes('android') ||
       (Array.isArray(doc.coveredPlatforms) && doc.coveredPlatforms.includes('android'));
     if (doc.ok === true && coversAndroid && doc.androidRuntimeEvidenceOk !== true) {
       pushViolation('MISSING_ANDROID_RUNTIME_EVIDENCE');
@@ -526,7 +538,9 @@ async function loadStudioTools({ kitRoot = KIT_ROOT, targetHome } = {}) {
   const repoGate = join(paths.srcGlobalDir, 'tools', 'studio-delivery-gate-hook.mjs');
 
   const preferInstalled = Boolean(targetHome);
-  const bootstrapCandidates = preferInstalled ? [installedBootstrap, repoBootstrap] : [repoBootstrap, installedBootstrap];
+  const bootstrapCandidates = preferInstalled
+    ? [installedBootstrap, repoBootstrap]
+    : [repoBootstrap, installedBootstrap];
   const gateCandidates = preferInstalled ? [installedGate, repoGate] : [repoGate, installedGate];
 
   let bootstrapMod = null;
@@ -635,6 +649,30 @@ export async function auditAndUpgradeProjects({
     const rawReadiness = resolveProjectRobotReadiness(projectDir, beforeProfile, [], realPlatforms);
     const suspiciousReceipts = scanSuspiciousReceipts(projectDir, beforeProfile, classifyVerifyCommand);
 
+    const migrationPlan = [];
+    if (!beforeProfile) {
+      migrationPlan.push(`首次接入项目并生成 .agents/studio-project.json (基线 ${currentBaseline})`);
+    } else {
+      if (beforeProfile.studioVersion !== currentBaseline) {
+        migrationPlan.push(`升级 studioVersion: ${beforeProfile.studioVersion || 'legacy'} -> ${currentBaseline}`);
+      }
+      if (beforeProfile.trustModel && Object.hasOwn(beforeProfile.trustModel, 'remoteCiEnforced')) {
+        migrationPlan.push('移除过时的自声明 trustModel.remoteCiEnforced（改由已签名远端缓存实时判定）');
+      }
+      if (!existsSync(join(projectDir, '.audit', 'protected-snapshot.json'))) {
+        migrationPlan.push('初始化已签名的 .audit 事后防篡改快照基线');
+      }
+    }
+    if (suspiciousReceipts.length > 0) {
+      migrationPlan.push(`复核 ${suspiciousReceipts.length} 份历史可疑/旧版回执，重跑 --run-verified 签发 schema:5`);
+    }
+    if (rawReadiness.status === 'MISSING_ROBOT') {
+      migrationPlan.push(`补齐缺失端 (${rawReadiness.missingPlatforms.join(', ') || 'all'}) 全功能验收机器人登记`);
+    }
+    if (migrationPlan.length === 0) {
+      migrationPlan.push('配置与基线已是最新，无需破坏性变更（无损跳过）');
+    }
+
     const record = {
       projectDir,
       projectName: beforeProfile?.projectName || info.projectName,
@@ -650,6 +688,7 @@ export async function auditAndUpgradeProjects({
       profiles: Array.isArray(beforeProfile?.profiles) ? [...beforeProfile.profiles] : [],
       preservedCustomFields: countPreservedCustomFields(beforeProfile),
       suspiciousReceipts,
+      migrationPlan,
       upgraded: false,
       upgradeResult: null,
     };
@@ -743,7 +782,12 @@ function formatReadableSummary(report) {
       : `${p.robotReadiness.status}(${p.robotReadiness.validEntries.length})`;
     const receiptTag = p.suspiciousReceipts.length > 0 ? ` | 可疑回执:${p.suspiciousReceipts.length}` : '';
     const upTag = p.upgradeResult ? ` | 升级:${p.upgradeResult.ok ? 'OK' : 'FAIL'}` : '';
-    lines.push(`- [项目] ${p.projectName} (${p.projectDir}) | 基线:${baseTag} | 机器人:${robotTag}${receiptTag}${upTag}`);
+    lines.push(
+      `- [项目] ${p.projectName} (${p.projectDir}) | 基线:${baseTag} | 机器人:${robotTag}${receiptTag}${upTag}`,
+    );
+    if (report.mode === 'upgrade-dry-run' && Array.isArray(p.migrationPlan) && p.migrationPlan.length > 0) {
+      lines.push(`  拟迁移计划: ${p.migrationPlan.join('；')}`);
+    }
   }
   return lines.join('\n');
 }
@@ -798,7 +842,13 @@ if (isMainEntry(import.meta.url)) {
   } catch (err) {
     const isArg = isCliArgError(err) || err?.code === 'INVALID_CLI_VALUE';
     const code = isArg ? err.code : undefined;
-    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    console.error(
+      JSON.stringify(
+        { ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) },
+        null,
+        2,
+      ),
+    );
     process.exit(isArg ? 2 : 1);
   }
 }

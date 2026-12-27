@@ -2,6 +2,20 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v3.0.1] - 2026-12-27（复审整改：P0 信任边界加固 + 微内核瘦身至 276.9 KB + Prettier/120ms 恢复 + P1 误判修复 + Node 20/24 CI，核心基线 `b0924b99b812`）
+
+- **基线、瘦身与格式（61 文件纯 LF · 官方 88/88 · gzip `276.9 KB <= 290 KB`）**：
+  - 整树指纹 `b0924b99b812`（完整 SHA 见 `05-校验清单与安全声明/approved-plugin-files-sha256.json`），引擎短指纹 `2d0c67b7e52a`。
+  - 删除 `selectSandboxCopyFileSet` 与 4 个死 CLI 导出；微内核逐文件 gzip 从 `311 KB` 压降至 `276.9 KB`（含工具壳 `280.5 KB`），预算收紧至实际 `+5%` 以内（`<= 290 KB`）；接入 `prettier --check` 到 `npm test` 与 CI；恢复 `read_file <= 60ms` / `pre-tool <= 120ms` 统一性能门槛并对只读工具启用零重模块短路。
+- **P0 信任根与自保护（N1～N7 / N12 / N13 / P0-2 / P0-4 / P0-6）**：
+  - 废除自声明 `remoteCiEnforced`，远端缓存空/过期/验签失败一律走本地门禁；新增 `scripts/release-preflight.mjs`，分支未保护、未对管理员生效或 admin 令牌时默认拒发版。
+  - 已安装插件目录、`.studio-seal.key` 与状态目录纳入写保护与快照；收回签名内部函数导出，删 30 分钟白名单，回执缺指纹或 `git` 不可用/指纹 `null` 时发版推送按漂移拦截。
+  - 快照丢失即判篡改、`gc` 不改基线、`recover-state` 必真跑登记验收命令、状态文件加签；`verify-pass` 验签并绑定 `contractSha256`，`lessons-regression-index` 与 QA 报告纳入保护。
+  - 按 `-C`、`cd`/`Set-Location` 及脚本路径解析真实目标仓；按真实可执行文件判测试工具，移除 fake runner 并兼容 `cargo test` `- should panic`；桌面白名单按会话隔离并排除 `.lnk`；只读会话不连坐。
+- **P1 修复、CI 双矩阵与边界披露**：
+  - `update` 去除写死的 `--with-recommended-rules`；修「别动代码风格」误判只读与「最大 5MB」「不要动其他模块」误生 `REQ`；`checkNodeClause` 拒恒真断言；清除内核私有目录硬编码与 `flutter.ps1` 特判，`bootstrap` 同步受保护快照。
+  - CI 升级 Node 20 & Node 24 双矩阵；清除 README 与手册绝对化措辞，如实说明二层间接执行由服务端分支保护 + CI 兜底。
+
 ## [v3.0.0] - 2026-12-27（五阶段系统级整改收口：P0 安全热修 + 分层信任根与服务端 CI 终审 + 通用内核零垂类词与 Profile 剥离 + 单进程 PreToolUse 与按事件动态加载/50MB 流式增量性能优化 + Prettier/gzip 字节预算、单源版本同步、机器人 C1~C8 拆分与 `.audit` GC 及无损首备回滚 + Node 20/24 跨版本只读兼容与全仓 LF 锁定，核心基线 `c946b1159a03`）
 
 ### 核心插件基线重签（61 文件纯 LF · 官方回归 88/88 全绿 · 微内核 gzip 预算 `<= 320 KB`）

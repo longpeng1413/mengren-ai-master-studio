@@ -101,8 +101,7 @@ function getGbkReverseMap() {
     const cp = ch.codePointAt(0);
     if (cp === 0xfffd || map.has(cp)) continue;
     const [b1, b2] = pairs[i];
-    const isLevel1 =
-      b1 >= 0xb0 && b1 <= 0xd7 && b2 >= 0xa1 && b2 <= 0xfe && !(b1 === 0xd7 && b2 >= 0xfa);
+    const isLevel1 = b1 >= 0xb0 && b1 <= 0xd7 && b2 >= 0xa1 && b2 <= 0xfe && !(b1 === 0xd7 && b2 >= 0xfa);
     map.set(cp, { bytes: [b1, b2], isLevel1 });
   }
   cachedGbkReverseMap = map;
@@ -231,11 +230,7 @@ function detectGbkMojibake(text) {
                 if (rEnt && rEnt.isLevel1) recLevel1Count++;
               }
             }
-            if (
-              recCjkCount >= 2 &&
-              charLen >= recCjkCount * 1.35 &&
-              recLevel1Count >= Math.ceil(recCjkCount * 0.5)
-            ) {
+            if (recCjkCount >= 2 && charLen >= recCjkCount * 1.35 && recLevel1Count >= Math.ceil(recCjkCount * 0.5)) {
               return {
                 snippet: origSub.slice(0, 40),
                 recoveredPreview: recovered.slice(0, 40),

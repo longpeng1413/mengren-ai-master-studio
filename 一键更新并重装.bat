@@ -17,7 +17,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-node "%~dp0scripts\update.mjs" --with-recommended-rules --yes %*
+node "%~dp0scripts\update.mjs" --yes %*
 set "EXIT_CODE=%ERRORLEVEL%"
 echo.
 if "%EXIT_CODE%"=="0" (

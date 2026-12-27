@@ -148,9 +148,14 @@ export async function runGateCliAsync(argv = process.argv.slice(2)) {
     process.exit(res.ok ? 0 : Number(res.exitCode) || 1);
   }
   let raw = '';
-  try {
-    raw = readFileSync(0, 'utf8');
-  } catch {}
+  if (process.env._STUDIO_CACHED_STDIN !== undefined) {
+    raw = process.env._STUDIO_CACHED_STDIN;
+    delete process.env._STUDIO_CACHED_STDIN;
+  } else {
+    try {
+      raw = readFileSync(0, 'utf8');
+    } catch {}
+  }
   let payload = {};
   let jsonParseErr = null;
   const trimmed = raw.replace(/^\uFEFF/, '').trim();

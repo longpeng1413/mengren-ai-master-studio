@@ -45,7 +45,10 @@ function checkGitDanger(argsRest) {
     let positionalIdx = 0;
     for (let i = 0; i < args.length; i++) {
       const tok = args[i];
-      if (tok === '--') { seenDoubleDash = true; continue; }
+      if (tok === '--') {
+        seenDoubleDash = true;
+        continue;
+      }
       if (!seenDoubleDash && tok.startsWith('-')) {
         if (/^(?:-f|--force|--force-with-lease(?:=.*)?|--force-if-includes)$/.test(tok)) {
           return {
@@ -120,7 +123,10 @@ function checkRmDanger(firstWord, argsRest) {
   const targets = [];
   let afterDD = false;
   for (const tok of toks) {
-    if (!afterDD && tok === '--') { afterDD = true; continue; }
+    if (!afterDD && tok === '--') {
+      afterDD = true;
+      continue;
+    }
     if (!afterDD && tok.startsWith('-')) {
       if (tok === '--recursive') hasRecursive = true;
       else if (tok === '--force') hasForce = true;
@@ -155,9 +161,18 @@ function checkPsDeleteDanger(firstWord, argsRest) {
       continue;
     }
     const eq = tok.match(/^(?:-Path|-LiteralPath)=(.+)$/i);
-    if (eq) { targets.push(eq[1]); continue; }
-    if (/^(?:-Recurse|-r|\/s)$/i.test(tok)) { hasRecursive = true; continue; }
-    if (/^(?:-Filter|-Include|-Exclude)$/i.test(tok)) { i++; continue; }
+    if (eq) {
+      targets.push(eq[1]);
+      continue;
+    }
+    if (/^(?:-Recurse|-r|\/s)$/i.test(tok)) {
+      hasRecursive = true;
+      continue;
+    }
+    if (/^(?:-Filter|-Include|-Exclude)$/i.test(tok)) {
+      i++;
+      continue;
+    }
     if (tok.startsWith('-') || (['rd', 'rmdir', 'del', 'erase'].includes(firstWord) && tok.startsWith('/'))) continue;
     targets.push(tok);
   }

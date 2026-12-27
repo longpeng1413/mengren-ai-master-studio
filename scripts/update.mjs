@@ -42,7 +42,9 @@ async function main() {
       throw new Error(`GIT_NOT_AVAILABLE_OR_NOT_REPO: ${dirtyCheck.stderr || dirtyCheck.stdout}`);
     }
     if ((dirtyCheck.stdout || '').trim()) {
-      throw new Error('LOCAL_TRACKED_CHANGES_EXIST: 检测到本地有未提交修改，为防覆盖已中止自动更新，请先处理本地改动后再更新。');
+      throw new Error(
+        'LOCAL_TRACKED_CHANGES_EXIST: 检测到本地有未提交修改，为防覆盖已中止自动更新，请先处理本地改动后再更新。',
+      );
     }
     const pullRes = runGit(['pull', '--ff-only']);
     if (pullRes.status !== 0) {
@@ -90,7 +92,13 @@ async function main() {
 if (isMainEntry(import.meta.url)) {
   main().catch((err) => {
     const code = isCliArgError(err) ? err.code : undefined;
-    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    console.error(
+      JSON.stringify(
+        { ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) },
+        null,
+        2,
+      ),
+    );
     process.exit(isCliArgError(err) ? 2 : 1);
   });
 }

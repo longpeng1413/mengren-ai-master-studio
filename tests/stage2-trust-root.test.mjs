@@ -157,14 +157,15 @@ test('S2-2: D2=A 远端/本地自适应 + D1=A 令牌最小权限与分支保护
     const warnNote = sessionMod.summarizeWorkspace(remoteWs, { conversationId: 's2-warn' });
     assert.match(warnNote, /🔴|管理员权限/, `令牌有 admin 权限时 SessionStart 必须输出红色告警，实际: ${warnNote}`);
 
-    process.env.STUDIO_TEST_GH_TOKEN_INFO = JSON.stringify({ admin: false, enforceAdmins: true, protectedBranch: true });
+    process.env.STUDIO_TEST_GH_TOKEN_INFO = JSON.stringify({
+      admin: false,
+      enforceAdmins: true,
+      protectedBranch: true,
+      hasRequiredChecks: true,
+    });
     const safeNote = sessionMod.summarizeWorkspace(remoteWs, { conversationId: 's2-safe' });
     assert.doesNotMatch(safeNote, /🔴.*管理员权限/, `最小权限令牌 + 管理员受约束时不应报红: ${safeNote}`);
-
-    const profPath = join(remoteWs, '.agents', 'studio-project.json');
-    const prof = JSON.parse(readFileSync(profPath, 'utf8'));
-    prof.trustModel = { mode: 'remote_ci', remoteCiEnforced: true, remoteHost: 'github' };
-    writeFileSync(profPath, JSON.stringify(prof, null, 2));
+    trustMod.inspectRemoteTokenPermissions(remoteWs, { forceRefresh: true });
     writeFileSync(join(remoteWs, 'src', 'app.js'), 'export const x = 99;\n');
 
     const pushRes = spawnSync(process.execPath, [GATE_HOOK, '--event', 'pre-tool'], {
@@ -173,7 +174,7 @@ test('S2-2: D2=A 远端/本地自适应 + D1=A 令牌最小权限与分支保护
       env: { ...process.env, STUDIO_GATE_STATE_DIR: stateDir, STUDIO_HOOK_DISABLE_LOG: '1' },
     });
     const pushOut = JSON.parse((pushRes.stdout || '{}').trim());
-    assert.equal(pushOut.decision, 'allow', `启用 remoteCiEnforced 时本地 git push 应降级为提示放行由服务端 CI 裁决: ${JSON.stringify(pushOut)}`);
+    assert.equal(pushOut.decision, 'allow', `已验签缓存确认远端分支保护+必过检查+管理员受约束+低权限令牌时，本地 git push 应降级交由服务端 CI 裁决: ${JSON.stringify(pushOut)}`);
 
     const bootRes = spawnSync(process.execPath, [BOOTSTRAP, '--init', remoteWs, '--generate-ci'], { encoding: 'utf8' });
     assert.equal(bootRes.status, 0, bootRes.stderr);
@@ -226,8 +227,22 @@ test('S2-3: 桌面交付白名单核验（未登记 .exe 拦截，哈希匹配�
       commandArgs: ['node', 'scripts/full-accept-robot.mjs'],
     });
     assert.equal(rv.ok, true, JSON.stringify(rv));
+    postTool.evaluatePostToolGate({
+      workspacePaths: [ws],
+      cwd: ws,
+      conversationId: 's2-d',
+      toolCall: { name: 'invoke_subagent', args: { TypeName: 'pstack-qa-monkey' } },
+      toolResponse: { conversationId: 'child-qa-s2-3', ok: true },
+    });
 
-    writeFileSync(join(fakeDesktop, 'rogue-app.exe'), 'UNVERIFIED_BINARY');
+    const rogueDeskExe = join(fakeDesktop, 'rogue-app.exe');
+    writeFileSync(rogueDeskExe, 'UNVERIFIED_BINARY');
+    postTool.evaluatePostToolGate({
+      workspacePaths: [ws],
+      cwd: ws,
+      conversationId: 's2-d',
+      toolCall: { name: 'write_file', args: { Path: rogueDeskExe, Content: 'UNVERIFIED_BINARY' } },
+    });
     const stopBad = stopMod.evaluateStopGate({
       workspacePaths: [ws],
       cwd: ws,
@@ -235,11 +250,18 @@ test('S2-3: 桌面交付白名单核验（未登记 .exe 拦截，哈希匹配�
       terminationReason: 'NO_TOOL_CALL',
       fullyIdle: true,
     });
-    assert.equal(stopBad.decision, 'continue', '桌面出现未登记哈希的新可执行文件时 Stop 必须拦截');
+    assert.equal(stopBad.decision, 'continue', '桌面出现本会话写入且未登记哈希的新可执行文件时 Stop 必须拦截');
     assert.match(stopBad.reason || '', /DESKTOP_ARTIFACT_NOT_IN_VERIFIED_WHITELIST/);
 
-    rmSync(join(fakeDesktop, 'rogue-app.exe'), { force: true });
-    writeFileSync(join(fakeDesktop, 'app.exe'), 'VALID_BINARY_PAYLOAD_V1');
+    rmSync(rogueDeskExe, { force: true });
+    const goodDeskExe = join(fakeDesktop, 'app.exe');
+    writeFileSync(goodDeskExe, 'VALID_BINARY_PAYLOAD_V1');
+    postTool.evaluatePostToolGate({
+      workspacePaths: [ws],
+      cwd: ws,
+      conversationId: 's2-d',
+      toolCall: { name: 'write_file', args: { Path: goodDeskExe, Content: 'VALID_BINARY_PAYLOAD_V1' } },
+    });
     const stopOk = stopMod.evaluateStopGate({
       workspacePaths: [ws],
       cwd: ws,
@@ -541,7 +563,8 @@ test('S2-8: 信任根深度红队（注释伪装/带外篡改Stop拦截/旧回�
     assert.equal(stopRes.decision, 'continue', '带外篡改治理核心文件必须在 Stop 被抓出且严禁被 blockedByHuman 绕过');
     assert.match(stopRes.reason || '', /SNAPSHOT_TAMPER_DETECTED/);
 
-    // 3) Replay of an old signed receipt (outside current pre-tool window) must NOT bypass filterLegitimateSignedGovernanceDrift
+    // 3) Replay of an old signed receipt must be caught by persisted snapshot (filterLegitimateSignedGovernanceDrift removed in v3.0.1 N4)
+    assert.equal('filterLegitimateSignedGovernanceDrift' in postTool, false, 'N4: 30 分钟合法签名白名单必须彻底删除');
     const ws3 = makeCliProject(sb, 'replay-old');
     const oldRv = runVerifiedMod.runVerifiedRuntimeCommand({
       projectDir: ws3,
@@ -552,16 +575,10 @@ test('S2-8: 信任根深度红队（注释伪装/带外篡改Stop拦截/旧回�
     });
     const oldRaw = readFileSync(oldRv.receiptPath, 'utf8');
     rmSync(oldRv.receiptPath, { force: true });
-    const futureSnapAt = Date.now() + 60_000;
+    snapMod.recordTrustedProtectedSnapshot(ws3);
     writeFileSync(oldRv.receiptPath, oldRaw);
-    const afterMap = snapMod.captureGovernanceCoreMap(ws3);
-    const remainingDrift = postTool.filterLegitimateSignedGovernanceDrift(
-      ws3,
-      [{ rel: '.audit/runtime-verify-full-accept-desktop.json', kind: 'added' }],
-      afterMap,
-      futureSnapAt,
-    );
-    assert.equal(remainingDrift.length, 1, '重放早于当前快照窗口的历史签名回执不得被放行');
+    const replayChk = snapMod.verifyGovernanceCoreSnapshot(ws3);
+    assert.equal(replayChk.ok, false, '重放历史签名回执必须被持久化快照抓出');
 
     // 4) Desktop whitelist catches .bat and 1-level subdirectory .exe
     const deskDir = join(sb, 'desk-wl');
@@ -657,8 +674,9 @@ test('S2-9: A1 桌面基线热升级迁移 0 误杀既有 .lnk，同时拦截本
 
     const wlLegacyClean = snapMod.verifyDesktopDeliveryWhitelist(legacyState, [], deskDir);
     assert.equal(wlLegacyClean.ok, true, `旧版热升级不得误杀既有桌面快捷方式: ${JSON.stringify(wlLegacyClean.unexpectedFiles)}`);
-    assert.equal(legacyState.desktopBaselineSchema, 2, '热升级后 desktopBaselineSchema 必须升级到 2');
-    assert.ok(legacyState.desktopBaselineExecutables['微信.lnk'], '既有 .lnk 应平滑并入基线');
+    assert.equal(legacyState.desktopBaselineSchema, 3, '热升级后 desktopBaselineSchema 必须升级到 3');
+    assert.equal(legacyState.desktopBaselineExecutables['微信.lnk'], undefined, 'N12: .lnk 快捷方式不得进入桌面扫描基线');
+    assert.ok(legacyState.desktopBaselineExecutables['OldFolder/legacy-tool.exe'], '既有非 .lnk 可执行文件应平滑并入基线');
 
     const legacyStateWithRogue = {
       cycleStartAt: sessionStart,
@@ -703,7 +721,7 @@ test('S2-9: A1 桌面基线热升级迁移 0 误杀既有 .lnk，同时拦截本
       ['missing-base-new.exe'],
       '缺失基线迁移仅拦截新产物，不得误杀既有老 .lnk',
     );
-    assert.equal(nullBaseState.desktopBaselineSchema, 2);
+    assert.equal(nullBaseState.desktopBaselineSchema, 3);
     rmSync(missingBaselineRogue, { force: true });
   } finally {
     rmSync(sb, { recursive: true, force: true });
@@ -745,7 +763,7 @@ test('S2-10: Blocker-1 SNAPSHOT_TAMPER 独立枚举禁止自动解锁 + patch �
     const st = blockerCircuit.loadGateState(sp, ws);
     st.snapshotTamperDetected = { at: Date.now(), toolName: 'run_command', driftedFiles: [{ rel: '.audit/contract-oob.json', kind: 'added' }] };
     blockerCircuit.saveGateState(sp, st);
-    receiptMod.writeSignedCircuitBreaker(ws, {
+    receiptMod.tripSignedCircuitBreaker(ws, {
       trippedAtMs: Date.now() - 5000,
       blockingReasons: ['SNAPSHOT_TAMPER_DETECTED: .audit/contract-oob.json(added)'],
       requiredPlatforms: ['desktop'],
@@ -923,17 +941,15 @@ test('S2-12: Major-2 磁盘缓存 + Nit-1 mock/YAML 转义 + Major-4 并发保�
     delete process.env.STUDIO_TEST_GH_TOKEN_INFO;
 
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(
-      join(stateDir, 'remote-trust-cache.json'),
-      JSON.stringify({
-        'example-org/cache-repo': {
-          at: Date.now(),
-          result: { checked: true, ok: false, admin: false, protectedBranch: false, enforceAdmins: false, warning: '🔴 cached unprotected' },
-        },
-      }),
-    );
+    receiptMod.writeSignedRemoteTrustCacheFile(join(stateDir, 'remote-trust-cache.json'), {
+      'example-org/cache-repo': {
+        at: Date.now(),
+        remoteUrl: 'https://github.com/example-org/cache-repo.git',
+        result: { checked: true, ok: false, admin: false, protectedBranch: false, enforceAdmins: false, warning: '🔴 cached unprotected' },
+      },
+    });
     const fromDiskCache = trustMod.inspectRemoteTokenPermissions(ws);
-    assert.equal(fromDiskCache.checked, true, 'Major-2: 必须命中磁盘缓存 remote-trust-cache.json');
+    assert.equal(fromDiskCache.checked, true, 'Major-2: 必须命中已签名磁盘缓存 remote-trust-cache.json');
     assert.equal(fromDiskCache.ok, false);
     assert.equal(fromDiskCache.protectedBranch, false);
 
@@ -942,12 +958,14 @@ test('S2-12: Major-2 磁盘缓存 + Nit-1 mock/YAML 转义 + Major-4 并发保�
     spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/example-org/preserve-repo.git'], { cwd: wsUnreach });
     const cacheFile = join(stateDir, 'remote-trust-cache.json');
     const curCache = JSON.parse(readFileSync(cacheFile, 'utf8'));
+    delete curCache.integritySig;
     curCache['example-org/preserve-repo'] = {
       at: Date.now(),
       ttlMs: 10 * 60 * 1000,
+      remoteUrl: 'https://github.com/example-org/preserve-repo.git',
       result: { checked: true, ok: false, admin: true, protectedBranch: false, enforceAdmins: false, warning: '🔴 admin cached' },
     };
-    writeFileSync(cacheFile, JSON.stringify(curCache));
+    receiptMod.writeSignedRemoteTrustCacheFile(cacheFile, curCache);
     const preserved = trustMod.readCachedRemoteTokenTrust(wsUnreach);
     assert.equal(preserved?.checked, true);
     assert.equal(preserved?.ok, false);

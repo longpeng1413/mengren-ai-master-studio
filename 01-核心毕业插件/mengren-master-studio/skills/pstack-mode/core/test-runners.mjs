@@ -15,7 +15,9 @@ import {
   sha256Text,
 } from './fs-safety.mjs';
 import { patchTrustedProtectedSnapshot, writeProtectedAuditFile } from './audit-snapshot.mjs';
+import { writeSignedVerifyPassFile } from './receipt.mjs';
 import { detectCliSkipFilter } from './qa-auditor.mjs';
+import { stripJsCommentsPreserveLines } from './script-lint.mjs';
 import { spawnCommandCrossPlatform } from './shell-parse.mjs';
 import { discoverCargoWorkspaceMembers } from './surface.mjs';
 
@@ -28,27 +30,6 @@ export const SOURCE_CODE_EXT_RE = /\.(?:mjs|cjs|js|jsx|ts|tsx|rs|py|dart|go|java
 const JS_TEST_ENTRY_RE = /\.(?:test|spec)\.(?:mjs|cjs|js|ts|jsx|tsx)$/i;
 const TIDY_TEMP_FILE_RE = /(?:\.(?:bak|orig|tmp|swp)$|~$)/i;
 const SYNTAX_ONLY_FLAG_RE = /^(?:--check|--syntax-check|--parse-only|--dry-run|--noEmit)$/i;
-const SANDBOX_ROOT_CFG_RE =
-  /^(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig(?:\.[^/]+)?\.json|jsconfig\.json|Cargo\.toml|Cargo\.lock|pyproject\.toml|pubspec\.yaml|go\.mod|settings\.gradle(?:\.kts)?|build\.gradle(?:\.kts)?|\.agents\/studio-project\.json)$/i;
-const JS_REGEX_PREFIX_KW = new Set([
-  'return',
-  'case',
-  'throw',
-  'delete',
-  'void',
-  'typeof',
-  'yield',
-  'await',
-  'in',
-  'instanceof',
-  'of',
-  'new',
-  'else',
-  'do',
-  'export',
-  'default',
-]);
-const JS_CTRL_PAREN_KW = new Set(['if', 'while', 'for', 'with']);
 
 export function collectProjectSourceHashes(projectDir, options = {}) {
   return collectHashesMeta(projectDir, options).hashes;
@@ -127,24 +108,29 @@ export function invalidateTaskVerifyPass(auditDir, taskId, code, failureKey = 'd
       at: nowIso,
       ...extra,
     });
-    const patch = (f, obj) => {
+    const patch = (f, obj, signedVerifyPass = false) => {
       const p = join(auditDir, f);
       if (!existsSync(p)) return;
       let o = {};
       try {
         o = JSON.parse(readFileSync(p, 'utf8'));
       } catch {}
-      writeProtectedAuditFile(snapRoot, p, { ...o, ...obj });
+      if (signedVerifyPass) writeSignedVerifyPassFile(p, { ...o, ...obj }, snapRoot);
+      else writeProtectedAuditFile(snapRoot, p, { ...o, ...obj });
     };
-    patch(`verify-pass-${taskId}.json`, {
-      ok: false,
-      deliveryQualified: false,
-      validForCurrentContract: false,
-      invalidatedByLaterFailure: true,
-      invalidatedCode: code,
-      invalidatedFailureKey: failureKey,
-      invalidatedAt: nowIso,
-    });
+    patch(
+      `verify-pass-${taskId}.json`,
+      {
+        ok: false,
+        deliveryQualified: false,
+        validForCurrentContract: false,
+        invalidatedByLaterFailure: true,
+        invalidatedCode: code,
+        invalidatedFailureKey: failureKey,
+        invalidatedAt: nowIso,
+      },
+      true,
+    );
     patch(`delivery-qualified-${taskId}.json`, {
       ok: false,
       invalidatedByLaterFailure: true,
@@ -315,203 +301,6 @@ export function extractReferencedTestRelPaths(root, args, cmd = '') {
   return [...new Set(out)];
 }
 
-function scanJsLexical(code, stripStr) {
-  const s = String(code || '');
-  const len = s.length;
-  let out = '';
-  let i = 0;
-  let inTpl = false;
-  let canRe = true;
-  let afterDot = false;
-  let prevCtrl = false;
-  const tplB = [];
-  const parC = [];
-  const isLet = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-  const isId0 = (c) => isLet(c) || c === 95 || c === 36 || c > 127;
-  const isId = (c) => isId0(c) || (c >= 48 && c <= 57);
-  if (s.startsWith('#!')) {
-    while (i < len && s[i] !== '\n') i++;
-    if (i < len) {
-      out += '\n';
-      i++;
-    }
-  }
-  for (; i < len; i++) {
-    const ch = s[i];
-    const nx = s[i + 1];
-    if (inTpl) {
-      if (ch === '\\' && i + 1 < len) {
-        if (!stripStr) out += ch + nx;
-        i++;
-        continue;
-      }
-      if (ch === '`') {
-        out += ch;
-        inTpl = false;
-        canRe = false;
-        afterDot = false;
-        prevCtrl = false;
-        continue;
-      }
-      if (ch === '$' && nx === '{') {
-        out += '${';
-        tplB.push(0);
-        inTpl = false;
-        canRe = true;
-        afterDot = false;
-        prevCtrl = false;
-        i++;
-        continue;
-      }
-      if (!stripStr) out += ch;
-      continue;
-    }
-    if (/\s|\uFEFF/.test(ch)) {
-      out += ch;
-      continue;
-    }
-    if (ch === '/' && nx === '/') {
-      i += 2;
-      while (i < len && s[i] !== '\n') i++;
-      if (i < len) out += '\n';
-      continue;
-    }
-    if (ch === '/' && nx === '*') {
-      i += 2;
-      while (i < len && !(s[i] === '*' && s[i + 1] === '/')) i++;
-      if (i < len) i++;
-      out += ' ';
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      out += ch;
-      i++;
-      while (i < len) {
-        if (s[i] === '\\' && i + 1 < len) {
-          if (!stripStr) out += s[i] + s[i + 1];
-          i += 2;
-          continue;
-        }
-        if (s[i] === ch) {
-          out += ch;
-          break;
-        }
-        if (!stripStr) out += s[i];
-        i++;
-      }
-      canRe = false;
-      afterDot = false;
-      prevCtrl = false;
-      continue;
-    }
-    if (ch === '`') {
-      out += ch;
-      inTpl = true;
-      continue;
-    }
-    if (ch === '/' && canRe) {
-      let j = i + 1;
-      let cls = false;
-      let ok = false;
-      while (j < len && s[j] !== '\n' && s[j] !== '\r') {
-        if (s[j] === '\\') {
-          if (j + 1 >= len || s[j + 1] === '\n' || s[j + 1] === '\r') break;
-          j += 2;
-          continue;
-        }
-        if (cls) {
-          if (s[j] === ']') cls = false;
-          j++;
-          continue;
-        }
-        if (s[j] === '[') {
-          cls = true;
-          j++;
-          continue;
-        }
-        if (s[j] === '/') {
-          j++;
-          while (j < len && isLet(s.charCodeAt(j))) j++;
-          ok = true;
-          break;
-        }
-        j++;
-      }
-      if (ok) {
-        out += stripStr ? '/(?:)/' : s.slice(i, j);
-        i = j - 1;
-        canRe = false;
-        afterDot = false;
-        prevCtrl = false;
-        continue;
-      }
-    }
-    if (ch === '{') {
-      if (tplB.length) tplB[tplB.length - 1]++;
-      out += ch;
-      canRe = true;
-      afterDot = false;
-      prevCtrl = false;
-      continue;
-    }
-    if (ch === '}') {
-      if (tplB.length) {
-        if (tplB[tplB.length - 1] === 0) {
-          tplB.pop();
-          out += ch;
-          inTpl = true;
-          continue;
-        }
-        tplB[tplB.length - 1]--;
-      }
-      out += ch;
-      canRe = true;
-      afterDot = false;
-      prevCtrl = false;
-      continue;
-    }
-    if (ch === '(') {
-      parC.push(prevCtrl);
-      out += ch;
-      canRe = true;
-      afterDot = false;
-      prevCtrl = false;
-      continue;
-    }
-    if (ch === ')') {
-      out += ch;
-      canRe = parC.length ? parC.pop() : false;
-      afterDot = false;
-      prevCtrl = false;
-      continue;
-    }
-    if (ch === '.') {
-      out += ch;
-      canRe = false;
-      afterDot = true;
-      prevCtrl = false;
-      continue;
-    }
-    const cp = s.charCodeAt(i);
-    if (isId0(cp) || (cp >= 48 && cp <= 57)) {
-      let j = i + 1;
-      while (j < len && isId(s.charCodeAt(j))) j++;
-      const w = s.slice(i, j);
-      out += w;
-      i = j - 1;
-      canRe = isId0(cp) && !afterDot && JS_REGEX_PREFIX_KW.has(w);
-      prevCtrl = isId0(cp) && !afterDot && (JS_CTRL_PAREN_KW.has(w) || (prevCtrl && w === 'await'));
-      afterDot = false;
-      continue;
-    }
-    out += ch;
-    canRe = ch !== ']';
-    afterDot = false;
-    prevCtrl = false;
-  }
-  return out;
-}
-
 export function loadAllowedIgnoredTestRules(root) {
   const cfgPath = join(resolve(root), '.agents', 'studio-project.json');
   if (!existsSync(cfgPath)) return [];
@@ -633,14 +422,14 @@ export function scanTestFileSourceMarkers(absPath) {
       unattributedIgnoreCount: 0,
     };
   }
-  const noStr = scanJsLexical(content, true);
+  const noStr = stripJsCommentsPreserveLines(content, true);
   const hasSkip =
     /\b(?:test|it|describe)\s*\.\s*(?:skip|todo)\s*\(/.test(noStr) ||
     /\{\s*(?:skip|todo)\s*:\s*(?:true|['"`])/i.test(noStr);
   const declaredCases = [
     ...new Set(
       [
-        ...scanJsLexical(content, false).matchAll(
+        ...stripJsCommentsPreserveLines(content, false).matchAll(
           /\b(?:test|it)\s*(?:\.\s*(?:skip|todo|only))?\s*\(\s*(['"`])((?:\\.|(?!\1).)+)\1/g,
         ),
       ]
@@ -657,6 +446,7 @@ export function detectCommandSemantics(cmd, argList) {
   const isPy = /^(?:python(?:\d+(?:\.\d+)?)?|py)(?:\.exe)?$/i.test(baseCmd);
   const isCargo = /^cargo(?:\.exe)?$/i.test(baseCmd);
   const isFl = /^(?:flutter|dart)(?:\.exe|\.bat|\.cmd)?$/i.test(baseCmd);
+  const isPkgMgr = /^(?:npm|pnpm|yarn|npx|bunx)(?:\.exe|\.cmd|\.bat)?$/i.test(baseCmd);
   const isSh = /^(?:powershell|pwsh|cmd|bash|sh)(?:\.exe)?$/i.test(baseCmd);
   const joined = argList.join(' ');
   const mIdx = argList.findIndex((a) => a.trim() === '-m');
@@ -665,7 +455,7 @@ export function detectCommandSemantics(cmd, argList) {
     /^(?:cat|type|head|tail|more|less|grep|rg|findstr|get-content|select-string)(?:\.exe)?$/i.test(baseCmd) ||
     (isSh &&
       /\b(?:get-content|select-string|readfilesync|test-path|type|cat|head|tail|findstr)\b/i.test(joined) &&
-      !/\b(?:pytest|unittest|cargo\s+test|flutter(?:\.ps1|\.bat)?\s+test|dart\s+test|--test)\b/i.test(joined));
+      !/\b(?:pytest|unittest|cargo\s+test|flutter\s+test|dart\s+test|--test)\b/i.test(joined));
   const isSyntaxFlag =
     argList.some((a) => SYNTAX_ONLY_FLAG_RE.test(a.trim())) ||
     (isNode && argList.some((a) => a.trim() === '-c')) ||
@@ -674,31 +464,20 @@ export function detectCommandSemantics(cmd, argList) {
     (isCargo &&
       argList.some((a) => /^(?:check|clippy|metadata)$/i.test(a.trim())) &&
       !argList.some((a) => a.trim() === 'test')) ||
-    ((isFl || /flutter\.ps1/i.test(joined)) &&
-      argList.some((a) => a.trim() === 'analyze') &&
-      !argList.some((a) => a.trim() === 'test'));
+    (isFl && argList.some((a) => a.trim() === 'analyze') && !argList.some((a) => a.trim() === 'test'));
   const isSyntaxOnly = Boolean(isSyntaxFlag || isReadOnlyText);
   let runnerKind = 'none';
   if (!isSyntaxOnly) {
-    if (isCargo && argList.some((a) => a.trim() === 'test')) runnerKind = 'cargo';
-    else if (
-      ((isFl || /flutter(?:\.ps1|\.bat|\.cmd)?/i.test(joined)) && argList.some((a) => a.trim() === 'test')) ||
-      argList.some((a) => /_test\.dart$/i.test(a.replace(/\\/g, '/')))
-    )
-      runnerKind = 'flutter';
-    else if (
-      /^pytest(?:\.exe|\.cmd)?$/i.test(baseCmd) ||
-      (isPy && (pyMod === 'pytest' || argList.some((a) => /(?:^|[\\/])pytest(?:\.py)?$/i.test(a))))
-    )
-      runnerKind = 'pytest';
+    if (isCargo && argList.some((a) => /^(?:test|nextest)$/.test(a.trim()))) runnerKind = 'cargo';
+    else if (isFl && argList.some((a) => a.trim() === 'test')) runnerKind = 'flutter';
+    else if (/^pytest(?:\.exe|\.cmd)?$/i.test(baseCmd) || (isPy && pyMod === 'pytest')) runnerKind = 'pytest';
     else if (isPy && pyMod === 'unittest') runnerKind = 'unittest';
     else if (
-      argList.some(
-        (a) => a === '--test' || a.startsWith('--test=') || a === 'test' || /^test:[a-z0-9:_-]+$/i.test(a),
-      ) ||
-      /\b(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run\s+)?test(?::[a-z0-9:_-]+)?\b/i.test(joined) ||
       /^(?:vitest|jest)(?:\.exe|\.cmd)?$/i.test(baseCmd) ||
-      argList.some((a) => JS_TEST_ENTRY_RE.test(a.replace(/\\/g, '/')))
+      (isNode &&
+        (argList.some((a) => a === '--test' || a.startsWith('--test=')) ||
+          argList.some((a) => JS_TEST_ENTRY_RE.test(a.replace(/\\/g, '/'))))) ||
+      (isPkgMgr && argList.some((a) => a === 'test' || /^test:[a-z0-9:_-]+$/i.test(a) || /^(?:vitest|jest)$/i.test(a)))
     )
       runnerKind = 'node';
   }
@@ -716,29 +495,7 @@ export function parseTestRunnerOutput({ cmd, args = [], stdout = '', stderr = ''
   const cleanText = `${stdout || ''}\n${stderr || ''}`.replace(/\x1B\[[0-9;]*[A-Za-z]/g, '');
   const lines = cleanText.split(/\r?\n/);
   const sem = detectCommandSemantics(cmd, argList);
-  let { runnerKind, isTestRunner } = sem;
-  if (!sem.isSyntaxOnly && (runnerKind === 'none' || runnerKind === 'node')) {
-    if (/^\d{2}:\d{2}\s+\+\d+(?:\s+~\d+)?(?:\s+-\d+)?:\s*/m.test(cleanText)) {
-      runnerKind = 'flutter';
-      isTestRunner = true;
-    } else if (/^test result:\s*(?:ok|FAILED)\.\s+\d+\s+passed;/im.test(cleanText)) {
-      runnerKind = 'cargo';
-      isTestRunner = true;
-    } else if (
-      /\bcollected\s+\d+\s+items?\b/i.test(cleanText) ||
-      /^[^\s]+::[^\s]+\s+(?:PASSED|FAILED|SKIPPED|ERROR)\b/m.test(cleanText)
-    ) {
-      runnerKind = 'pytest';
-      isTestRunner = true;
-    } else if (
-      runnerKind === 'none' &&
-      ((/^(?:#|ℹ)\s+tests\s+\d+\b/im.test(cleanText) && /^(?:#|ℹ)\s+pass\s+\d+\b/im.test(cleanText)) ||
-        /^\s*Tests(?::|\s{2,}).*\b\d+\s+passed\b/im.test(cleanText))
-    ) {
-      runnerKind = 'node';
-      isTestRunner = true;
-    }
-  }
+  const { runnerKind, isTestRunner } = sem;
   const passedCases = [];
   const failedCases = [];
   const skippedCases = [];
@@ -764,7 +521,10 @@ export function parseTestRunnerOutput({ cmd, args = [], stdout = '', stderr = ''
   if (runnerKind === 'cargo') {
     for (const raw of lines) {
       const m = /^test\s+(.+?)\s+\.\.\.\s+(ok|FAILED|ignored)\b/.exec(raw.trim());
-      if (m) (m[2] === 'ok' ? passedCases : m[2] === 'FAILED' ? failedCases : skippedCases).push(m[1].trim());
+      if (m)
+        (m[2] === 'ok' ? passedCases : m[2] === 'FAILED' ? failedCases : skippedCases).push(
+          m[1].trim().replace(/\s+-\s+should panic$/i, ''),
+        );
     }
     let disc = 0;
     let hasSum = false;
@@ -1124,21 +884,7 @@ export function resolveDefaultRegressionRunner(root, relPath) {
     const m = /^tests\/([^/]+)\.rs$/i.exec(n);
     return { cmd: 'cargo', args: m ? ['test', '--offline', '--test', m[1]] : ['test', '--offline'] };
   }
-  if (n.endsWith('_test.dart'))
-    return existsSync(join(root, 'scripts', 'flutter.ps1'))
-      ? {
-          cmd: 'powershell.exe',
-          args: [
-            '-NoProfile',
-            '-ExecutionPolicy',
-            'Bypass',
-            '-File',
-            '.\\scripts\\flutter.ps1',
-            'test',
-            n.replace(/^app\//i, ''),
-          ],
-        }
-      : { cmd: 'flutter', args: ['test', n] };
+  if (n.endsWith('_test.dart')) return { cmd: 'flutter', args: ['test', n] };
   const pkgPath = join(root, 'package.json');
   if (existsSync(pkgPath) && /\.(?:test|spec)\.(?:ts|tsx|jsx|js|mjs|cjs)$/i.test(n)) {
     try {
@@ -1239,47 +985,28 @@ export function collectMandatoryRegressionEntries(root, auditDir, _projectFilesM
 }
 
 let cachedNodePermFlag = null;
-export function resolveNodePermissionFlag(probeFn = null) {
+let cachedNodeTestIsoNoneFlag = null;
+function probeNodeFlagList(flags, extraArgs, probeFn) {
   const runProbe =
     typeof probeFn === 'function'
       ? probeFn
       : (flag) =>
-          spawnSync(process.execPath, [flag, '--allow-fs-read=*', '-e', 'process.exit(0)'], {
+          spawnSync(process.execPath, [flag, ...extraArgs, '-e', 'process.exit(0)'], {
             encoding: 'utf8',
             timeout: 15000,
             windowsHide: true,
           }).status === 0;
+  return flags.find((flag) => runProbe(flag)) || '';
+}
+export function resolveNodePermissionFlag(probeFn = null) {
   if (!probeFn && cachedNodePermFlag !== null) return cachedNodePermFlag;
-  let resolved = '';
-  for (const flag of ['--permission', '--experimental-permission']) {
-    if (runProbe(flag)) {
-      resolved = flag;
-      break;
-    }
-  }
+  const resolved = probeNodeFlagList(['--permission', '--experimental-permission'], ['--allow-fs-read=*'], probeFn);
   if (!probeFn) cachedNodePermFlag = resolved;
   return resolved;
 }
-
-let cachedNodeTestIsoNoneFlag = null;
 export function resolveNodeTestIsolationNoneFlag(probeFn = null) {
-  const runProbe =
-    typeof probeFn === 'function'
-      ? probeFn
-      : (flag) =>
-          spawnSync(process.execPath, [flag, '-e', 'process.exit(0)'], {
-            encoding: 'utf8',
-            timeout: 15000,
-            windowsHide: true,
-          }).status === 0;
   if (!probeFn && cachedNodeTestIsoNoneFlag !== null) return cachedNodeTestIsoNoneFlag;
-  let resolved = '';
-  for (const flag of ['--test-isolation=none', '--experimental-test-isolation=none']) {
-    if (runProbe(flag)) {
-      resolved = flag;
-      break;
-    }
-  }
+  const resolved = probeNodeFlagList(['--test-isolation=none', '--experimental-test-isolation=none'], [], probeFn);
   if (!probeFn) cachedNodeTestIsoNoneFlag = resolved;
   return resolved;
 }
@@ -1310,10 +1037,7 @@ const NODE_VALUED_FLAGS_RO = new Set([
   '--print',
 ]);
 
-export function normalizeReadOnlyNodeVerifyArgs(
-  verifyArgs,
-  { isoNoneFlag = resolveNodeTestIsolationNoneFlag() } = {},
-) {
+export function normalizeReadOnlyNodeVerifyArgs(verifyArgs, { isoNoneFlag = resolveNodeTestIsolationNoneFlag() } = {}) {
   const raw = (Array.isArray(verifyArgs) ? verifyArgs : []).map((a) => String(a ?? ''));
   const nodeFlags = [];
   const restAfterScript = [];
@@ -1379,10 +1103,7 @@ export function normalizeReadOnlyNodeVerifyArgs(
     if (a === '--input-type' || a.startsWith('--input-type=')) {
       sawInputTypeFlag = true;
     }
-    if (
-      a.startsWith('--test-') &&
-      !/^--test-(?:reporter|reporter-destination|name-pattern)(?:=|$)/.test(a)
-    ) {
+    if (a.startsWith('--test-') && !/^--test-(?:reporter|reporter-destination|name-pattern)(?:=|$)/.test(a)) {
       hasIncompatibleTestFlag = true;
     }
     nodeFlags.push(a);
@@ -1967,25 +1688,29 @@ export function freezeAndVerifyCandidate({
   const nowIso = new Date().toISOString();
   const verifyResultPath = join(auditDir, `verify-pass-${taskId}.json`);
   const contractSha256 = existingContract?.jsonPath ? sha256File(existingContract.jsonPath) : null;
-  writeProtectedAuditFile(root, verifyResultPath, {
-    ok: true,
-    schema: 4,
-    taskId,
-    contractRevision: existingContract.contract.revision || 1,
-    contractSha256,
-    validForCurrentContract: true,
-    invalidatedByLaterFailure: false,
-    deliveryQualified: true,
-    verifiedAt: nowIso,
-    command: [verifyCmd, ...verifyArgs],
-    executedTestFiles: refTestRels,
-    testSummary,
-    mandatoryRegressionsVerified,
-    exitCode: 0,
-    manifestSha256,
-    frozenFiles,
-    firstFailureStillPreserved: existsSync(ffPath),
-  });
+  writeSignedVerifyPassFile(
+    verifyResultPath,
+    {
+      ok: true,
+      schema: 4,
+      taskId,
+      contractRevision: existingContract.contract.revision || 1,
+      contractSha256,
+      validForCurrentContract: true,
+      invalidatedByLaterFailure: false,
+      deliveryQualified: true,
+      verifiedAt: nowIso,
+      command: [verifyCmd, ...verifyArgs],
+      executedTestFiles: refTestRels,
+      testSummary,
+      mandatoryRegressionsVerified,
+      exitCode: 0,
+      manifestSha256,
+      frozenFiles,
+      firstFailureStillPreserved: existsSync(ffPath),
+    },
+    root,
+  );
   const latestPath = join(auditDir, `verify-latest-${taskId}.json`);
   writeProtectedAuditFile(root, latestPath, {
     ok: true,
@@ -2046,7 +1771,6 @@ export function executeAndVerifyRegressionTest(root, relPath, verifyCmd, verifyA
         const nAbs = normalizePathForScan(absTarget);
         return (
           nArg === nAbs ||
-          (normRel.startsWith('app/') && normalizePathForScan(resolve(root, 'app', s)) === nAbs) ||
           (sem.runnerKind === 'unittest' &&
             customArgs.includes('discover') &&
             existsSync(rAbs) &&
@@ -2140,87 +1864,4 @@ export function syncProjectRegressionGate({
   else doc.regressions.push(record);
   atomicWriteJson(manifestPath, doc);
   return { ok: true, manifestPath, record, executedTests: execProof.executedTests };
-}
-
-export function selectSandboxCopyFileSet({ root, frozenFiles, focusRelPaths = [], maxFiles = 1000 }) {
-  const allRels = Object.keys(frozenFiles || {}).sort();
-  if (allRels.length <= maxFiles) return { files: allRels, focused: false, totalFrozenCount: allRels.length };
-  const frozenSet = new Set(allRels);
-  const selected = new Set();
-  const tryAdd = (raw) => {
-    const n = String(raw || '')
-      .replace(/\\/g, '/')
-      .replace(/^\.\//, '');
-    if (selected.size >= maxFiles || !n || !frozenSet.has(n) || selected.has(n)) return false;
-    selected.add(n);
-    return true;
-  };
-  for (const r of (focusRelPaths || [])
-    .map((x) =>
-      String(x || '')
-        .replace(/\\/g, '/')
-        .replace(/^\.\//, ''),
-    )
-    .filter(Boolean))
-    tryAdd(r);
-  if (root && existsSync(join(root, '.git'))) {
-    for (const [args, slice3] of [
-      [['status', '--porcelain'], true],
-      [['diff', '--name-only', 'HEAD'], false],
-    ]) {
-      try {
-        const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 4000 });
-        if (r.status === 0 && r.stdout)
-          for (const l of r.stdout.split(/\r?\n/)) {
-            const p = (slice3 ? l.slice(3).trim().replace(/^"|"$/g, '').split(' -> ').pop() : l.trim()) || '';
-            if (p) tryAdd(p);
-          }
-      } catch {}
-    }
-  }
-  for (const r of allRels) if (SANDBOX_ROOT_CFG_RE.test(r)) tryAdd(r);
-  const queue = [...selected];
-  const expanded = new Set();
-  const focusDirs = new Set();
-  while (queue.length && selected.size < maxFiles) {
-    const cur = queue.shift();
-    if (expanded.has(cur)) continue;
-    expanded.add(cur);
-    const dn = dirname(cur).replace(/\\/g, '/') === '.' ? '' : dirname(cur).replace(/\\/g, '/');
-    if (dn) {
-      focusDirs.add(dn);
-      for (let wd = dn; wd;) {
-        tryAdd(`${wd}/package.json`);
-        tryAdd(`${wd}/Cargo.toml`);
-        const p = dirname(wd).replace(/\\/g, '/');
-        if (!p || p === '.' || p === wd) break;
-        wd = p;
-      }
-    }
-    if (root && /\.(?:mjs|cjs|js|jsx|ts|tsx)$/i.test(cur) && existsSync(join(root, cur))) {
-      try {
-        for (const m of readFileSync(join(root, cur), 'utf8').matchAll(
-          /(?:from\s+|import\s*\(\s*|require\s*\(\s*)(['"])(\.\.?\/[^'"]+)\1/g,
-        )) {
-          const res = relative(root, resolve(root, dn ? `${dn}/${m[2]}` : m[2])).replace(/\\/g, '/');
-          for (const c of [
-            res,
-            `${res}.mjs`,
-            `${res}.js`,
-            `${res}.cjs`,
-            `${res}.ts`,
-            `${res}/index.mjs`,
-            `${res}/index.js`,
-          ])
-            if (tryAdd(c)) queue.push(c);
-        }
-      } catch {}
-    }
-  }
-  for (const r of allRels) {
-    if (selected.size >= maxFiles) break;
-    const d = dirname(r).replace(/\\/g, '/');
-    if (focusDirs.has(d === '.' ? '' : d)) tryAdd(r);
-  }
-  return { files: [...selected], focused: true, totalFrozenCount: allRels.length };
 }

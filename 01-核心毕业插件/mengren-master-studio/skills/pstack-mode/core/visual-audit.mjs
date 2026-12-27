@@ -3,428 +3,234 @@ import { extname, isAbsolute, relative, resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { realpathSafe, sha256Buf } from './fs-safety.mjs';
 
-const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
-const VALID_PNG_BIT_DEPTHS = {
-  0: new Set([1, 2, 4, 8, 16]),
-  2: new Set([8, 16]),
-  3: new Set([1, 2, 4, 8]),
-  4: new Set([8, 16]),
-  6: new Set([8, 16]),
-};
+const IMG_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_CH = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+const PNG_BITS = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
+const MAX_INF = 64 * 1024 * 1024;
+const rnd = (n, d) => Number(n.toFixed(d));
+const bad = (reason, extra = {}) => ({ ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason, ...extra });
+const smallRes = (w, h, mw, mh) => ({
+  ok: false,
+  code: 'RESOLUTION_TOO_SMALL',
+  width: w,
+  height: h,
+  reason: `${w}x${h}<${mw}x${mh}`,
+});
 
 export function isImageFilePath(filePath) {
-  return typeof filePath === 'string' && IMAGE_EXT_RE.test(filePath.trim());
+  return typeof filePath === 'string' && IMG_EXT_RE.test(filePath.trim());
 }
 
-function paethPredictor(a, b, c) {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  if (pb <= pc) return b;
-  return c;
+function byteEntropy(buf) {
+  if (!buf?.length) return 0;
+  const cnt = new Uint32Array(256);
+  const step = Math.max(1, (buf.length / 16384) | 0);
+  let tot = 0;
+  for (let i = 0; i < buf.length; i += step) (cnt[buf[i]]++, tot++);
+  let e = 0;
+  for (let i = 0; i < 256; i++) if (cnt[i]) e -= (cnt[i] / tot) * Math.log2(cnt[i] / tot);
+  return e;
 }
 
-function computeByteShannonEntropy(buf) {
-  if (!buf || buf.length === 0) return 0;
-  const counts = new Uint32Array(256);
-  const step = Math.max(1, Math.floor(buf.length / 16384));
-  let total = 0;
-  for (let i = 0; i < buf.length; i += step) {
-    counts[buf[i]]++;
-    total++;
-  }
-  let entropy = 0;
-  for (let i = 0; i < 256; i++) {
-    if (counts[i] === 0) continue;
-    const p = counts[i] / total;
-    entropy -= p * Math.log2(p);
-  }
-  return entropy;
+function checkEntropy(buf, width, height, bppLimit, maxBytes = Infinity, rawBuf = null, extra = {}) {
+  const px = width * height;
+  const bpp = px > 0 ? buf.length / px : 0;
+  const ent = byteEntropy(buf);
+  const rawEnt = rawBuf ? byteEntropy(rawBuf) : null;
+  const pixelStats = {
+    bytesPerPixel: rnd(bpp, 5),
+    byteEntropy: rnd(ent, 2),
+    ...(rawEnt !== null ? { rawByteEntropy: rnd(rawEnt, 2) } : {}),
+    ...extra,
+  };
+  const deg =
+    ent < 3.5 || (rawEnt !== null && rawEnt < 1.5) || (px >= 40000 && buf.length < maxBytes && bpp < bppLimit);
+  return deg
+    ? { ok: false, code: 'DEGENERATE_SOLID_OR_BLANK_IMAGE', width, height, pixelStats, reason: 'degenerate' }
+    : { ok: true, code: 'OK', width, height, pixelStats };
 }
 
-function samplePngPixel(currRow, sx, colorType, bitDepth, plte, trns) {
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  let a = 255;
-
-  if (bitDepth === 8) {
-    const bpp = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
-    const px = sx * bpp;
-    if (colorType === 0) {
-      r = g = b = currRow[px];
-    } else if (colorType === 2) {
-      r = currRow[px];
-      g = currRow[px + 1];
-      b = currRow[px + 2];
-    } else if (colorType === 3) {
-      const idx = currRow[px];
-      if (plte && idx * 3 + 2 < plte.length) {
-        r = plte[idx * 3];
-        g = plte[idx * 3 + 1];
-        b = plte[idx * 3 + 2];
-      }
-      if (trns && idx < trns.length) a = trns[idx];
-    } else if (colorType === 4) {
-      r = g = b = currRow[px];
-      a = currRow[px + 1];
-    } else {
-      r = currRow[px];
-      g = currRow[px + 1];
-      b = currRow[px + 2];
-      a = currRow[px + 3];
+function samplePngPx(row, sx, ct, bd, plte, trns) {
+  let idx = -1;
+  if (bd < 8) {
+    const bo = sx * bd;
+    const m = (1 << bd) - 1;
+    const v = (row[bo >> 3] >> (8 - bd - (bo & 7))) & m;
+    if (ct === 3) idx = v;
+    else {
+      const s = Math.round((v * 255) / m);
+      return [s, s, s, 255];
     }
-    return { r, g, b, a };
-  }
-
-  if (bitDepth === 16) {
-    const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4;
-    const px = sx * channels * 2;
-    if (colorType === 0) {
-      r = g = b = currRow[px];
-    } else if (colorType === 2) {
-      r = currRow[px];
-      g = currRow[px + 2];
-      b = currRow[px + 4];
-    } else if (colorType === 4) {
-      r = g = b = currRow[px];
-      a = currRow[px + 2];
-    } else {
-      r = currRow[px];
-      g = currRow[px + 2];
-      b = currRow[px + 4];
-      a = currRow[px + 6];
-    }
-    return { r, g, b, a };
-  }
-
-  const bitOffset = sx * bitDepth;
-  const byteIdx = bitOffset >> 3;
-  const shift = 8 - bitDepth - (bitOffset & 7);
-  const mask = (1 << bitDepth) - 1;
-  const val = (currRow[byteIdx] >> shift) & mask;
-  if (colorType === 3) {
-    if (plte && val * 3 + 2 < plte.length) {
-      r = plte[val * 3];
-      g = plte[val * 3 + 1];
-      b = plte[val * 3 + 2];
-    }
-    if (trns && val < trns.length) a = trns[val];
   } else {
-    const scaled = Math.round((val * 255) / mask);
-    r = g = b = scaled;
+    const st = bd >> 3;
+    const px = sx * PNG_CH[ct] * st;
+    if (ct === 3) idx = row[px];
+    else if (ct === 0 || ct === 4) return [row[px], row[px], row[px], ct === 4 ? row[px + st] : 255];
+    else return [row[px], row[px + st], row[px + st * 2], ct === 6 ? row[px + st * 3] : 255];
   }
-  return { r, g, b, a };
+  const ok = plte && idx * 3 + 2 < plte.length;
+  return [
+    ok ? plte[idx * 3] : 0,
+    ok ? plte[idx * 3 + 1] : 0,
+    ok ? plte[idx * 3 + 2] : 0,
+    trns && idx < trns.length ? trns[idx] : 255,
+  ];
 }
 
-function reconstructPngScanline(filterType, raw, srcOff, stride, bpp, currRow, prevRow) {
-  if (filterType === 0) {
-    currRow.set(raw.subarray(srcOff, srcOff + stride));
-    return true;
-  }
-  if (filterType === 1) {
-    for (let x = 0; x < stride; x++) {
-      currRow[x] = (raw[srcOff + x] + (x >= bpp ? currRow[x - bpp] : 0)) & 0xff;
+function unfilterRow(ft, raw, off, stride, bpp, cur, prev) {
+  if (ft === 0) return (cur.set(raw.subarray(off, off + stride)), true);
+  if (ft < 1 || ft > 4) return false;
+  for (let x = 0; x < stride; x++) {
+    const a = x >= bpp ? cur[x - bpp] : 0;
+    const b = prev[x];
+    let pred = ft === 1 ? a : ft === 2 ? b : (a + b) >>> 1;
+    if (ft === 4) {
+      const c = x >= bpp ? prev[x - bpp] : 0;
+      const p = a + b - c;
+      const pa = Math.abs(p - a);
+      const pb = Math.abs(p - b);
+      pred = pa <= pb && pa <= Math.abs(p - c) ? a : pb <= Math.abs(p - c) ? b : c;
     }
-    return true;
+    cur[x] = (raw[off + x] + pred) & 0xff;
   }
-  if (filterType === 2) {
-    for (let x = 0; x < stride; x++) {
-      currRow[x] = (raw[srcOff + x] + prevRow[x]) & 0xff;
-    }
-    return true;
-  }
-  if (filterType === 3) {
-    for (let x = 0; x < stride; x++) {
-      const a = x >= bpp ? currRow[x - bpp] : 0;
-      const b = prevRow[x];
-      currRow[x] = (raw[srcOff + x] + ((a + b) >>> 1)) & 0xff;
-    }
-    return true;
-  }
-  if (filterType === 4) {
-    for (let x = 0; x < stride; x++) {
-      const a = x >= bpp ? currRow[x - bpp] : 0;
-      const b = prevRow[x];
-      const c = x >= bpp ? prevRow[x - bpp] : 0;
-      currRow[x] = (raw[srcOff + x] + paethPredictor(a, b, c)) & 0xff;
-    }
-    return true;
-  }
-  return false;
+  return true;
 }
 
-function parsePngAndAnalyzePixels(buf, minWidth, minHeight) {
-  let offset = 8;
-  let width = 0;
-  let height = 0;
-  let bitDepth = 0;
-  let colorType = 0;
-  let interlace = 0;
-  let hasIhdr = false;
-  let hasIend = false;
+function parsePng(buf, minW, minH) {
+  let off = 8;
+  let w = 0;
+  let h = 0;
+  let bd = 0;
+  let ct = 0;
+  let il = 0;
+  let ihdr = false;
+  let iend = false;
   let plte = null;
   let trns = null;
-  const idatChunks = [];
+  const idat = [];
 
-  while (offset + 12 <= buf.length) {
-    const length = buf.readUInt32BE(offset);
-    const type = buf.toString('ascii', offset + 4, offset + 8);
-    const dataStart = offset + 8;
-    const dataEnd = dataStart + length;
-    if (dataEnd + 4 > buf.length) {
-      return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: `PNG chunk ${type} 长度越界` };
-    }
+  while (off + 12 <= buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.toString('ascii', off + 4, off + 8);
+    const ds = off + 8;
+    const de = ds + len;
+    if (de + 4 > buf.length) return bad(type, { width: w, height: h });
     if (type === 'IHDR') {
-      if (length !== 13) return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'PNG IHDR 长度非法' };
-      hasIhdr = true;
-      width = buf.readUInt32BE(dataStart);
-      height = buf.readUInt32BE(dataStart + 4);
-      bitDepth = buf[dataStart + 8];
-      colorType = buf[dataStart + 9];
-      interlace = buf[dataStart + 12];
-    } else if (type === 'PLTE') {
-      plte = buf.subarray(dataStart, dataEnd);
-    } else if (type === 'tRNS') {
-      trns = buf.subarray(dataStart, dataEnd);
-    } else if (type === 'IDAT') {
-      idatChunks.push(buf.subarray(dataStart, dataEnd));
-    } else if (type === 'IEND') {
-      hasIend = true;
+      if (len !== 13) return bad('IHDR', { width: w, height: h });
+      ihdr = true;
+      w = buf.readUInt32BE(ds);
+      h = buf.readUInt32BE(ds + 4);
+      bd = buf[ds + 8];
+      ct = buf[ds + 9];
+      il = buf[ds + 12];
+    } else if (type === 'PLTE') plte = buf.subarray(ds, de);
+    else if (type === 'tRNS') trns = buf.subarray(ds, de);
+    else if (type === 'IDAT') idat.push(buf.subarray(ds, de));
+    else if (type === 'IEND') {
+      iend = true;
       break;
     }
-    offset = dataEnd + 4;
+    off = de + 4;
   }
 
-  if (!hasIhdr || !hasIend || width <= 0 || height <= 0 || idatChunks.length === 0) {
-    return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'PNG 缺少 IHDR/IDAT/IEND 完整结构' };
-  }
-  if (width < minWidth || height < minHeight) {
-    return {
-      ok: false,
-      code: 'RESOLUTION_TOO_SMALL',
-      width,
-      height,
-      reason: `截图分辨率过小 (${width}x${height} < ${minWidth}x${minHeight})`,
-    };
-  }
-  if (
-    !VALID_PNG_BIT_DEPTHS[colorType] ||
-    !VALID_PNG_BIT_DEPTHS[colorType].has(bitDepth) ||
-    (interlace !== 0 && interlace !== 1)
-  ) {
-    return {
-      ok: false,
-      code: 'TRUNCATED_OR_CORRUPT_IMAGE',
-      width,
-      height,
-      reason: `非法 PNG IHDR 参数 (colorType=${colorType}, bitDepth=${bitDepth}, interlace=${interlace})`,
-    };
-  }
-  if (colorType === 3 && !plte) {
-    return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', width, height, reason: '索引色 PNG 缺少 PLTE 调色板' };
-  }
+  const wh = { width: w, height: h };
+  if (!ihdr || !iend || w <= 0 || h <= 0 || !idat.length) return bad('PNG', wh);
+  if (w < minW || h < minH) return smallRes(w, h, minW, minH);
+  if (!PNG_BITS[ct]?.includes(bd) || (il !== 0 && il !== 1) || (ct === 3 && !plte)) return bad('IHDR', wh);
 
-  const idatBuf = Buffer.concat(idatChunks);
-  const channelsEst = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
-  const strideEst = Math.ceil((width * channelsEst * bitDepth) / 8);
-  const expectedRawBytes = height * (1 + strideEst);
-  const MAX_INFLATE_BYTES = 64 * 1024 * 1024;
-  if (expectedRawBytes > MAX_INFLATE_BYTES) {
-    const pixels = width * height;
-    const bytesPerPixel = pixels > 0 ? idatBuf.length / pixels : 0;
-    const idatEntropy = computeByteShannonEntropy(idatBuf);
-    const pixelStats = {
-      bytesPerPixel: Number(bytesPerPixel.toFixed(5)),
-      byteEntropy: Number(idatEntropy.toFixed(2)),
-      bitDepth,
+  const idatBuf = Buffer.concat(idat);
+  const bpx = PNG_CH[ct] * bd;
+  const stride = Math.ceil((w * bpx) / 8);
+  const rowLen = 1 + stride;
+  const expectedRawBytes = h * rowLen;
+  if (expectedRawBytes > MAX_INF) {
+    return checkEntropy(idatBuf, w, h, 0.005, Infinity, null, {
+      bitDepth: bd,
       oversizedPngFallback: true,
       expectedRawBytes,
-    };
-    if (idatEntropy < 3.5 || (pixels >= 40000 && bytesPerPixel < 0.005)) {
-      return {
-        ok: false,
-        code: 'DEGENERATE_SOLID_OR_BLANK_IMAGE',
-        width,
-        height,
-        pixelStats,
-        reason: `超大 PNG 截图(${width}x${height})疑似纯色或空白退化图 (bytesPerPixel=${pixelStats.bytesPerPixel}, byteEntropy=${pixelStats.byteEntropy})`,
-      };
-    }
-    return { ok: true, code: 'OK', width, height, pixelStats };
+    });
   }
   let raw;
   try {
-    raw = inflateSync(idatBuf, { maxOutputLength: MAX_INFLATE_BYTES });
-  } catch (err) {
-    return {
-      ok: false,
-      code: 'TRUNCATED_OR_CORRUPT_IMAGE',
-      width,
-      height,
-      reason: `PNG IDAT 解压失败: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    raw = inflateSync(idatBuf, { maxOutputLength: MAX_INF });
+  } catch {
+    return bad('inflate', wh);
+  }
+  if (il !== 0) return checkEntropy(idatBuf, w, h, 0.01, Infinity, raw, { bitDepth: bd, interlace: il });
+  if (raw.length < expectedRawBytes) return bad('trunc', wh);
+
+  const bpp = Math.max(1, Math.ceil(bpx / 8));
+  const mx = (w * 0.02) | 0;
+  const my = (h * 0.02) | 0;
+  const cols = [];
+  const rows = new Map();
+  let maxY = 0;
+  for (let g = 0; g < 32; g++) {
+    cols.push(Math.min(w - 1, mx + Math.floor(((g + 0.5) * Math.max(1, w - mx * 2)) / 32)));
+    const sy = Math.min(h - 1, my + Math.floor(((g + 0.5) * Math.max(1, h - my * 2)) / 32));
+    rows.set(sy, (rows.get(sy) || 0) + 1);
+    if (sy > maxY) maxY = sy;
   }
 
-  if (interlace !== 0) {
-    const pixels = width * height;
-    const bytesPerPixel = pixels > 0 ? idatBuf.length / pixels : 0;
-    const idatEntropy = computeByteShannonEntropy(idatBuf);
-    const rawEntropy = computeByteShannonEntropy(raw);
-    const pixelStats = {
-      bytesPerPixel: Number(bytesPerPixel.toFixed(5)),
-      byteEntropy: Number(idatEntropy.toFixed(2)),
-      rawByteEntropy: Number(rawEntropy.toFixed(2)),
-      bitDepth,
-      interlace,
-    };
-    if (idatEntropy < 3.5 || rawEntropy < 1.5 || (pixels >= 40000 && bytesPerPixel < 0.01)) {
-      return {
-        ok: false,
-        code: 'DEGENERATE_SOLID_OR_BLANK_IMAGE',
-        width,
-        height,
-        pixelStats,
-        reason: `PNG 截图(${bitDepth}-bit/interlace=${interlace})为纯色或空白退化图 (bytesPerPixel=${pixelStats.bytesPerPixel}, byteEntropy=${pixelStats.byteEntropy}, rawByteEntropy=${pixelStats.rawByteEntropy})`,
-      };
-    }
-    return { ok: true, code: 'OK', width, height, pixelStats };
-  }
-
-  const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
-  const bitsPerPixel = channels * bitDepth;
-  const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8));
-  const stride = Math.ceil((width * bitsPerPixel) / 8);
-  const rowLen = 1 + stride;
-  if (raw.length < height * rowLen) {
-    return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', width, height, reason: 'PNG 解压像素行数据不完整' };
-  }
-
-  const grid = 32;
-  const marginX = Math.floor(width * 0.02);
-  const marginY = Math.floor(height * 0.02);
-  const innerW = Math.max(1, width - marginX * 2);
-  const innerH = Math.max(1, height - marginY * 2);
-  const sampleCols = [];
-  for (let gx = 0; gx < grid; gx++) {
-    sampleCols.push(Math.min(width - 1, marginX + Math.floor(((gx + 0.5) * innerW) / grid)));
-  }
-  const sampleRowMap = new Map();
-  for (let gy = 0; gy < grid; gy++) {
-    const sy = Math.min(height - 1, marginY + Math.floor(((gy + 0.5) * innerH) / grid));
-    sampleRowMap.set(sy, (sampleRowMap.get(sy) || 0) + 1);
-  }
-  let maxSampleRow = 0;
-  for (const sy of sampleRowMap.keys()) {
-    if (sy > maxSampleRow) maxSampleRow = sy;
-  }
-
-  let prevRow = new Uint8Array(stride);
-  let currRow = new Uint8Array(stride);
+  let prev = new Uint8Array(stride);
+  let cur = new Uint8Array(stride);
   const buckets = new Set();
-  let sampleCount = 0;
-  let transparentCount = 0;
-  let blackCount = 0;
-  let whiteCount = 0;
-  let sumLuma = 0;
-  let sumLumaSq = 0;
+  let sCnt = 0;
+  let tCnt = 0;
+  let bCnt = 0;
+  let wCnt = 0;
+  let sumL = 0;
+  let sumL2 = 0;
 
-  for (let y = 0; y <= maxSampleRow; y++) {
+  for (let y = 0; y <= maxY; y++) {
     const base = y * rowLen;
-    const filterType = raw[base];
-    if (!reconstructPngScanline(filterType, raw, base + 1, stride, bpp, currRow, prevRow)) {
-      return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', width, height, reason: `非法 PNG 滤镜类型: ${filterType}` };
-    }
-
-    const rowWeight = sampleRowMap.get(y);
-    if (rowWeight) {
-      for (let w = 0; w < rowWeight; w++) {
-        for (const sx of sampleCols) {
-          const { r, g, b, a } = samplePngPixel(currRow, sx, colorType, bitDepth, plte, trns);
-          sampleCount++;
-          if (a < 16) {
-            transparentCount++;
-          } else {
-            if (r <= 12 && g <= 12 && b <= 12) blackCount++;
-            else if (r >= 243 && g >= 243 && b >= 243) whiteCount++;
-          }
-          buckets.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
-          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-          sumLuma += luma;
-          sumLumaSq += luma * luma;
-        }
+    if (!unfilterRow(raw[base], raw, base + 1, stride, bpp, cur, prev)) return bad('filter', wh);
+    for (let rep = rows.get(y) || 0; rep > 0; rep--) {
+      for (const sx of cols) {
+        const [r, g, b, a] = samplePngPx(cur, sx, ct, bd, plte, trns);
+        sCnt++;
+        if (a < 16) tCnt++;
+        else if (r <= 12 && g <= 12 && b <= 12) bCnt++;
+        else if (r >= 243 && g >= 243 && b >= 243) wCnt++;
+        buckets.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+        const l = 0.299 * r + 0.587 * g + 0.114 * b;
+        sumL += l;
+        sumL2 += l * l;
       }
     }
-
-    const tmp = prevRow;
-    prevRow = currRow;
-    currRow = tmp;
+    [prev, cur] = [cur, prev];
   }
 
-  const transparentRatio = sampleCount > 0 ? transparentCount / sampleCount : 0;
-  const blackRatio = sampleCount > 0 ? blackCount / sampleCount : 0;
-  const whiteRatio = sampleCount > 0 ? whiteCount / sampleCount : 0;
-  const blankRatio = Math.max(transparentRatio, blackRatio, whiteRatio);
-  const meanLuma = sampleCount > 0 ? sumLuma / sampleCount : 0;
-  const lumaStdDev = sampleCount > 0 ? Math.sqrt(Math.max(0, sumLumaSq / sampleCount - meanLuma * meanLuma)) : 0;
+  const [tr, br, wr, mean] = [tCnt, bCnt, wCnt, sumL].map((n) => (sCnt ? n / sCnt : 0));
+  const blr = Math.max(tr, br, wr);
+  const std = sCnt ? Math.sqrt(Math.max(0, sumL2 / sCnt - mean * mean)) : 0;
   const pixelStats = {
-    sampleCount,
+    sampleCount: sCnt,
     uniqueColorBuckets: buckets.size,
-    meanLuma: Number(meanLuma.toFixed(2)),
-    lumaStdDev: Number(lumaStdDev.toFixed(2)),
-    transparentRatio: Number(transparentRatio.toFixed(4)),
-    blackRatio: Number(blackRatio.toFixed(4)),
-    whiteRatio: Number(whiteRatio.toFixed(4)),
-    blankRatio: Number(blankRatio.toFixed(4)),
-    bitDepth,
+    meanLuma: rnd(mean, 2),
+    lumaStdDev: rnd(std, 2),
+    transparentRatio: rnd(tr, 4),
+    blackRatio: rnd(br, 4),
+    whiteRatio: rnd(wr, 4),
+    blankRatio: rnd(blr, 4),
+    bitDepth: bd,
   };
-
-  if (transparentRatio >= 0.98) {
-    return {
-      ok: false,
-      code: 'DEGENERATE_FULLY_TRANSPARENT',
-      width,
-      height,
-      pixelStats,
-      reason: `PNG 截图近乎全透明 (transparentRatio=${pixelStats.transparentRatio})`,
-    };
+  if (tr >= 0.98) return { ok: false, code: 'DEGENERATE_FULLY_TRANSPARENT', ...wh, pixelStats, reason: 'transparent' };
+  if ((buckets.size <= 2 && std < 2) || (blr >= 0.995 && std < 3)) {
+    return { ok: false, code: 'DEGENERATE_SOLID_OR_BLANK_IMAGE', ...wh, pixelStats, reason: 'blank' };
   }
-  if (buckets.size <= 2 && lumaStdDev < 2.0) {
-    return {
-      ok: false,
-      code: 'DEGENERATE_SOLID_OR_BLANK_IMAGE',
-      width,
-      height,
-      pixelStats,
-      reason: `PNG 截图为纯色/黑屏/白屏退化图 (uniqueColorBuckets=${buckets.size}, lumaStdDev=${pixelStats.lumaStdDev})`,
-    };
-  }
-  if ((blankRatio >= 0.995 || whiteRatio >= 0.995) && lumaStdDev < 3.0) {
-    return {
-      ok: false,
-      code: 'DEGENERATE_SOLID_OR_BLANK_IMAGE',
-      width,
-      height,
-      pixelStats,
-      reason: `PNG 截图几乎全黑或全白 (blankRatio=${pixelStats.blankRatio}, whiteRatio=${pixelStats.whiteRatio}, lumaStdDev=${pixelStats.lumaStdDev})`,
-    };
-  }
-  return { ok: true, code: 'OK', width, height, pixelStats };
+  return { ok: true, code: 'OK', ...wh, pixelStats };
 }
 
-function parseJpegInfo(buf) {
-  let hasEoi = false;
-  const tailStart = Math.max(0, buf.length - 64);
-  for (let i = buf.length - 2; i >= tailStart; i--) {
+function parseJpeg(buf) {
+  let eoi = false;
+  for (let i = buf.length - 2; i >= Math.max(0, buf.length - 64); i--)
     if (buf[i] === 0xff && buf[i + 1] === 0xd9) {
-      hasEoi = true;
+      eoi = true;
       break;
     }
-  }
-  if (!hasEoi) return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'JPEG 缺少 EOI (FF D9) 尾标记' };
-
+  if (!eoi) return bad('JPEG');
   let off = 2;
   while (off + 4 <= buf.length) {
     if (buf[off] !== 0xff) {
@@ -432,58 +238,38 @@ function parseJpegInfo(buf) {
       continue;
     }
     while (off < buf.length && buf[off] === 0xff) off++;
-    if (off >= buf.length) break;
-    const marker = buf[off++];
-    if (marker === 0xd9 || marker === 0xda) break;
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    const mk = buf[off++];
+    if (off > buf.length || mk === 0xd9 || mk === 0xda) break;
+    if (mk === 0x01 || (mk >= 0xd0 && mk <= 0xd7)) continue;
     if (off + 2 > buf.length) break;
-    const segLen = buf.readUInt16BE(off);
-    if (segLen < 2 || off + segLen > buf.length) {
-      return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'JPEG 段长度越界' };
+    const len = buf.readUInt16BE(off);
+    if (len < 2 || off + len > buf.length) return bad('JPEG');
+    if (mk >= 0xc0 && mk <= 0xcf && mk !== 0xc4 && mk !== 0xc8 && mk !== 0xcc) {
+      return len < 7 ? bad('JPEG') : { ok: true, height: buf.readUInt16BE(off + 3), width: buf.readUInt16BE(off + 5) };
     }
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      if (segLen < 7) return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'JPEG SOF 段过短' };
-      const height = buf.readUInt16BE(off + 3);
-      const width = buf.readUInt16BE(off + 5);
-      return { ok: true, width, height };
-    }
-    off += segLen;
+    off += len;
   }
-  return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'JPEG 未找到有效 SOF 尺寸头' };
+  return bad('JPEG');
 }
 
-function parseWebpInfo(buf) {
-  if (buf.length < 30) return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'WebP 头过短' };
-  const riffSize = buf.readUInt32LE(4);
-  if (riffSize < 22 || riffSize + 8 > buf.length) {
+function parseWebp(buf) {
+  if (buf.length < 30 || buf.readUInt32LE(4) < 22 || buf.readUInt32LE(4) + 8 > buf.length) return bad('WebP');
+  const ck = buf.toString('ascii', 12, 16);
+  if (ck === 'VP8X')
     return {
-      ok: false,
-      code: 'TRUNCATED_OR_CORRUPT_IMAGE',
-      reason: `WebP RIFF 声明长度越界 (${riffSize + 8}B > ${buf.length}B)`,
+      ok: true,
+      width: 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16)),
+      height: 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16)),
     };
+  if (ck === 'VP8L') {
+    if (buf[20] !== 0x2f) return bad('VP8L');
+    const b = buf.readUInt32LE(21);
+    return { ok: true, width: (b & 0x3fff) + 1, height: ((b >> 14) & 0x3fff) + 1 };
   }
-  const chunkType = buf.toString('ascii', 12, 16);
-  if (chunkType === 'VP8X') {
-    const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
-    const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
-    return { ok: true, width, height };
+  if (ck === 'VP8 ' && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+    return { ok: true, width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
   }
-  if (chunkType === 'VP8L') {
-    if (buf[20] !== 0x2f) return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'WebP VP8L 签名非法' };
-    const bits = buf.readUInt32LE(21);
-    const width = (bits & 0x3fff) + 1;
-    const height = ((bits >> 14) & 0x3fff) + 1;
-    return { ok: true, width, height };
-  }
-  if (chunkType === 'VP8 ') {
-    if (buf[23] !== 0x9d || buf[24] !== 0x01 || buf[25] !== 0x2a) {
-      return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: 'WebP VP8 关键帧签名非法' };
-    }
-    const width = buf.readUInt16LE(26) & 0x3fff;
-    const height = buf.readUInt16LE(28) & 0x3fff;
-    return { ok: true, width, height };
-  }
-  return { ok: false, code: 'TRUNCATED_OR_CORRUPT_IMAGE', reason: `不支持的 WebP chunk: ${chunkType}` };
+  return bad('WebP');
 }
 
 export function inspectImageFileSync(
@@ -498,259 +284,92 @@ export function inspectImageFileSync(
     minHeight = 200,
   } = {},
 ) {
-  const mkRes = (partial) => {
+  const ctx = { absPath: '', relPath: '', sha256: null, format: null, width: 0, height: 0, bytes: 0 };
+  const mk = (partial) => {
     const ok = Boolean(partial.ok);
     const code = partial.code || (ok ? 'OK' : 'FILE_MISSING');
     const reason = partial.reason || '';
-    const stats = partial.pixelStats || null;
+    const s = partial.pixelStats || null;
     return {
       ok,
       code,
-      failureCode: ok ? null : code,
-      absPath: '',
-      relPath: '',
-      sha256: null,
-      format: null,
-      width: 0,
-      height: 0,
-      bytes: 0,
-      distinctColors: stats?.uniqueColorBuckets ?? null,
-      lumaStdDev: stats?.lumaStdDev ?? null,
-      blankRatio: stats?.blankRatio ?? null,
-      blackRatio: stats?.blackRatio ?? null,
-      whiteRatio: stats?.whiteRatio ?? null,
-      pixelStats: stats,
+      ...ctx,
+      distinctColors: s?.uniqueColorBuckets ?? null,
+      lumaStdDev: s?.lumaStdDev ?? null,
+      blankRatio: s?.blankRatio ?? null,
+      blackRatio: s?.blackRatio ?? null,
+      whiteRatio: s?.whiteRatio ?? null,
+      pixelStats: s,
       reason,
-      failureReason: ok ? '' : reason,
       ...partial,
       failureCode: ok ? null : code,
       failureReason: ok ? '' : reason,
     };
   };
 
-  if (typeof filePath !== 'string' || !filePath.trim()) {
-    return mkRes({ code: 'FILE_MISSING', reason: '截图路径为空' });
-  }
-  const trimmed = filePath.trim();
-  const baseRaw = baseDir || projectDir || '';
-  const resolvedBase = baseRaw ? resolve(baseRaw) : '';
-  const absPath = isAbsolute(trimmed)
-    ? resolve(trimmed)
-    : resolvedBase
-      ? resolve(resolvedBase, trimmed)
-      : resolve(trimmed);
-  const relPath = resolvedBase ? relative(resolvedBase, absPath).replace(/\\/g, '/') : trimmed.replace(/\\/g, '/');
-
-  if (!existsSync(absPath)) {
-    return mkRes({ code: 'FILE_MISSING', absPath, relPath, reason: `截图文件不存在: ${trimmed}` });
-  }
-
-  let lst;
-  try {
-    lst = lstatSync(absPath);
-  } catch {
-    return mkRes({ code: 'FILE_MISSING', absPath, relPath, reason: `无法读取截图状态: ${trimmed}` });
-  }
-
-  const explicitRoots = Array.isArray(allowedRoots)
-    ? allowedRoots.filter((r) => typeof r === 'string' && r.trim()).map((r) => resolve(r))
-    : [];
-  const boundaryRoots = explicitRoots.length > 0 ? explicitRoots : resolvedBase ? [resolvedBase] : [];
-  if (boundaryRoots.length > 0) {
-    const realTarget = realpathSafe(absPath);
-    const insideAnyRoot = boundaryRoots.some((rootDir) => {
-      const realRoot = realpathSafe(rootDir);
-      const relReal = relative(realRoot, realTarget);
-      return (
-        relReal === '' ||
-        (relReal !== '..' && !relReal.startsWith('../') && !relReal.startsWith('..\\') && !isAbsolute(relReal))
-      );
-    });
-    if (!insideAnyRoot) {
-      return mkRes({
-        code: 'SYMLINK_ESCAPE_FORBIDDEN',
-        absPath,
-        relPath,
-        reason: `截图路径或符号链接越界逃逸: ${trimmed}`,
-      });
+  const trimmed = typeof filePath === 'string' ? filePath.trim() : '';
+  if (!trimmed) return mk({ code: 'FILE_MISSING', reason: 'empty' });
+  const base = baseDir || projectDir ? resolve(baseDir || projectDir) : '';
+  ctx.absPath = isAbsolute(trimmed) ? resolve(trimmed) : base ? resolve(base, trimmed) : resolve(trimmed);
+  ctx.relPath = (base ? relative(base, ctx.absPath) : trimmed).replace(/\\/g, '/');
+  const tryStat = (fn) => {
+    try {
+      return existsSync(ctx.absPath) ? fn(ctx.absPath) : null;
+    } catch {
+      return null;
     }
-  } else if (lst.isSymbolicLink()) {
-    return mkRes({ code: 'SYMLINK_ESCAPE_FORBIDDEN', absPath, relPath, reason: `禁止无基目录符号链接截图: ${trimmed}` });
-  }
+  };
+  const lst = tryStat(lstatSync);
+  if (!lst) return mk({ code: 'FILE_MISSING', reason: trimmed });
 
-  let st;
-  try {
-    st = statSync(absPath);
-  } catch {
-    return mkRes({ code: 'FILE_MISSING', absPath, relPath, reason: `无法访问截图文件: ${trimmed}` });
-  }
-  if (!st.isFile()) {
-    return mkRes({ code: 'NOT_A_REGULAR_FILE', absPath, relPath, reason: `截图路径不是普通文件: ${trimmed}` });
-  }
-
-  const ext = extname(absPath).toLowerCase();
-  if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
-    return mkRes({
-      code: 'UNSUPPORTED_IMAGE_FORMAT',
-      absPath,
-      relPath,
-      bytes: st.size,
-      reason: `不支持的截图扩展名: ${ext}`,
-    });
-  }
-  if (st.size > maxBytes) {
-    return mkRes({
-      code: 'FILE_TOO_LARGE',
-      absPath,
-      relPath,
-      bytes: st.size,
-      reason: `截图体积过大 (${st.size}B > ${maxBytes}B)`,
-    });
-  }
-  if (st.size < 24) {
-    return mkRes({
-      code: 'FILE_TOO_SMALL',
-      absPath,
-      relPath,
-      bytes: st.size,
-      reason: `截图体积过小 (${st.size}B < ${minBytes}B)`,
-    });
-  }
-
-  const buf = readFileSync(absPath);
-  const sha256 = sha256Buf(buf);
-
-  const isPngMagic =
-    buf.length >= 24 &&
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a;
-  const isJpegMagic = buf.length >= 16 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-  const isWebpMagic =
-    buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP';
-
-  if (isPngMagic) {
-    const parsed = parsePngAndAnalyzePixels(buf, minWidth, minHeight);
-    if (!parsed.ok) {
-      return mkRes({
-        ok: false,
-        code: parsed.code,
-        absPath,
-        relPath,
-        sha256,
-        format: 'png',
-        width: parsed.width || 0,
-        height: parsed.height || 0,
-        bytes: buf.length,
-        pixelStats: parsed.pixelStats || null,
-        reason: parsed.reason || '',
-      });
+  const roots = (Array.isArray(allowedRoots) ? allowedRoots : [])
+    .filter((r) => typeof r === 'string' && r.trim())
+    .map((r) => resolve(r));
+  const bounds = roots.length ? roots : base ? [base] : [];
+  if (bounds.length) {
+    const real = realpathSafe(ctx.absPath);
+    if (
+      !bounds.some((r) => {
+        const rel = relative(realpathSafe(r), real);
+        return rel === '' || (rel !== '..' && !/^\.\.[\\/]/.test(rel) && !isAbsolute(rel));
+      })
+    ) {
+      return mk({ code: 'SYMLINK_ESCAPE_FORBIDDEN', reason: trimmed });
     }
-    if (buf.length < minBytes) {
-      return mkRes({
-        ok: false,
-        code: 'FILE_TOO_SMALL',
-        absPath,
-        relPath,
-        sha256,
-        format: 'png',
-        width: parsed.width || 0,
-        height: parsed.height || 0,
-        bytes: buf.length,
-        pixelStats: parsed.pixelStats || null,
-        reason: `截图体积过小 (${buf.length}B < ${minBytes}B)`,
-      });
-    }
-    return mkRes({
-      ok: true,
-      code: 'OK',
-      absPath,
-      relPath,
-      sha256,
-      format: 'png',
-      width: parsed.width || 0,
-      height: parsed.height || 0,
-      bytes: buf.length,
-      pixelStats: parsed.pixelStats || null,
-    });
-  }
+  } else if (lst.isSymbolicLink()) return mk({ code: 'SYMLINK_ESCAPE_FORBIDDEN', reason: trimmed });
 
-  if (buf.length < minBytes) {
-    return mkRes({
-      code: 'FILE_TOO_SMALL',
-      absPath,
-      relPath,
-      sha256,
-      bytes: buf.length,
-      reason: `截图体积过小 (${buf.length}B < ${minBytes}B)`,
-    });
-  }
+  const st = tryStat(statSync);
+  if (!st) return mk({ code: 'FILE_MISSING', reason: trimmed });
+  if (!st.isFile()) return mk({ code: 'NOT_A_REGULAR_FILE', reason: trimmed });
+  ctx.bytes = st.size;
+  const ext = extname(ctx.absPath).toLowerCase();
+  if (!IMG_EXT_RE.test(ext)) return mk({ code: 'UNSUPPORTED_IMAGE_FORMAT', reason: ext });
+  if (ctx.bytes > maxBytes) return mk({ code: 'FILE_TOO_LARGE', reason: `${ctx.bytes}>${maxBytes}` });
+  if (ctx.bytes < 24) return mk({ code: 'FILE_TOO_SMALL', reason: `${ctx.bytes}<${minBytes}` });
 
-  if (isJpegMagic || isWebpMagic) {
-    const format = isJpegMagic ? 'jpeg' : 'webp';
-    const parsed = isJpegMagic ? parseJpegInfo(buf) : parseWebpInfo(buf);
-    if (!parsed.ok) {
-      return mkRes({ code: parsed.code, absPath, relPath, sha256, format, bytes: buf.length, reason: parsed.reason });
-    }
-    if (parsed.width < minWidth || parsed.height < minHeight) {
-      return mkRes({
-        code: 'RESOLUTION_TOO_SMALL',
-        absPath,
-        relPath,
-        sha256,
-        format,
-        width: parsed.width,
-        height: parsed.height,
-        bytes: buf.length,
-        reason: `截图分辨率过小 (${parsed.width}x${parsed.height} < ${minWidth}x${minHeight})`,
-      });
-    }
-    const pixels = parsed.width * parsed.height;
-    const bytesPerPixel = pixels > 0 ? buf.length / pixels : 0;
-    const entropy = computeByteShannonEntropy(buf);
-    const pixelStats = {
-      bytesPerPixel: Number(bytesPerPixel.toFixed(5)),
-      byteEntropy: Number(entropy.toFixed(2)),
-    };
-    if ((pixels >= 40000 && buf.length < 2048 && bytesPerPixel < 0.005) || entropy < 3.5) {
-      return mkRes({
-        code: 'DEGENERATE_SOLID_OR_BLANK_IMAGE',
-        absPath,
-        relPath,
-        sha256,
-        format,
-        width: parsed.width,
-        height: parsed.height,
-        bytes: buf.length,
-        pixelStats,
-        reason: `压缩图疑似纯色/空白退化 (bytesPerPixel=${pixelStats.bytesPerPixel}, entropy=${pixelStats.byteEntropy})`,
-      });
-    }
-    return mkRes({
-      ok: true,
-      code: 'OK',
-      absPath,
-      relPath,
-      sha256,
-      format,
-      width: parsed.width,
-      height: parsed.height,
-      bytes: buf.length,
-      pixelStats,
-    });
-  }
+  const buf = readFileSync(ctx.absPath);
+  ctx.bytes = buf.length;
+  ctx.sha256 = sha256Buf(buf);
 
-  return mkRes({
-    code: 'INVALID_IMAGE_HEADER',
-    absPath,
-    relPath,
-    sha256,
-    bytes: buf.length,
-    reason: '文件魔数头非合法 PNG/JPEG/WebP 图像',
-  });
+  if (ctx.bytes >= 24 && buf.subarray(0, 8).equals(PNG_MAGIC)) {
+    ctx.format = 'png';
+    const p = parsePng(buf, minWidth, minHeight);
+    return !p.ok
+      ? mk(p)
+      : ctx.bytes < minBytes
+        ? mk({ ...p, ok: false, code: 'FILE_TOO_SMALL', reason: `${ctx.bytes}<${minBytes}` })
+        : mk(p);
+  }
+  if (ctx.bytes < minBytes) return mk({ code: 'FILE_TOO_SMALL', reason: `${ctx.bytes}<${minBytes}` });
+
+  const isJpeg = ctx.bytes >= 16 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isWebp = ctx.bytes >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP';
+  if (!isJpeg && !isWebp) return mk({ code: 'INVALID_IMAGE_HEADER', reason: 'magic' });
+
+  ctx.format = isJpeg ? 'jpeg' : 'webp';
+  const p = isJpeg ? parseJpeg(buf) : parseWebp(buf);
+  if (!p.ok) return mk(p);
+  return p.width < minWidth || p.height < minHeight
+    ? mk(smallRes(p.width, p.height, minWidth, minHeight))
+    : mk(checkEntropy(buf, p.width, p.height, 0.005, 2048));
 }

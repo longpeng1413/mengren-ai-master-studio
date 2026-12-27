@@ -30,11 +30,7 @@ const NEXT_AUDIT_HINT = '运行 npm run audit:projects <工作区根目录> 可�
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
 
-const RECOMMENDED_RULES = [
-  'model-effort-advisor.md',
-  'slash-command-advisor.md',
-  'open-artifact-location.md',
-];
+const RECOMMENDED_RULES = ['model-effort-advisor.md', 'slash-command-advisor.md', 'open-artifact-location.md'];
 
 function findExistingPristineBackup(paths) {
   if (existsSync(paths.installStatePath)) {
@@ -74,13 +70,17 @@ function pruneOldNonPristineBackups(backupsBaseDir, keepRecent = 3) {
       const mp = join(full, 'backup-manifest.json');
       let isPristine = false;
       if (existsSync(mp)) {
-        try { isPristine = JSON.parse(readFileSync(mp, 'utf8'))?.pristine === true; } catch {}
+        try {
+          isPristine = JSON.parse(readFileSync(mp, 'utf8'))?.pristine === true;
+        } catch {}
       }
       if (!isPristine) nonPristine.push({ name: ent.name, full });
     }
     nonPristine.sort((a, b) => b.name.localeCompare(a.name));
     for (let i = keepRecent; i < nonPristine.length; i++) {
-      try { rmSync(nonPristine[i].full, { recursive: true, force: true }); } catch {}
+      try {
+        rmSync(nonPristine[i].full, { recursive: true, force: true });
+      } catch {}
     }
   } catch {}
 }
@@ -173,7 +173,9 @@ export async function runInstall(options = {}) {
   } = options;
 
   const paths = resolveKitPaths({ kitRoot, targetHome });
-  process.stderr.write(`[install 1/5] 校验核心插件 ${EXPECTED_PLUGIN_FILE_COUNT} 文件与整树指纹 ${PLUGIN_SHORT_ID}...\n`);
+  process.stderr.write(
+    `[install 1/5] 校验核心插件 ${EXPECTED_PLUGIN_FILE_COUNT} 文件与整树指纹 ${PLUGIN_SHORT_ID}...\n`,
+  );
   const sourceCheck = verifySourcePlugin(paths);
 
   if (dryRun) {
@@ -195,12 +197,14 @@ export async function runInstall(options = {}) {
 
   let prevState = null;
   if (existsSync(paths.installStatePath)) {
-    try { prevState = JSON.parse(readFileSync(paths.installStatePath, 'utf8')); } catch {}
+    try {
+      prevState = JSON.parse(readFileSync(paths.installStatePath, 'utf8'));
+    } catch {}
   }
   const existingPristine = prevState
-    ? (prevState.pristineBackupDir && existsSync(join(prevState.pristineBackupDir, 'backup-manifest.json'))
+    ? prevState.pristineBackupDir && existsSync(join(prevState.pristineBackupDir, 'backup-manifest.json'))
       ? prevState.pristineBackupDir
-      : findExistingPristineBackup(paths))
+      : findExistingPristineBackup(paths)
     : null;
   const isFirstPristine = !existingPristine;
 
@@ -240,10 +244,7 @@ export async function runInstall(options = {}) {
       join(paths.srcGlobalDir, 'tools', 'studio-delivery-gate-hook.mjs'),
       join(paths.toolsDir, 'studio-delivery-gate-hook.mjs'),
     );
-    copyFileSync(
-      join(paths.srcGlobalDir, 'tools', 'studio-probes.mjs'),
-      join(paths.toolsDir, 'studio-probes.mjs'),
-    );
+    copyFileSync(join(paths.srcGlobalDir, 'tools', 'studio-probes.mjs'), join(paths.toolsDir, 'studio-probes.mjs'));
     if (existsSync(join(paths.srcGlobalDir, 'tools', 'studio-universal-guard.mjs'))) {
       copyFileSync(
         join(paths.srcGlobalDir, 'tools', 'studio-universal-guard.mjs'),
@@ -291,7 +292,12 @@ export async function runInstall(options = {}) {
       } catch {}
     }
 
-    const mergedOptionalRules = [...new Set([...(Array.isArray(prevState?.installedOptionalRules) ? prevState.installedOptionalRules : []), ...installedOptionalRules])];
+    const mergedOptionalRules = [
+      ...new Set([
+        ...(Array.isArray(prevState?.installedOptionalRules) ? prevState.installedOptionalRules : []),
+        ...installedOptionalRules,
+      ]),
+    ];
     const effectiveGeminiMdAction =
       prevState?.geminiMdAction === 'created_from_recommended_template'
         ? 'created_from_recommended_template'

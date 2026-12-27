@@ -42,9 +42,7 @@ export const PLUGIN_ROOT_PLACEHOLDER = '${PLUGIN_ROOT}';
 export const HOOK_KEY_NAME = 'mengren-studio-session-context';
 export const DELIVERY_GATE_HOOK_KEY_NAME = 'mengren-studio-delivery-gate';
 export const MANAGED_HOOK_KEYS = [HOOK_KEY_NAME, DELIVERY_GATE_HOOK_KEY_NAME];
-export const PATH_ADAPTABLE_FILES = new Set([
-  'skills/pstack-audit-log/SKILL.md',
-]);
+export const PATH_ADAPTABLE_FILES = new Set(['skills/pstack-audit-log/SKILL.md']);
 export const DELEGATED_PLUGIN_ROOT_HOOKS_CONTENT =
   JSON.stringify(
     {
@@ -72,27 +70,34 @@ export const DELEGATABLE_PLUGIN_HOOK_FILES = Object.freeze({
   'hooks/hooks.json': DELEGATED_PLUGIN_NESTED_HOOKS_CONTENT,
 });
 const PRIVATE_TERM_SALT = 'studio-privacy-v1|';
-export const PRIVATE_TERM_HASHES = Object.freeze(new Set([
-  '6501d1bd09e71581d8b15350',
-  'ecf35052ef2bd9c4aa7eb8c5',
-  '7f03a8df904ea98144ae98e1',
-  'dc6fced331fad3a68eaf277d',
-  '4f300f48d79be3cddd9f117c',
-  '5b0daed2cdf6c9767494da2c',
-  'b6e007edce78955bfee31863',
-  '1b63d671badb46afd5626756',
-]));
+export const PRIVATE_TERM_HASHES = Object.freeze(
+  new Set([
+    '6501d1bd09e71581d8b15350',
+    'ecf35052ef2bd9c4aa7eb8c5',
+    '7f03a8df904ea98144ae98e1',
+    'dc6fced331fad3a68eaf277d',
+    '4f300f48d79be3cddd9f117c',
+    '5b0daed2cdf6c9767494da2c',
+    'b6e007edce78955bfee31863',
+    '1b63d671badb46afd5626756',
+  ]),
+);
 const PRIVATE_TERM_LENGTHS = [3, 4, 5];
-const PRIVATE_ASCII_TERM_HASHES = Object.freeze(new Set([
-  'f7503589ba9386870ecbf206',
-  '0230aae8b091a779b3fb2495',
-  '200cb43e105d965dbaa368a8',
-  '2185b23ee3b15dd0acd12d0e',
-]));
+const PRIVATE_ASCII_TERM_HASHES = Object.freeze(
+  new Set([
+    'f7503589ba9386870ecbf206',
+    '0230aae8b091a779b3fb2495',
+    '200cb43e105d965dbaa368a8',
+    '2185b23ee3b15dd0acd12d0e',
+  ]),
+);
 const LOCAL_PRIVATE_TERMS_FILE = '.private-terms.local.txt';
 
 export function hashPrivateTerm(term) {
-  return createHash('sha256').update(PRIVATE_TERM_SALT + String(term)).digest('hex').slice(0, 24);
+  return createHash('sha256')
+    .update(PRIVATE_TERM_SALT + String(term))
+    .digest('hex')
+    .slice(0, 24);
 }
 
 function loadLocalPrivateTermHashes() {
@@ -136,7 +141,10 @@ export const OPEN_SOURCE_PRIVACY_PATTERNS = Object.freeze([
   { name: 'PRIVATE_PROJECTS', re: PRIVATE_TERMS_MATCHER },
   { name: 'PRIVATE_DIR', re: /mengren(?:\\+|\/)private/i },
   { name: 'PRIVATE_DRIVES', re: /[D-Z]:(?:\\+|\/)(?:猛人|mengren-(?!ai-master-studio))/i },
-  { name: 'SECRET_TOKEN', re: /\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z\-_]{30,})\b/ },
+  {
+    name: 'SECRET_TOKEN',
+    re: /\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z\-_]{30,})\b/,
+  },
   { name: 'PERSONAL_EMAIL', re: /[a-zA-Z0-9._%+-]+@(?:qq|163|126|gmail|outlook|hotmail)\.com/i },
   { name: 'PRIVATE_DOMAIN_TERMS', re: PRIVATE_DOMAIN_MATCHER },
 ]);
@@ -344,14 +352,22 @@ export function hasValidGlobalDeliveryPreToolUse(hooksDoc) {
   if (!Array.isArray(entries) || entries.length === 0) return false;
   return entries.some((entry) => {
     const matcher = typeof entry?.matcher === 'string' ? entry.matcher.trim() : '';
-    const stripped = matcher.replace(/^\^+/, '').replace(/\$+$/, '').replace(/^\(([\s\S]*)\)$/, '$1');
+    const stripped = matcher
+      .replace(/^\^+/, '')
+      .replace(/\$+$/, '')
+      .replace(/^\(([\s\S]*)\)$/, '$1');
     const coversRunCommand =
       matcher === '*' ||
       matcher === '.*' ||
       stripped === '.*' ||
       stripped
         .split('|')
-        .map((s) => s.trim().replace(/^[\^(]+/, '').replace(/[\$)]+$/, ''))
+        .map((s) =>
+          s
+            .trim()
+            .replace(/^[\^(]+/, '')
+            .replace(/[\$)]+$/, ''),
+        )
         .includes('run_command');
     if (!coversRunCommand) return false;
     const hookItems = Array.isArray(entry?.hooks) ? entry.hooks : [entry];
@@ -359,7 +375,11 @@ export function hasValidGlobalDeliveryPreToolUse(hooksDoc) {
       const cmd = typeof h?.command === 'string' ? h.command.trim() : '';
       if (!cmd || /[|&;><`#\r\n]|\$\(/.test(cmd)) return false;
       const isNodeInvoke = /^(?:"[^"]*node(?:\.exe)?"|'[^']*node(?:\.exe)?'|node(?:\.exe)?)\s+/i.test(cmd);
-      return isNodeInvoke && /studio-delivery-gate-hook\.mjs(?:\s|["'])/i.test(cmd) && /--event(?:=|\s+)pre-tool(?:\s|$|["'])/i.test(cmd);
+      return (
+        isNodeInvoke &&
+        /studio-delivery-gate-hook\.mjs(?:\s|["'])/i.test(cmd) &&
+        /--event(?:=|\s+)pre-tool(?:\s|$|["'])/i.test(cmd)
+      );
     });
   });
 }
@@ -395,7 +415,11 @@ export function runDeliveryGatePreToolSelfTest(deliveryGateScriptPath) {
 export function countActiveHostPreToolUseHooks({ hooksPath, targetPluginDir, studioOnly = true } = {}) {
   const readSafe = (p) => {
     if (!p || !existsSync(p)) return null;
-    try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; }
+    try {
+      return JSON.parse(readFileSync(p, 'utf8'));
+    } catch {
+      return null;
+    }
   };
   const globalCommands = collectPreToolCommandsFromHooksDoc(readSafe(hooksPath), { studioOnly });
   const pluginRootCommands = collectPreToolCommandsFromHooksDoc(
@@ -502,10 +526,7 @@ export function runGuardSelfTest(guardScriptPath) {
     allowOut = JSON.parse((allowRun.stdout || '').trim());
   } catch {}
   const ok =
-    denyRun.status === 0 &&
-    allowRun.status === 0 &&
-    denyOut?.decision === 'deny' &&
-    allowOut?.decision === 'allow';
+    denyRun.status === 0 && allowRun.status === 0 && denyOut?.decision === 'deny' && allowOut?.decision === 'allow';
   return { ok, denyOut, allowOut, denyStatus: denyRun.status, allowStatus: allowRun.status };
 }
 
@@ -550,10 +571,7 @@ const DEFAULT_ALLOWED_FLAGS = new Set([
 
 export function parseCliArgs(argv, allowedFlags = null) {
   const isConfigObj =
-    allowedFlags &&
-    typeof allowedFlags === 'object' &&
-    !Array.isArray(allowedFlags) &&
-    !(allowedFlags instanceof Set);
+    allowedFlags && typeof allowedFlags === 'object' && !Array.isArray(allowedFlags) && !(allowedFlags instanceof Set);
   const rawAllowed = isConfigObj ? allowedFlags.allowedFlags : allowedFlags;
   const rawValueFlags = isConfigObj ? allowedFlags.valueFlags : null;
   const allowedSet = rawAllowed ? new Set(rawAllowed) : DEFAULT_ALLOWED_FLAGS;

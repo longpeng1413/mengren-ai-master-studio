@@ -95,15 +95,14 @@ export function extractAutoLessonFromRecovery({
   const symptom = cleanLine(rawSymptom, 140);
   if (!symptom) return null;
 
-  const normPlatform = String(platform || failureRecord.platform || 'all').trim().toLowerCase() || 'all';
-  const rootFiles = normalizeRootFiles(
-    mutatedFiles?.length ? mutatedFiles : failureRecord.rootFiles || [],
-  );
+  const normPlatform =
+    String(platform || failureRecord.platform || 'all')
+      .trim()
+      .toLowerCase() || 'all';
+  const rootFiles = normalizeRootFiles(mutatedFiles?.length ? mutatedFiles : failureRecord.rootFiles || []);
   const cmdHint = cleanLine(failureRecord.cmdStr || failureRecord.command || failureRecord.cmdSample || '', 80);
   const fullSymptom =
-    cmdHint && !symptom.includes(cmdHint.slice(0, 24))
-      ? cleanLine(`${symptom} [${cmdHint}]`, 160)
-      : symptom;
+    cmdHint && !symptom.includes(cmdHint.slice(0, 24)) ? cleanLine(`${symptom} [${cmdHint}]`, 160) : symptom;
   const avoidRule =
     cleanLine(failureRecord.avoidRule || '', 160) || inferAvoidRule(fullSymptom, normPlatform, rootFiles);
 
@@ -229,7 +228,12 @@ export function recordAutoLessonOnRecovery({
     return { ok: false, reason: 'TRANSIENT_NOISE_FILTERED' };
   }
   const cleanMutated = (Array.isArray(mutatedFiles) ? mutatedFiles : [])
-    .map((f) => String(f || '').replace(/\\/g, '/').replace(/^\.\//, '').trim())
+    .map((f) =>
+      String(f || '')
+        .replace(/\\/g, '/')
+        .replace(/^\.\//, '')
+        .trim(),
+    )
     .filter(
       (f) =>
         f &&
@@ -254,7 +258,12 @@ export function recordAutoLessonOnRecovery({
       })
     : cleanMutated;
   if (effectiveFiles.length === 0) return { ok: false, reason: 'NO_EXISTING_REPO_FILES' };
-  const card = extractAutoLessonFromRecovery({ workspaceDir: root, platform, failureRecord, mutatedFiles: effectiveFiles });
+  const card = extractAutoLessonFromRecovery({
+    workspaceDir: root,
+    platform,
+    failureRecord,
+    mutatedFiles: effectiveFiles,
+  });
   if (!card) return { ok: false, reason: 'EMPTY_FAILURE_RECORD' };
   return upsertLessonCard(root, card);
 }
@@ -264,7 +273,10 @@ export function appendManualLessonCard(workspaceDir, cardInput = {}) {
   const symptom = cleanLine(cardInput.symptom || cardInput.title || '', 160);
   const avoidRule = cleanLine(cardInput.avoidRule || cardInput.rootCause || cardInput.fixHint || '', 180);
   if (!symptom && !avoidRule) return { ok: false, reason: 'EMPTY_LESSON_CARD' };
-  const platform = String(cardInput.platform || 'all').trim().toLowerCase() || 'all';
+  const platform =
+    String(cardInput.platform || 'all')
+      .trim()
+      .toLowerCase() || 'all';
   const rootFiles = normalizeRootFiles(
     cardInput.rootFiles || (cardInput.regressionTestRelPath ? [cardInput.regressionTestRelPath] : []),
   );
@@ -351,7 +363,8 @@ export function formatLessonsForSessionStart(workspaceDir, maxCards = 10) {
     const plat = c.platform && c.platform !== 'all' ? `[${c.platform}]` : '';
     const files = Array.isArray(c.rootFiles) && c.rootFiles.length > 0 ? ` (${c.rootFiles.slice(0, 2).join(',')})` : '';
     const rawRule = cleanLine(c.avoidRule || c.symptom || '', 95);
-    const rule = plat && rawRule.toLowerCase().startsWith(plat.toLowerCase()) ? rawRule.slice(plat.length).trimStart() : rawRule;
+    const rule =
+      plat && rawRule.toLowerCase().startsWith(plat.toLowerCase()) ? rawRule.slice(plat.length).trimStart() : rawRule;
     const line = `${i + 1}. ${plat}${rule}${files}${hits}`;
     if (totalLen + line.length + 1 > MAX_SESSION_START_CHARS) {
       const remaining = MAX_SESSION_START_CHARS - totalLen - 4;

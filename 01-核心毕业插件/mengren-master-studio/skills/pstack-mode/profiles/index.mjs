@@ -16,7 +16,9 @@ export function registerProfile(profileDef) {
 }
 
 export function unregisterProfile(id) {
-  const key = String(id || '').trim().toLowerCase();
+  const key = String(id || '')
+    .trim()
+    .toLowerCase();
   return PROFILE_REGISTRY.delete(key);
 }
 
@@ -56,7 +58,8 @@ export function resolveActiveProfiles(ctx = {}) {
   const activeProfiles = [];
   const thresholdsByProfile = new Map();
   for (const def of candidates.values()) {
-    const enabled = typeof def.isEnabled === 'function' ? Boolean(def.isEnabled({ projectDir, profile, options })) : false;
+    const enabled =
+      typeof def.isEnabled === 'function' ? Boolean(def.isEnabled({ projectDir, profile, options })) : false;
     if (!enabled) continue;
     activeProfiles.push(def);
     const th = typeof def.resolveThresholds === 'function' ? def.resolveThresholds(options) : {};

@@ -141,11 +141,12 @@ export function extractEditedPaths(args, effectiveCwdOrWs, baseWs = null) {
     return [];
   };
   for (const e of [...collectEdits(args?.edits), ...collectEdits(args?.Edits)]) {
-    const ep = typeof e?.path === 'string' && e.path.trim()
-      ? e.path.trim()
-      : typeof e?.Path === 'string' && e.Path.trim()
-        ? e.Path.trim()
-        : '';
+    const ep =
+      typeof e?.path === 'string' && e.path.trim()
+        ? e.path.trim()
+        : typeof e?.Path === 'string' && e.Path.trim()
+          ? e.Path.trim()
+          : '';
     if (ep) raw.push(ep);
   }
   return raw.map((p) => {

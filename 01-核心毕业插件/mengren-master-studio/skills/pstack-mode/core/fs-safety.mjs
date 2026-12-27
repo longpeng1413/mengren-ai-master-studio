@@ -8,15 +8,22 @@ import {
   realpathSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const INTERNAL_AUDIT_LEDGER_FILE_RE =
-  /^(?:runtime-verify-|verify-pass-|verify-latest-|delivery-qualified-|contract-|gate-circuit-breaker\.json|lessons-regression-index\.json|latest\.json$)/i;
+  /^(?:runtime-verify-|verify-pass-|verify-latest-|delivery-qualified-|contract-|qa-report-|gate-circuit-breaker\.json|lessons-regression-index\.json|latest\.json$)/i;
 
 export const PROTECTED_GATE_FILE_RE =
-  /(?:^|[\\/])(?:\.audit[\\/](?:verify-pass-|verify-latest-|delivery-qualified-|runtime-verify-|contract-|first-failure-|frozen-candidate-|blocker-report)[^\\/]+\.(?:json|md)|\.audit[\\/](?:evidence|receipt-reports)[\\/][^\\/]+\.json|\.audit[\\/]checkpoints[\\/][^\\/]+\.(?:json|jsonl)|\.audit[\\/](?:gate-circuit-breaker|circuit-breaker|frozen-candidate|blocker-report)\.json|studio-gate-states[\\/][^\\/]+\.json|studio-gate-state-[^\\/]+\.json)$/i;
+  /(?:^|[\\/])(?:\.audit[\\/](?:verify-pass-|verify-latest-|delivery-qualified-|runtime-verify-|contract-|first-failure-|frozen-candidate-|blocker-report|qa-report-)[^\\/]+\.(?:json|md)|\.audit[\\/](?:evidence|receipt-reports)[\\/][^\\/]+\.json|\.audit[\\/]checkpoints[\\/][^\\/]+\.(?:json|jsonl)|\.audit[\\/](?:gate-circuit-breaker|circuit-breaker|frozen-candidate|blocker-report|lessons-regression-index)\.json|studio-gate-states[\\/][^\\/]+\.json|studio-gate-state-[^\\/]+\.json|\.studio-seal\.key|remote-trust-cache\.json)$/i;
+
+const SELF_PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const GLOBAL_HOST_HOOK_RE =
+  /(?:^|\/)(?:\.gemini\/config\/(?:hooks\.json|tools\/studio-[^/]+\.mjs|\.studio-seal\.key|plugins\/mengren-master-studio(?:\/|$))|\.claude\/(?:settings\.json|tools\/studio-[^/]+\.mjs|skills\/pstack-[^/]+(?:\/|$))|\.cursor\/(?:hooks\.json|tools\/studio-[^/]+\.mjs)|\.agents\/(?:skills\/pstack-[^/]+(?:\/|$)|agents\/pstack-[^/]+\.md)|\.codex\/skills\/pstack-[^/]+(?:\/|$))/i;
 
 export const DEFAULT_IGNORED_DIRS = new Set([
   '.audit',
@@ -44,12 +51,7 @@ export const DEFAULT_IGNORED_DIRS = new Set([
   '.ruff_cache',
 ]);
 
-export const BUILT_IN_PRIVATE_DIR_NAMES = new Set([
-  'private-signing',
-  '.ssh',
-  '.gnupg',
-  'secrets',
-]);
+export const BUILT_IN_PRIVATE_DIR_NAMES = new Set(['private-signing', '.ssh', '.gnupg', 'secrets']);
 
 export const PROTECTED_BUSINESS_ROOTS = new Set([
   'src',
@@ -76,20 +78,14 @@ export const PROTECTED_BUSINESS_ROOTS = new Set([
   'modules',
 ]);
 
-const BUILT_IN_PRIVATE_PATH_RES = [
-  /(?:^|\/)mengren\/private(?:\/|$)/i,
-  /(?:^|\/)private-signing(?:\/|$)/i,
-  /(?:^|\/)(?:\.ssh|\.gnupg)(?:\/|$)/i,
-];
+const BUILT_IN_PRIVATE_PATH_RES = [/(?:^|\/)private-signing(?:\/|$)/i, /(?:^|\/)(?:\.ssh|\.gnupg)(?:\/|$)/i];
 
-const SENSITIVE_EXCLUSION_SEGMENT_RE =
-  /(?:private|secret|signing|keystore|credential|cert|vault|token)/i;
+const SENSITIVE_EXCLUSION_SEGMENT_RE = /(?:private|secret|signing|keystore|credential|cert|vault|token)/i;
 
 const DISALLOWED_EXCLUSION_EXT_RE =
   /\.(?:mjs|cjs|js|jsx|ts|tsx|rs|py|dart|go|java|kt|c|cc|cpp|h|hpp|cs|ps1|sh|bat|cmd|json|yaml|yml|toml|md|txt|html|css|vue|svelte)$/i;
 
-const SOURCE_CODE_EXT_RE =
-  /\.(?:mjs|cjs|js|jsx|ts|tsx|rs|py|dart|go|java|kt|c|cc|cpp|h|hpp|cs|vue|svelte|md|txt)$/i;
+const SOURCE_CODE_EXT_RE = /\.(?:mjs|cjs|js|jsx|ts|tsx|rs|py|dart|go|java|kt|c|cc|cpp|h|hpp|cs|vue|svelte|md|txt)$/i;
 
 const SENSITIVE_ENV_EXAMPLE_RE = /^\.env\.(?:example|sample|template|dist)$/i;
 const SENSITIVE_ENV_FILE_RE = /^\.env(?:\.[^/]+)?$/i;
@@ -106,16 +102,18 @@ const SECRET_FLAG_RE =
 const PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 _-]+-----[\s\S]*?-----END [A-Z0-9 _-]+-----/g;
 const PEM_HEADER_RE = /-----BEGIN [A-Z0-9 _-]+-----[^\r\n]*/g;
 const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
-const KNOWN_TOKEN_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{16,})\b/g;
-const USER_HOME_PATH_RE =
-  /(?:[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`<>|]+|\/Users\/[^/\s"'`<>|]+|\/home\/[^/\s"'`<>|]+)/g;
+const KNOWN_TOKEN_PREFIX_RE =
+  /\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{16,})\b/g;
+const USER_HOME_PATH_RE = /(?:[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`<>|]+|\/Users\/[^/\s"'`<>|]+|\/home\/[^/\s"'`<>|]+)/g;
 
 export function sha256Buf(buf) {
   return createHash('sha256').update(buf).digest('hex');
 }
 
 export function sha256Text(text) {
-  return createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
+  return createHash('sha256')
+    .update(String(text ?? ''), 'utf8')
+    .digest('hex');
 }
 
 export function sha256File(filePath) {
@@ -214,11 +212,110 @@ export function safeReadJson(filePath, fallback = null) {
   }
 }
 
+const RETRYABLE_WIN_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+function sleepSyncMs(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {}
+}
+
 export function atomicWriteText(filePath, text) {
   ensureDir(dirname(filePath));
   const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(tmp, String(text ?? ''), 'utf8');
-  renameSync(tmp, filePath);
+  let lastErr = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      renameSync(tmp, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!err || !RETRYABLE_WIN_FS_CODES.has(err.code) || attempt === 5) break;
+      sleepSyncMs(8 * (attempt + 1));
+    }
+  }
+  try {
+    unlinkSync(tmp);
+  } catch {}
+  throw lastErr;
+}
+
+export function classifyProtectedRuntimeAsset(absOrRel, ws = '') {
+  const raw = String(absOrRel || '').trim();
+  if (!raw) return { blocked: false, kind: null };
+  const abs = isAbsolute(raw) ? resolve(raw) : resolve(ws || process.cwd(), raw);
+  const norm = abs.replace(/\\/g, '/');
+  const normKey = normalizePathKey(abs);
+  const wsKey = ws ? normalizePathKey(ws) : '';
+  const isImplicitBareRelative =
+    !wsKey &&
+    !isAbsolute(raw) &&
+    !/(?:^|[\\/])\.\.(?:$|[\\/])/.test(raw) &&
+    !/(?:^|[\\/])(?:\.gemini|\.claude|\.cursor|\.codex|mengren-master-studio)(?:$|[\\/])/i.test(raw);
+  const insideWs = Boolean(
+    wsKey && (normKey === wsKey || normKey.startsWith(`${wsKey}${process.platform === 'win32' ? '\\' : '/'}`)),
+  );
+
+  const geminiDir = process.env.STUDIO_GEMINI_DIR ? resolve(process.env.STUDIO_GEMINI_DIR) : join(homedir(), '.gemini');
+  const geminiCfg = process.env.STUDIO_GEMINI_CONFIG_DIR
+    ? resolve(process.env.STUDIO_GEMINI_CONFIG_DIR)
+    : join(geminiDir, 'config');
+  const sealKeyPath = process.env.STUDIO_GATE_SEAL_KEY_FILE
+    ? resolve(process.env.STUDIO_GATE_SEAL_KEY_FILE)
+    : join(geminiCfg, '.studio-seal.key');
+  const stateDir = process.env.STUDIO_GATE_STATE_DIR
+    ? resolve(process.env.STUDIO_GATE_STATE_DIR)
+    : join(geminiDir, 'antigravity', 'scratch', 'studio-gate-states');
+  const installedPluginDir = join(geminiCfg, 'plugins', 'mengren-master-studio');
+
+  const isUnder = (baseDir) => {
+    if (!baseDir) return false;
+    const bk = normalizePathKey(baseDir);
+    const sep = process.platform === 'win32' ? '\\' : '/';
+    return normKey === bk || normKey.startsWith(`${bk}${sep}`);
+  };
+
+  if (normKey === normalizePathKey(sealKeyPath) || /(?:^|\/)\.studio-seal\.key$/i.test(norm)) {
+    return {
+      blocked: true,
+      kind: 'SEAL_KEY',
+      reason: `【大师工坊自保护拦截】禁止直接读写、覆写或删除签名密钥文件 (${basename(norm)})！`,
+    };
+  }
+  if (isUnder(stateDir)) {
+    return {
+      blocked: true,
+      kind: 'STATE_DIR',
+      reason: `【大师工坊防篡改拦截】禁止直接修改门禁状态/快照目录文件 (${basename(norm)})！`,
+    };
+  }
+  if (!isImplicitBareRelative && (isUnder(installedPluginDir) || (isUnder(SELF_PLUGIN_ROOT) && !insideWs))) {
+    return {
+      blocked: true,
+      kind: 'PLUGIN_INSTALL_DIR',
+      reason: `【大师工坊自保护拦截】禁止直接修改已安装的门禁插件源码 (${basename(norm)})！请仅在插件源仓库通过正规发版流程更新。`,
+    };
+  }
+  if (PROTECTED_GATE_FILE_RE.test(norm)) {
+    return {
+      blocked: true,
+      kind: 'PROTECTED_AUDIT_FILE',
+      reason: `【大师工坊防篡改拦截】禁止 AI 直接编辑或伪造门禁证据/状态文件 (${basename(norm)})！必须通过正规 \`studio-engine.mjs\` 或 \`studio-delivery-gate-hook.mjs --run-verified\` 真实跑通生成。`,
+    };
+  }
+  const hookMatchTarget = isImplicitBareRelative ? raw.replace(/\\/g, '/') : norm;
+  if (GLOBAL_HOST_HOOK_RE.test(hookMatchTarget)) {
+    const isHostCopy = /(?:^|\/)(?:\.claude|\.cursor|\.codex|\.gemini)\//i.test(hookMatchTarget);
+    if (isHostCopy || !insideWs) {
+      return {
+        blocked: true,
+        kind: 'GLOBAL_HOOK_CONFIG',
+        reason: `【大师工坊自保护拦截】禁止直接修改全局监管钩子配置或门禁脚本 (${basename(norm)})！请使用正规安装/更新脚本维护，严禁自行关闭监管。`,
+      };
+    }
+  }
+  return { blocked: false, kind: null };
 }
 
 export function atomicWriteJson(filePath, data) {
@@ -288,7 +385,7 @@ export function evaluatePathExclusionPolicy(projectDir, extraExcluded = []) {
   const policy = loadTrustedProjectExclusions(root, extraExcluded);
   return {
     rootDir: root,
-    builtInPrivatePaths: ['mengren/private', 'private-signing', '.ssh', '.gnupg', 'secrets'],
+    builtInPrivatePaths: ['private-signing', '.ssh', '.gnupg', 'secrets'],
     acceptedProjectExclusions: policy.accepted,
     rejectedProjectExclusions: policy.rejected,
   };

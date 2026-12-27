@@ -10,6 +10,27 @@ import {
 import {
   acquireStudioLease,
   amendOnePageContract,
+  deferContractRequirements,
+  generateOnePageContract,
+  recordTaskInteractionEvent,
+  releaseStudioLease,
+  resumeStudioCheckpoint,
+  saveStudioCheckpoint,
+} from '../core/contract.mjs';
+import {
+  auditOrBootstrapVerifySkill,
+  backfillStudioLesson,
+  evaluateTaskDelivery,
+  verifyDeliveryBundleIntegrity,
+} from '../core/delivery.mjs';
+import { formatLessonsForSessionStart, readRecentLessons } from '../core/lessons.mjs';
+import { auditQaReport } from '../core/qa-auditor.mjs';
+import { freezeAndVerifyCandidate, syncProjectRegressionGate } from '../core/test-runners.mjs';
+
+export { sweepOrphanProcesses, writeStructuredBlockerReport };
+export {
+  acquireStudioLease,
+  amendOnePageContract,
   analyzeRequirementClauseSemantics,
   assertStudioFencing,
   deferContractRequirements,
@@ -24,7 +45,7 @@ import {
   selectPlaybookRoute,
   splitClausesRespectingBrackets,
 } from '../core/contract.mjs';
-import {
+export {
   auditOrBootstrapVerifySkill,
   backfillStudioLesson,
   evaluateTaskDelivery,
@@ -33,22 +54,18 @@ import {
   runAutonomousTaskCycle,
   verifyDeliveryBundleIntegrity,
 } from '../core/delivery.mjs';
-import { evaluatePathExclusionPolicy } from '../core/fs-safety.mjs';
-import {
-  formatLessonsForSessionStart,
-  readRecentLessons,
-  recordAutoLessonOnRecovery,
-} from '../core/lessons.mjs';
-import { detectTextCorruption } from '../core/mojibake-audit.mjs';
-import {
+export { evaluatePathExclusionPolicy } from '../core/fs-safety.mjs';
+export { formatLessonsForSessionStart, readRecentLessons, recordAutoLessonOnRecovery } from '../core/lessons.mjs';
+export { detectTextCorruption } from '../core/mojibake-audit.mjs';
+export {
   auditQaReport,
   classifyAcceptanceCommand,
   CLI_SKIP_FILTER_RE,
   discoverProjectQaReports,
 } from '../core/qa-auditor.mjs';
-import { scanVerifyScriptsForFakeGreen, stripJsCommentsPreserveLines } from '../core/script-lint.mjs';
-import { spawnCommandCrossPlatform } from '../core/shell-parse.mjs';
-import {
+export { scanVerifyScriptsForFakeGreen, stripJsCommentsPreserveLines } from '../core/script-lint.mjs';
+export { spawnCommandCrossPlatform } from '../core/shell-parse.mjs';
+export {
   classifyQaReportSurface,
   detectProjectGuiCapabilities,
   detectProjectGuiPlatformsLite,
@@ -56,7 +73,7 @@ import {
   detectReportGuiSignals,
   discoverCargoWorkspaceMembers,
 } from '../core/surface.mjs';
-import {
+export {
   checkCommentHygiene,
   collectProjectSourceHashes,
   extractReferencedTestRelPaths,
@@ -68,80 +85,17 @@ import {
   resolveNodePermissionFlag,
   resolveNodeTestIsolationNoneFlag,
   scanTestFileSourceMarkers,
-  selectSandboxCopyFileSet,
   syncProjectRegressionGate,
   verifyFrozenCandidateUnchanged,
 } from '../core/test-runners.mjs';
-import { inspectImageFileSync } from '../core/visual-audit.mjs';
-
-export {
-  acquireStudioLease,
-  amendOnePageContract,
-  analyzeRequirementClauseSemantics,
-  assertStudioFencing,
-  auditOrBootstrapVerifySkill,
-  auditQaReport,
-  backfillStudioLesson,
-  checkCommentHygiene,
-  classifyAcceptanceCommand,
-  classifyQaReportSurface,
-  CLI_SKIP_FILTER_RE,
-  collectProjectSourceHashes,
-  deferContractRequirements,
-  detectImpactedPlatforms,
-  detectProjectGuiCapabilities,
-  detectProjectGuiPlatformsLite,
-  detectProjectRealPlatforms,
-  detectReportGuiSignals,
-  detectTextCorruption,
-  discoverCargoWorkspaceMembers,
-  discoverProjectQaReports,
-  evaluatePathExclusionPolicy,
-  evaluateTaskDelivery,
-  extractReferencedTestRelPaths,
-  extractVerifiableRequirements,
-  formatLessonsForSessionStart,
-  freezeAndVerifyCandidate,
-  generateOnePageContract,
-  inspectImageFileSync,
-  inspectProjectFullAcceptRobot,
-  inspectStudioCheckpoint,
-  loadAllowedIgnoredTestRules,
-  loadAndVerifyRequirementBindingManifest,
-  matchesAllowedIgnoredTest,
-  normalizeReadOnlyNodeVerifyArgs,
-  parseTestRunnerOutput,
-  readRecentLessons,
-  recordAutoLessonOnRecovery,
-  recordTaskInteractionEvent,
-  releaseStudioLease,
-  resolveNodePermissionFlag,
-  resolveNodeTestIsolationNoneFlag,
-  resumeStudioCheckpoint,
-  runAutonomousTaskCycle,
-  saveStudioCheckpoint,
-  scanTestFileSourceMarkers,
-  scanVerifyScriptsForFakeGreen,
-  selectPlaybookRoute,
-  selectSandboxCopyFileSet,
-  spawnCommandCrossPlatform,
-  splitClausesRespectingBrackets,
-  stripJsCommentsPreserveLines,
-  sweepOrphanProcesses,
-  syncProjectRegressionGate,
-  verifyDeliveryBundleIntegrity,
-  verifyFrozenCandidateUnchanged,
-  writeStructuredBlockerReport,
-};
+export { inspectImageFileSync } from '../core/visual-audit.mjs';
 
 const CLI_COMMANDS = [
   'intake',
-  'amend-intake',
   'defer',
   'acquire-lease',
   'release-lease',
   'freeze-and-verify',
-  'verify-frozen',
   'checkpoint',
   'resume',
   'backfill-lesson',
@@ -151,8 +105,6 @@ const CLI_COMMANDS = [
   'record-interaction',
   'verify-delivery',
   'verify-bundle',
-  'auto-cycle',
-  'check-comments',
   'report-blocker',
   'sweep-zombies',
   'lessons',
@@ -210,6 +162,15 @@ const parseNum = (flags, name) => {
   return n;
 };
 
+const strFlag = (flags, k, def = '') => (typeof flags[k] === 'string' ? flags[k] : def);
+const csvFlag = (flags, k) =>
+  typeof flags[k] === 'string'
+    ? flags[k]
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
 function formatHelp(targetCmd = '') {
   return [
     'Studio Deterministic Governance Engine CLI (studio-engine.mjs)',
@@ -222,21 +183,16 @@ function formatHelp(targetCmd = '') {
         ]
       : []),
     '',
-    'Common Options:',
-    '  --project <dir>, --project-dir <dir>  指定项目根目录（也可作为第 1 个位置参数传入）',
-    '  --contract <path>                     从合同 JSON 解析 taskId 并可自动推断项目目录',
-    '  --help, -h                            查看帮助信息与 6 条最常用一行命令速查',
-    '',
+    'Options: --project/--project-dir <dir> | --contract <path> | --help/-h',
     '6 条最常用一行命令速查:',
-    '  1. 开工立合同 (intake): node studio-engine.mjs intake --project <dir> "需求描述"',
-    '  2. 中途追加限制 (intake --amend): node studio-engine.mjs intake --amend <dir> "补充要求" --contract <path>',
-    '  3. 冻结源码并跑真实验证 (freeze-and-verify): node studio-engine.mjs freeze-and-verify --project <dir> --contract <path> --cmd node --arg --test',
-    '  4. 交付总验收与三行简报 (verify-delivery): node studio-engine.mjs verify-delivery --project <dir> --contract <path>',
-    '  5. 保存带租约检查点 (checkpoint): node studio-engine.mjs checkpoint --project <dir> --contract <path> --coord-dir <dir> --resource <res> --token <tok> --generation <n> --phase in_progress --next "下一步"',
-    '  6. 断线/换窗安全续跑 (resume): node studio-engine.mjs resume --project <dir> --coord-dir <dir> --resource <res> --owner <win> --can-write --can-exec',
+    '  1. intake: node studio-engine.mjs intake --project <dir> "<需求>"',
+    '  2. amend:  node studio-engine.mjs intake --amend <dir> "<补充>" --contract <path>',
+    '  3. verify: node studio-engine.mjs freeze-and-verify --project <dir> --contract <path> --cmd node --arg --test',
+    '  4. deliver:node studio-engine.mjs verify-delivery --project <dir> --contract <path>',
+    '  5. ckpt:   node studio-engine.mjs checkpoint --project <dir> --contract <path> --coord-dir <d> --resource <r> --token <t> --generation <n> --phase in_progress --next "<step>"',
+    '  6. resume: node studio-engine.mjs resume --project <dir> --coord-dir <d> --resource <r> --owner <w> --can-write --can-exec',
     '',
-    `Available Commands (${CLI_COMMANDS.length}):`,
-    `  ${CLI_COMMANDS.join(', ')}`,
+    `Available Commands (${CLI_COMMANDS.length}): ${CLI_COMMANDS.join(', ')}`,
   ].join('\n');
 }
 
@@ -359,18 +315,10 @@ function runCli(argv) {
       console.log(formatHelp(cmd));
       process.exit(0);
     }
-    if (
-      cmd === 'defer' ||
-      ((cmd === 'intake' || cmd === 'amend-intake') && typeof flags.defer === 'string' && flags.defer.trim())
-    ) {
+    if (cmd === 'defer' || (cmd === 'intake' && strFlag(flags, 'defer').trim())) {
       const projectDir = resolveProjectDir(flags, positional);
       const taskId = resolveTaskId(projectDir, flags);
-      const reqStr =
-        typeof flags.defer === 'string'
-          ? flags.defer
-          : typeof flags['req-ids'] === 'string'
-            ? flags['req-ids']
-            : positional[1] || '';
+      const reqStr = strFlag(flags, 'defer') || strFlag(flags, 'req-ids') || positional[1] || '';
       if (!projectDir || !taskId) throw new Error('CLI_DEFER_REQUIRES_PROJECT_AND_TASK');
       return emit(
         deferContractRequirements({
@@ -380,61 +328,45 @@ function runCli(argv) {
             .split(',')
             .map((s) => s.trim())
             .filter(Boolean),
-          reason: typeof flags.reason === 'string' ? flags.reason : '',
-          phase: typeof flags.phase === 'string' ? flags.phase : 'phase-2',
+          reason: strFlag(flags, 'reason'),
+          phase: strFlag(flags, 'phase', 'phase-2'),
         }),
       );
     }
-    if (cmd === 'intake' || cmd === 'amend-intake') {
-      const hasExp = Boolean(
-        (typeof flags['project-dir'] === 'string' && flags['project-dir'].trim()) ||
-        (typeof flags.project === 'string' && flags.project.trim()),
-      );
+    if (cmd === 'intake') {
+      const hasExp = Boolean(strFlag(flags, 'project-dir').trim() || strFlag(flags, 'project').trim());
       const inferOnly =
         !hasExp &&
-        typeof flags.contract === 'string' &&
-        flags.contract.trim() &&
+        strFlag(flags, 'contract').trim() &&
         !flags.request &&
         positional.length === 1 &&
         Boolean(inferProjectFromContract(flags.contract));
       const projectDir = resolveProjectDir(flags, positional, { allowPositional: !inferOnly });
-      const plainRequest =
-        (typeof flags.request === 'string' && flags.request) || (hasExp || inferOnly ? positional[0] : positional[1]);
+      const plainRequest = strFlag(flags, 'request') || (hasExp || inferOnly ? positional[0] : positional[1]);
       if (!projectDir || !plainRequest) throw new Error('CLI_INTAKE_REQUIRES_PROJECT_AND_REQUEST');
-      const platforms =
-        typeof flags.platforms === 'string'
-          ? flags.platforms
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : undefined;
-      if (cmd === 'amend-intake' || parseBool(flags.amend, false)) {
+      const platforms = typeof flags.platforms === 'string' ? csvFlag(flags, 'platforms') : undefined;
+      const common = {
+        projectDir,
+        platforms,
+        positiveCases: multi.positive || [],
+        negativeCases: multi.negative || [],
+        eventId: strFlag(flags, 'event-id'),
+      };
+      if (parseBool(flags.amend, false)) {
         const taskId = resolveTaskId(projectDir, flags);
         if (!taskId) throw new Error('CLI_AMEND_REQUIRES_TASK_ID');
         return emit(
           amendOnePageContract({
-            projectDir,
+            ...common,
             taskId,
             additionalRequest: plainRequest,
-            platforms,
-            positiveCases: multi.positive || [],
-            negativeCases: multi.negative || [],
-            eventId: typeof flags['event-id'] === 'string' ? flags['event-id'] : '',
             writable: parseBool(flags.writable, false),
           }),
         );
       }
       return emit({
         ok: true,
-        ...generateOnePageContract({
-          projectDir,
-          taskId: typeof flags['task-id'] === 'string' ? flags['task-id'] : undefined,
-          plainRequest,
-          platforms,
-          positiveCases: multi.positive || [],
-          negativeCases: multi.negative || [],
-          eventId: typeof flags['event-id'] === 'string' ? flags['event-id'] : '',
-        }),
+        ...generateOnePageContract({ ...common, taskId: strFlag(flags, 'task-id') || undefined, plainRequest }),
       });
     }
     if (cmd === 'acquire-lease') {
@@ -459,8 +391,8 @@ function runCli(argv) {
           resource: flags.resource,
           token: flags.token,
           generation: Number(flags.generation),
-          reason: typeof flags.reason === 'string' ? flags.reason : 'handover',
-          nextOwner: typeof flags['next-owner'] === 'string' ? flags['next-owner'] : null,
+          reason: strFlag(flags, 'reason', 'handover'),
+          nextOwner: strFlag(flags, 'next-owner') || null,
           now: flags.now ? Number(flags.now) : Date.now(),
         }),
       );
@@ -474,21 +406,12 @@ function runCli(argv) {
         taskId,
         verifyCmd: flags.cmd,
         verifyArgs: multi.arg || [],
-        failureKey: typeof flags['failure-key'] === 'string' ? flags['failure-key'] : 'default-check',
-        premiseResetNote: typeof flags['premise-note'] === 'string' ? flags['premise-note'] : '',
-        premiseEvidenceRelPath: typeof flags['premise-evidence'] === 'string' ? flags['premise-evidence'] : '',
+        failureKey: strFlag(flags, 'failure-key', 'default-check'),
+        premiseResetNote: strFlag(flags, 'premise-note'),
+        premiseEvidenceRelPath: strFlag(flags, 'premise-evidence'),
         readOnly: parseBool(flags['read-only'], false),
         allowPartialDebug: parseBool(flags['partial-debug'] ?? flags['allow-partial-debug'], false),
       });
-      return emit(r, !r.ok);
-    }
-    if (cmd === 'verify-frozen' || cmd === 'check-comments') {
-      const projectDir = resolveProjectDir(flags, positional);
-      if (!projectDir)
-        throw new Error(
-          cmd === 'verify-frozen' ? 'CLI_VERIFY_FROZEN_MISSING_PROJECT_DIR' : 'CLI_CHECK_COMMENTS_MISSING_PROJECT_DIR',
-        );
-      const r = cmd === 'verify-frozen' ? verifyFrozenCandidateUnchanged(projectDir) : checkCommentHygiene(projectDir);
       return emit(r, !r.ok);
     }
     if (cmd === 'checkpoint') {
@@ -514,24 +437,12 @@ function runCli(argv) {
           lease: {
             token: flags.token,
             generation: Number(flags.generation),
-            owner: typeof flags.owner === 'string' ? flags.owner : 'cli-owner',
+            owner: strFlag(flags, 'owner', 'cli-owner'),
           },
           taskId,
           phase: flags.phase,
-          verified:
-            typeof flags.verified === 'string'
-              ? flags.verified
-                  .split(',')
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-              : [],
-          unverified:
-            typeof flags.unverified === 'string'
-              ? flags.unverified
-                  .split(',')
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-              : [],
+          verified: csvFlag(flags, 'verified'),
+          unverified: csvFlag(flags, 'unverified'),
           pendingEffects: typeof flags['pending-effects'] === 'string' ? JSON.parse(flags['pending-effects']) : [],
           nextStep: flags.next,
           now: flags.now ? Number(flags.now) : Date.now(),
@@ -548,8 +459,8 @@ function runCli(argv) {
         resource: flags.resource,
         newOwner: flags.owner,
         capabilities: { canWrite: parseBool(flags['can-write'], false), canExec: parseBool(flags['can-exec'], false) },
-        additionalRequest: typeof flags['additional-request'] === 'string' ? flags['additional-request'] : '',
-        eventId: typeof flags['event-id'] === 'string' ? flags['event-id'] : '',
+        additionalRequest: strFlag(flags, 'additional-request'),
+        eventId: strFlag(flags, 'event-id'),
         now: flags.now ? Number(flags.now) : Date.now(),
       });
       return emit(r, !r.ok);
@@ -577,7 +488,7 @@ function runCli(argv) {
           regressionTestRelPath: flags['regression-test'],
           firstFailureEvidenceRelPath: flags['first-failure'],
           fixPassEvidenceRelPath: flags['fix-pass'],
-          regressionVerifyCmd: typeof flags['verify-cmd'] === 'string' ? flags['verify-cmd'] : undefined,
+          regressionVerifyCmd: strFlag(flags, 'verify-cmd') || undefined,
           regressionVerifyArgs: multi['verify-arg'] || undefined,
         }),
       );
@@ -590,13 +501,13 @@ function runCli(argv) {
         syncProjectRegressionGate({
           projectDir,
           defectId: flags['defect-id'],
-          symptom: typeof flags.symptom === 'string' ? flags.symptom : '',
+          symptom: strFlag(flags, 'symptom'),
           regressionTestRelPath: flags['regression-test'],
           requiredCases: multi.case || [],
-          verifyCmd: typeof flags['verify-cmd'] === 'string' ? flags['verify-cmd'] : undefined,
+          verifyCmd: strFlag(flags, 'verify-cmd') || undefined,
           verifyArgs: multi['verify-arg'] || undefined,
-          supersedeDefectId: typeof flags['supersede-id'] === 'string' ? flags['supersede-id'] : '',
-          supersedeReason: typeof flags['supersede-reason'] === 'string' ? flags['supersede-reason'] : '',
+          supersedeDefectId: strFlag(flags, 'supersede-id'),
+          supersedeReason: strFlag(flags, 'supersede-reason'),
         }),
       );
     }
@@ -605,9 +516,9 @@ function runCli(argv) {
       if (!projectDir) throw new Error('CLI_AUDIT_VERIFY_SKILL_MISSING_PROJECT');
       const r = auditOrBootstrapVerifySkill({
         projectDir,
-        appName: typeof flags['app-name'] === 'string' ? flags['app-name'] : '',
-        entryRelPath: typeof flags.entry === 'string' ? flags.entry : '',
-        expectedSubcommand: typeof flags.subcommand === 'string' ? flags.subcommand : '',
+        appName: strFlag(flags, 'app-name'),
+        entryRelPath: strFlag(flags, 'entry'),
+        expectedSubcommand: strFlag(flags, 'subcommand'),
         bootstrapIfMissing: parseBool(flags.bootstrap, false),
         updateOnDrift: parseBool(flags['update-map'], false),
         scanFakeGreenScripts: parseBool(flags['scan-fake-green'], true),
@@ -617,19 +528,13 @@ function runCli(argv) {
       return emit(r, !r.ok);
     }
     if (cmd === 'audit-qa-report') {
-      let projectDir =
-        (typeof flags['project-dir'] === 'string' && flags['project-dir'].trim()) ||
-        (typeof flags.project === 'string' && flags.project.trim()) ||
-        '';
+      let projectDir = strFlag(flags, 'project-dir').trim() || strFlag(flags, 'project').trim();
       const reportPaths = [...(multi.report || [])];
       for (const pos of positional) {
         const t = String(pos || '').trim();
         if (!t) continue;
-        if (!projectDir && !/\.json$/i.test(t) && existsSync(t) && statSync(t).isDirectory()) {
-          projectDir = t;
-          continue;
-        }
-        reportPaths.push(t);
+        if (!projectDir && !/\.json$/i.test(t) && existsSync(t) && statSync(t).isDirectory()) projectDir = t;
+        else reportPaths.push(t);
       }
       if (!projectDir && !reportPaths.length) throw new Error('CLI_AUDIT_QA_REPORT_MISSING_TARGET');
       const r = auditQaReport({
@@ -642,10 +547,9 @@ function runCli(argv) {
           maxConsecutiveStalls: parseNum(flags, 'max-consecutive-stalls'),
           tailDeadWindow: parseNum(flags, 'tail-dead-window'),
           minItemsBaseline: parseNum(flags, 'min-items-baseline'),
-          minBarsBaseline: parseNum(flags, 'min-bars-baseline'),
           maxLeftBlankRatio: parseNum(flags, 'max-left-blank-ratio'),
           minFilledRatio: parseNum(flags, 'min-filled-ratio'),
-          targetPlatform: typeof flags.platform === 'string' ? flags.platform.trim() : '',
+          targetPlatform: strFlag(flags, 'platform').trim(),
           allowHeadlessCi: parseBool(flags['allow-headless-ci'], false),
           minPassingScreenshots: parseNum(flags, 'min-passing-screenshots'),
           minScreenshotWidth: parseNum(flags, 'min-screenshot-width'),
@@ -663,8 +567,8 @@ function runCli(argv) {
           projectDir,
           taskId,
           kind: flags.kind,
-          detail: typeof flags.detail === 'string' ? flags.detail : '',
-          eventId: typeof flags['event-id'] === 'string' ? flags['event-id'] : '',
+          detail: strFlag(flags, 'detail'),
+          eventId: strFlag(flags, 'event-id'),
         }),
       );
     }
@@ -681,7 +585,7 @@ function runCli(argv) {
         pendingDecisions: multi.decision || [],
         qaReports: [...(multi['qa-report'] || []), ...(multi.report || [])],
         auditQaReports: parseBool(flags['audit-qa-reports'], true),
-        bindingManifestPath: typeof flags.bindings === 'string' ? flags.bindings : '',
+        bindingManifestPath: strFlag(flags, 'bindings'),
         requireFullAcceptRobot:
           flags['require-full-accept-robot'] !== undefined
             ? parseBool(flags['require-full-accept-robot'], false)
@@ -707,30 +611,14 @@ function runCli(argv) {
       });
       return emit(r, !r.ok);
     }
-    if (cmd === 'auto-cycle') {
-      const projectDir = resolveProjectDir(flags, positional);
-      const taskId = resolveTaskId(projectDir, flags);
-      if (!projectDir || !taskId || !flags.request || !flags.cmd) throw new Error('CLI_AUTO_CYCLE_MISSING_ARGS');
-      const r = runAutonomousTaskCycle({
-        projectDir,
-        taskId,
-        plainRequest: flags.request,
-        verifyCmd: flags.cmd,
-        verifyArgs: multi.arg || [],
-        budget: { maxIterations: flags['max-iterations'] ? Number(flags['max-iterations']) : 3 },
-        requiredPermissions: multi['require-perm'] || [],
-        grantedPermissions: multi['grant-perm'] || [],
-      });
-      return emit(r, !r.ok);
-    }
     if (cmd === 'report-blocker') {
       const projectDir = resolveProjectDir(flags, positional);
       if (!projectDir || !flags.category) throw new Error('CLI_REPORT_BLOCKER_MISSING_ARGS');
       return emit(
         writeStructuredBlockerReport(projectDir, {
           category: flags.category,
-          summary: typeof flags.summary === 'string' ? flags.summary : '',
-          evidence: typeof flags.evidence === 'string' ? flags.evidence : '',
+          summary: strFlag(flags, 'summary'),
+          evidence: strFlag(flags, 'evidence'),
           options: multi.option || [],
         }),
       );
@@ -750,11 +638,7 @@ function runCli(argv) {
       const projectDir = resolveProjectDir(flags, positional);
       if (!projectDir) throw new Error('CLI_LESSONS_MISSING_PROJECT_DIR');
       const limit = parseNum(flags, 'limit') ?? 10;
-      if (
-        String(flags.format || '')
-          .trim()
-          .toLowerCase() === 'session'
-      ) {
+      if (strFlag(flags, 'format').trim().toLowerCase() === 'session') {
         console.log(formatLessonsForSessionStart(projectDir, limit));
         return;
       }
@@ -765,8 +649,8 @@ function runCli(argv) {
       if (!projectDir) throw new Error('CLI_RECOVER_STATE_MISSING_PROJECT_DIR');
       const r = recoverCorruptStudioState({
         workspaceDir: projectDir,
-        confirmOwner: typeof flags['confirm-owner'] === 'string' ? flags['confirm-owner'] : '',
-        verifyCmd: typeof flags.cmd === 'string' ? flags.cmd : '',
+        confirmOwner: strFlag(flags, 'confirm-owner'),
+        verifyCmd: strFlag(flags, 'cmd'),
         verifyArgs: multi.arg || [],
       });
       return emit(r, !r.ok);

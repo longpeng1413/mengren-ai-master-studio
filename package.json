@@ -1,9 +1,9 @@
 {
   "name": "mengren-ai-master-studio",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "private": false,
   "type": "module",
-  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v3.0.0 通用微内核与分层信任根研发治理套件：以「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」为安全架构，涵盖 P0 安全加固（间接执行/随机密钥/Fail-Closed/Token 化危险护栏）、通用内核零垂类词 + 可选领域 Profile（chart-kline）、跨技术栈零误杀（Node/Vitest/Jest/Rust/Python/Android/Tauri/Web/纯文档）、钩子按事件动态加载与 50MB 流式增量读取性能优化、Prettier + gzip 字节预算（废除行数红线）、.audit 自动 gc、无损首备回滚与 10 平台一键同步",
+  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v3.0.1 通用微内核与分层信任根研发治理套件：以「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」为安全架构，涵盖 P0 复审加固（拒自声明远端状态/保护插件与密钥与状态目录/收回内部签名导出/签名快照与状态防洗白/跨目录目标仓解析/真工具链判定/按会话桌面白名单与只读隔离）、通用内核零垂类词 + 可选领域 Profile、120ms 钩子性能、Prettier + <=290KB gzip 字节预算与 Node 20/24 双矩阵 CI",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
@@ -16,7 +16,7 @@
     "status:multi": "node scripts/install-universal.mjs --action status",
     "uninstall:multi": "node scripts/install-universal.mjs --action uninstall --target all",
     "export:web": "node scripts/install-universal.mjs --action export-web",
-    "update": "node scripts/update.mjs --with-recommended-rules --yes",
+    "update": "node scripts/update.mjs --yes",
     "verify": "node scripts/verify-install.mjs",
     "uninstall:studio": "node scripts/uninstall.mjs",
     "rollback": "node scripts/uninstall.mjs --restore-backup",
@@ -28,7 +28,10 @@
     "check:docs": "node scripts/sync-docs-manual.mjs --check",
     "sync:version": "node scripts/sync-version-and-counts.mjs",
     "rebaseline": "node scripts/rebaseline.mjs",
-    "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs tests/delivery-gate-hook.test.mjs tests/bootstrap-native-workspace.test.mjs tests/audit-projects.test.mjs tests/collab-audit-ledger.test.mjs tests/anti-fake-green-v4.test.mjs tests/stage1-p0-security.test.mjs tests/stage2-trust-root.test.mjs tests/stage3-low-false-positive-and-profiles.test.mjs tests/stage5-simplification-and-gc.test.mjs && node --test --test-reporter=tap tests/stage4-performance.test.mjs"
+    "format:check": "node scripts/check-format.mjs",
+    "format:write": "node scripts/check-format.mjs --write",
+    "release:preflight": "node scripts/release-preflight.mjs",
+    "test": "node scripts/check-format.mjs && node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs tests/delivery-gate-hook.test.mjs tests/bootstrap-native-workspace.test.mjs tests/audit-projects.test.mjs tests/collab-audit-ledger.test.mjs tests/anti-fake-green-v4.test.mjs tests/stage1-p0-security.test.mjs tests/stage2-trust-root.test.mjs tests/stage3-low-false-positive-and-profiles.test.mjs tests/stage5-simplification-and-gc.test.mjs tests/v3-0-1-review-fixes.test.mjs && node --test --test-reporter=tap tests/stage4-performance.test.mjs"
   },
   "repository": {
     "type": "git",

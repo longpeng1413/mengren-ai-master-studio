@@ -74,5 +74,5 @@ export function resolveStudioVersionLabel(thisDir) {
       cur = p;
     }
   } catch {}
-  return 'v3.0.0';
+  return 'v3.0.1';
 }

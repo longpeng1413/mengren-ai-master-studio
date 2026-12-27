@@ -43,14 +43,23 @@ import {
 } from '../02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs';
 import {
   canonicalizePayload as _canonicalizeForTest,
-  getSealKey as _getSealKeyForTest,
+  ensureSealKeyFile as _ensureSealKeyFile,
+  resolveSealKeyPath as _resolveSealKeyPath,
 } from '../01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/receipt.mjs';
 import { recordTrustedProtectedSnapshot } from '../01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/audit-snapshot.mjs';
 
 function signReceiptPayload(obj, rootDir = '') {
+  let key = process.env.STUDIO_GATE_SEAL_KEY ? String(process.env.STUDIO_GATE_SEAL_KEY) : '';
+  if (!key) {
+    _ensureSealKeyFile();
+    key = readFileSync(_resolveSealKeyPath(), 'utf8').trim();
+    if (rootDir && process.env.STUDIO_SEAL_PER_PROJECT === '1') {
+      key = createHash('sha256').update(`${key}|${resolve(rootDir)}`, 'utf8').digest('hex');
+    }
+  }
   const clone = { ...(obj && typeof obj === 'object' ? obj : {}) };
   delete clone.integritySig;
-  return createHmac('sha256', _getSealKeyForTest(rootDir))
+  return createHmac('sha256', key)
     .update(JSON.stringify(_canonicalizeForTest(clone)), 'utf8')
     .digest('hex');
 }
@@ -133,11 +142,9 @@ function initGitRepo(dir) {
 function writeEngineGreenDocs(proj, taskId = 'task-green', stateDir = '') {
   mkdirSync(join(proj, '.audit'), { recursive: true });
   writeFileSync(join(proj, '.audit', `contract-${taskId}.json`), JSON.stringify({ taskId, revision: 1 }), 'utf8');
-  writeFileSync(
-    join(proj, '.audit', `verify-pass-${taskId}.json`),
-    JSON.stringify({ ok: true, manifestSha256: 'abc123', contractRevision: 1 }),
-    'utf8',
-  );
+  const vpDoc = { ok: true, manifestSha256: 'abc123', contractRevision: 1 };
+  vpDoc.integritySig = signReceiptPayload(vpDoc, proj);
+  writeFileSync(join(proj, '.audit', `verify-pass-${taskId}.json`), JSON.stringify(vpDoc), 'utf8');
   writeFileSync(
     join(proj, '.audit', `delivery-qualified-${taskId}.json`),
     JSON.stringify({ ok: true, manifestSha256: 'abc123', contractRevision: 1 }),

@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   PROTECTED_GATE_FILE_RE,
   atomicWriteJson,
@@ -13,11 +14,85 @@ import {
   sha256File,
   sha256Text,
 } from './fs-safety.mjs';
+import { computeSealKeyGuardDigest, verifyReceiptSignature, writeSignedSnapshotFile } from './receipt.mjs';
 
-export const DESKTOP_SCANNER_VERSION = 2;
+export const DESKTOP_SCANNER_VERSION = 3;
 
 const DESKTOP_EXEC_EXT_RE =
-  /\.(?:exe|msi|msix|apk|aab|dmg|pkg|appimage|deb|rpm|zip|7z|rar|tar|gz|ime|bat|cmd|ps1|vbs|scr|com|lnk|jar)$/i;
+  /\.(?:exe|msi|msix|apk|aab|dmg|pkg|appimage|deb|rpm|zip|7z|rar|tar|gz|ime|bat|cmd|ps1|vbs|scr|com|jar)$/i;
+
+const MODE_ROOT_FOR_GUARD = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const CORE_GUARD_RELS = [
+  'hooks/pre-tool.mjs',
+  'hooks/post-tool.mjs',
+  'hooks/stop.mjs',
+  'hooks/run-verified.mjs',
+  'core/receipt.mjs',
+  'core/danger-guard.mjs',
+];
+
+function captureRuntimeGuards() {
+  const geminiDir = process.env.STUDIO_GEMINI_DIR ? resolve(process.env.STUDIO_GEMINI_DIR) : join(homedir(), '.gemini');
+  const geminiCfg = process.env.STUDIO_GEMINI_CONFIG_DIR
+    ? resolve(process.env.STUDIO_GEMINI_CONFIG_DIR)
+    : join(geminiDir, 'config');
+  const installedModeRoot = join(geminiCfg, 'plugins', 'mengren-master-studio', 'skills', 'pstack-mode');
+  const guardBase = existsSync(installedModeRoot) ? installedModeRoot : MODE_ROOT_FOR_GUARD;
+  const pluginFiles = {};
+  for (const rel of CORE_GUARD_RELS) {
+    const abs = join(guardBase, ...rel.split('/'));
+    if (existsSync(abs)) {
+      const h = sha256File(abs);
+      if (h) pluginFiles[rel] = h;
+    }
+  }
+  return {
+    sealKeyGuard: computeSealKeyGuardDigest(),
+    pluginGuardBase: normalizePathKey(guardBase),
+    pluginCoreSha256: sha256Text(JSON.stringify(pluginFiles)),
+  };
+}
+
+function diffRuntimeGuards(prev, cur) {
+  if (!isPlainObject(prev) || !isPlainObject(cur)) return [];
+  const drifted = [];
+  if (prev.sealKeyGuard && prev.sealKeyGuard !== cur.sealKeyGuard) {
+    drifted.push({
+      rel: '<runtime-guard:.studio-seal.key>',
+      kind: cur.sealKeyGuard ? 'modified' : 'deleted',
+      expectedSha256: prev.sealKeyGuard,
+      actualSha256: cur.sealKeyGuard || null,
+    });
+  }
+  if (
+    prev.pluginGuardBase &&
+    cur.pluginGuardBase === prev.pluginGuardBase &&
+    prev.pluginCoreSha256 &&
+    cur.pluginCoreSha256 &&
+    prev.pluginCoreSha256 !== cur.pluginCoreSha256
+  ) {
+    drifted.push({
+      rel: '<runtime-guard:plugin-core>',
+      kind: 'modified',
+      expectedSha256: prev.pluginCoreSha256,
+      actualSha256: cur.pluginCoreSha256,
+    });
+  }
+  return drifted;
+}
+
+function readVerifiedSnapshotDoc(root) {
+  const snapPath = resolveSnapshotPath(root);
+  if (!existsSync(snapPath)) return { exists: false, valid: false, snapPath, doc: null, reason: 'MISSING' };
+  const saved = safeReadJson(snapPath, null);
+  if (!isPlainObject(saved) || !isPlainObject(saved.files)) {
+    return { exists: true, valid: false, snapPath, doc: null, reason: 'CORRUPT_JSON' };
+  }
+  if (!verifyReceiptSignature(saved, root)) {
+    return { exists: true, valid: false, snapPath, doc: null, reason: 'SIGNATURE_INVALID' };
+  }
+  return { exists: true, valid: true, snapPath, doc: saved, reason: null };
+}
 
 export function resolveSnapshotBaseDir() {
   if (process.env.STUDIO_GATE_STATE_DIR) return resolve(process.env.STUDIO_GATE_STATE_DIR);
@@ -76,30 +151,41 @@ export function recordTrustedProtectedSnapshot(workspaceDir) {
   const snapPath = resolveSnapshotPath(root);
   const files = captureProtectedFileMap(root);
   const doc = {
-    schema: 1,
+    schema: 2,
     workspaceDir: root,
     updatedAt: Date.now(),
     files,
+    runtimeGuards: captureRuntimeGuards(),
   };
-  atomicWriteJson(snapPath, doc);
+  writeSignedSnapshotFile(snapPath, doc, root);
   return { snapPath, doc };
 }
 
 export function patchTrustedProtectedSnapshot(workspaceDir, updatedRels = []) {
   if (!workspaceDir) return null;
   const root = resolve(workspaceDir);
-  const snapPath = resolveSnapshotPath(root);
-  const saved = safeReadJson(snapPath, null);
-  if (!isPlainObject(saved) || !isPlainObject(saved.files)) {
-    return recordTrustedProtectedSnapshot(root);
+  const loaded = readVerifiedSnapshotDoc(root);
+  if (loaded.exists && !loaded.valid) {
+    return null;
   }
-  const files = { ...saved.files };
+  const normalizedTargetSet = new Set();
   for (const rawItem of Array.isArray(updatedRels) ? updatedRels : []) {
     const s = String(rawItem || '').trim();
     if (!s) continue;
     const rel = isAbsolute(s) ? normRelPosix(relative(root, resolve(s))) : normRelPosix(s);
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
-    if (!PROTECTED_GATE_FILE_RE.test(rel)) continue;
+    if (PROTECTED_GATE_FILE_RE.test(rel)) normalizedTargetSet.add(rel);
+  }
+  if (!loaded.exists) {
+    const current = captureProtectedFileMap(root);
+    const hasUntrackedPreexisting = Object.keys(current).some(
+      (k) => !normalizedTargetSet.has(k) && !k.startsWith('.audit/evidence/'),
+    );
+    if (hasUntrackedPreexisting) return null;
+    return recordTrustedProtectedSnapshot(root);
+  }
+  const files = { ...loaded.doc.files };
+  for (const rel of normalizedTargetSet) {
     const abs = resolve(root, ...rel.split('/'));
     if (!existsSync(abs)) {
       delete files[rel];
@@ -117,13 +203,38 @@ export function patchTrustedProtectedSnapshot(workspaceDir, updatedRels = []) {
     } catch {}
   }
   const doc = {
-    schema: 1,
+    schema: 2,
     workspaceDir: root,
     updatedAt: Date.now(),
     files,
+    runtimeGuards: loaded.doc.runtimeGuards || captureRuntimeGuards(),
   };
-  atomicWriteJson(snapPath, doc);
-  return { snapPath, doc };
+  writeSignedSnapshotFile(loaded.snapPath, doc, root);
+  return { snapPath: loaded.snapPath, doc };
+}
+
+function removeApprovedEntriesFromSnapshot(root, removedRels = []) {
+  const loaded = readVerifiedSnapshotDoc(root);
+  if (!loaded.exists || !loaded.valid) return false;
+  const files = { ...loaded.doc.files };
+  let mutated = false;
+  for (const rawItem of Array.isArray(removedRels) ? removedRels : []) {
+    const rel = normRelPosix(rawItem);
+    if (rel && Object.prototype.hasOwnProperty.call(files, rel)) {
+      delete files[rel];
+      mutated = true;
+    }
+  }
+  if (!mutated) return false;
+  const doc = {
+    schema: 2,
+    workspaceDir: root,
+    updatedAt: Date.now(),
+    files,
+    runtimeGuards: loaded.doc.runtimeGuards || captureRuntimeGuards(),
+  };
+  writeSignedSnapshotFile(loaded.snapPath, doc, root);
+  return true;
 }
 
 export function writeProtectedAuditFile(workspaceDir, absPath, data, { isJson = true } = {}) {
@@ -151,9 +262,7 @@ export function archiveProtectedAuditFile(workspaceDir, absPath, archiveSubDir =
   try {
     const lst = lstatSync(srcAbs);
     if (lst.isSymbolicLink() || !lst.isFile()) return { archived: false, dst: null };
-    const archDir = archiveSubDir
-      ? join(root, '.audit', 'archive', archiveSubDir)
-      : join(root, '.audit', 'archive');
+    const archDir = archiveSubDir ? join(root, '.audit', 'archive', archiveSubDir) : join(root, '.audit', 'archive');
     ensureDir(archDir);
     const dst = join(archDir, basename(srcAbs));
     renameSync(srcAbs, dst);
@@ -195,39 +304,96 @@ export function diffProtectedMaps(prev = {}, current = {}) {
 }
 
 export function verifyProtectedSnapshot(workspaceDir) {
-  if (!workspaceDir) return { ok: true, initialized: false, driftedFiles: [] };
+  if (!workspaceDir) return { ok: true, initialized: false, tampered: false, driftedFiles: [] };
   const root = resolve(workspaceDir);
-  const snapPath = resolveSnapshotPath(root);
-  const saved = safeReadJson(snapPath, null);
+  const loaded = readVerifiedSnapshotDoc(root);
   const current = captureProtectedFileMap(root);
-  if (!isPlainObject(saved) || !isPlainObject(saved.files)) {
-    recordTrustedProtectedSnapshot(root);
-    return { ok: true, initialized: true, driftedFiles: [] };
+  if (loaded.exists && !loaded.valid) {
+    return {
+      ok: false,
+      initialized: false,
+      tampered: true,
+      reason: `SNAPSHOT_${loaded.reason}`,
+      driftedFiles: [{ rel: '<snapshot>', kind: 'tampered', reason: loaded.reason }],
+    };
   }
-  const driftedFiles = diffProtectedMaps(saved.files, current);
-  return { ok: driftedFiles.length === 0, initialized: false, driftedFiles };
+  if (!loaded.exists) {
+    if (Object.keys(current).length > 0) {
+      return {
+        ok: false,
+        initialized: false,
+        tampered: true,
+        reason: 'SNAPSHOT_MISSING_TAMPER',
+        driftedFiles: [
+          { rel: '<snapshot-missing>', kind: 'deleted' },
+          ...Object.keys(current)
+            .slice(0, 9)
+            .map((rel) => ({ rel, kind: 'untracked' })),
+        ],
+      };
+    }
+    recordTrustedProtectedSnapshot(root);
+    return { ok: true, initialized: true, tampered: false, driftedFiles: [] };
+  }
+  const driftedFiles = [
+    ...diffProtectedMaps(loaded.doc.files, current),
+    ...diffRuntimeGuards(loaded.doc.runtimeGuards, captureRuntimeGuards()),
+  ];
+  return { ok: driftedFiles.length === 0, initialized: false, tampered: driftedFiles.length > 0, driftedFiles };
 }
 
 export function verifyGovernanceCoreSnapshot(workspaceDir) {
-  if (!workspaceDir) return { ok: true, initialized: false, updatedAt: 0, driftedFiles: [], currentCore: {} };
+  if (!workspaceDir)
+    return { ok: true, initialized: false, tampered: false, updatedAt: 0, driftedFiles: [], currentCore: {} };
   const root = resolve(workspaceDir);
-  const snapPath = resolveSnapshotPath(root);
-  const saved = safeReadJson(snapPath, null);
+  const loaded = readVerifiedSnapshotDoc(root);
   const currentCore = captureGovernanceCoreMap(root);
-  if (!isPlainObject(saved) || !isPlainObject(saved.files)) {
+  if (loaded.exists && !loaded.valid) {
+    return {
+      ok: false,
+      initialized: false,
+      tampered: true,
+      reason: `SNAPSHOT_${loaded.reason}`,
+      updatedAt: 0,
+      driftedFiles: [{ rel: '<snapshot>', kind: 'tampered', reason: loaded.reason }],
+      currentCore,
+    };
+  }
+  if (!loaded.exists) {
+    const allCurrent = captureProtectedFileMap(root);
+    if (Object.keys(allCurrent).length > 0) {
+      return {
+        ok: false,
+        initialized: false,
+        tampered: true,
+        reason: 'SNAPSHOT_MISSING_TAMPER',
+        updatedAt: 0,
+        driftedFiles: [
+          { rel: '<snapshot-missing>', kind: 'deleted' },
+          ...Object.keys(currentCore)
+            .slice(0, 9)
+            .map((rel) => ({ rel, kind: 'untracked' })),
+        ],
+        currentCore,
+      };
+    }
     recordTrustedProtectedSnapshot(root);
-    return { ok: true, initialized: true, updatedAt: Date.now(), driftedFiles: [], currentCore };
+    return { ok: true, initialized: true, tampered: false, updatedAt: Date.now(), driftedFiles: [], currentCore };
   }
   const savedCore = {};
-  for (const [rel, meta] of Object.entries(saved.files)) {
+  for (const [rel, meta] of Object.entries(loaded.doc.files)) {
     if (rel.startsWith('.audit/evidence/')) continue;
     savedCore[rel] = meta;
   }
-  const driftedFiles = diffProtectedMaps(savedCore, currentCore);
+  const driftedFiles = [
+    ...diffProtectedMaps(savedCore, currentCore),
+    ...diffRuntimeGuards(loaded.doc.runtimeGuards, captureRuntimeGuards()),
+  ];
   return {
     ok: driftedFiles.length === 0,
     initialized: false,
-    updatedAt: Number(saved.updatedAt || 0),
+    tampered: driftedFiles.length > 0,
+    updatedAt: Number(loaded.doc.updatedAt || 0),
     driftedFiles,
     currentCore,
   };
@@ -353,20 +519,58 @@ export function ensureDesktopBaseline(state, desktopDir = resolveDesktopDir()) {
   return true;
 }
 
-export function verifyDesktopDeliveryWhitelist(state, validReceipts = [], desktopDir = resolveDesktopDir()) {
+export function isDesktopExecutablePath(filePath, desktopDir = resolveDesktopDir()) {
+  if (!filePath || !desktopDir) return null;
+  const absDesk = resolve(desktopDir);
+  const absTarget = resolve(filePath);
+  const rel = normRelPosix(relative(absDesk, absTarget));
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+  const segs = rel.split('/').filter(Boolean);
+  if (segs.length === 0 || segs.length > 2) return null;
+  if (!DESKTOP_EXEC_EXT_RE.test(segs[segs.length - 1])) return null;
+  return { rel, abs: absTarget };
+}
+
+export function recordSessionDesktopWrites(state, convId, files = []) {
+  if (!isPlainObject(state) || !Array.isArray(files) || files.length === 0) return false;
+  const key = String(convId || '__default__');
+  if (!isPlainObject(state.sessionDesktopWrites)) state.sessionDesktopWrites = {};
+  if (!isPlainObject(state.sessionDesktopWrites[key])) state.sessionDesktopWrites[key] = {};
+  const bucket = state.sessionDesktopWrites[key];
+  let mutated = false;
+  const now = Date.now();
+  for (const item of files) {
+    if (!item || !item.name) continue;
+    bucket[item.name] = {
+      name: item.name,
+      sha256: item.sha256 || null,
+      size: Number(item.size || 0),
+      writtenAt: now,
+    };
+    mutated = true;
+  }
+  const keys = Object.keys(state.sessionDesktopWrites);
+  if (keys.length > 20) {
+    for (const oldK of keys.slice(0, keys.length - 20)) delete state.sessionDesktopWrites[oldK];
+  }
+  return mutated;
+}
+
+export function verifyDesktopDeliveryWhitelist(state, validReceipts = [], desktopDir = resolveDesktopDir(), opts = {}) {
   if (!isPlainObject(state)) {
     return { ok: true, checked: false, unexpectedFiles: [] };
   }
-  if (!isPlainObject(state.desktopBaselineExecutables)) {
-    if (!hasActiveDesktopWindow(state)) {
-      return { ok: true, checked: false, unexpectedFiles: [] };
-    }
-    ensureDesktopBaseline(state, desktopDir);
-  } else if (Number(state.desktopBaselineSchema || 0) < DESKTOP_SCANNER_VERSION) {
-    ensureDesktopBaseline(state, desktopDir);
-  }
-  const base = state.desktopBaselineExecutables;
-  const current = captureDesktopExecutablesMap(desktopDir);
+  const convId = String(opts?.convId || '');
+  const sessionMap = isPlainObject(state.sessionDesktopWrites) ? state.sessionDesktopWrites : null;
+  const hasExplicitSessionTracking = Boolean(sessionMap && Object.keys(sessionMap).length > 0);
+  const ownWrites = convId
+    ? isPlainObject(sessionMap?.[convId])
+      ? sessionMap[convId]
+      : null
+    : hasExplicitSessionTracking
+      ? Object.values(sessionMap).reduce((acc, m) => (isPlainObject(m) ? { ...acc, ...m } : acc), {})
+      : null;
+
   const allowedShas = new Set();
   for (const rec of Array.isArray(validReceipts) ? validReceipts : []) {
     const doc = rec?.doc || rec;
@@ -380,6 +584,43 @@ export function verifyDesktopDeliveryWhitelist(state, validReceipts = [], deskto
     }
   }
 
+  const current = captureDesktopExecutablesMap(desktopDir);
+  if (ownWrites && Object.keys(ownWrites).length > 0) {
+    const unexpectedFiles = [];
+    for (const [name, recorded] of Object.entries(ownWrites)) {
+      const cur = current[name];
+      if (!cur) continue;
+      const curSha = String(cur.sha256 || recorded.sha256 || '').toLowerCase();
+      if (!curSha || !allowedShas.has(curSha)) {
+        unexpectedFiles.push({ name, sha256: cur.sha256, size: cur.size });
+      }
+    }
+    return {
+      ok: unexpectedFiles.length === 0,
+      checked: true,
+      code: unexpectedFiles.length === 0 ? 'OK' : 'DESKTOP_ARTIFACT_NOT_IN_VERIFIED_WHITELIST',
+      unexpectedFiles,
+    };
+  }
+
+  if (opts?.strictSessionOnly === true || (convId && Number(state.deliveredToDesktopAt || 0) <= 0)) {
+    return { ok: true, checked: true, code: 'OK', unexpectedFiles: [] };
+  }
+
+  const deliveredBy = String(state.deliveredByConvId || '');
+  if (convId && deliveredBy && deliveredBy !== convId) {
+    return { ok: true, checked: true, code: 'OK', unexpectedFiles: [] };
+  }
+
+  if (!isPlainObject(state.desktopBaselineExecutables)) {
+    if (!hasActiveDesktopWindow(state)) {
+      return { ok: true, checked: false, unexpectedFiles: [] };
+    }
+    ensureDesktopBaseline(state, desktopDir);
+  } else if (Number(state.desktopBaselineSchema || 0) < DESKTOP_SCANNER_VERSION) {
+    ensureDesktopBaseline(state, desktopDir);
+  }
+  const base = state.desktopBaselineExecutables;
   const unexpectedFiles = [];
   for (const [name, cur] of Object.entries(current)) {
     const prev = base[name];
@@ -404,13 +645,19 @@ function measureDirBytes(dir) {
   let total = 0;
   const walk = (d) => {
     let ents = [];
-    try { ents = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    try {
+      ents = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
     for (const ent of ents) {
       if (ent.isSymbolicLink()) continue;
       const full = join(d, ent.name);
       if (ent.isDirectory()) walk(full);
       else if (ent.isFile()) {
-        try { total += lstatSync(full).size; } catch {}
+        try {
+          total += lstatSync(full).size;
+        } catch {}
       }
     }
   };
@@ -421,7 +668,11 @@ function measureDirBytes(dir) {
 function trimLogFileIfOversized(filePath, maxBytes, keepHeader, dryRun) {
   if (!existsSync(filePath)) return null;
   let st;
-  try { st = lstatSync(filePath); } catch { return null; }
+  try {
+    st = lstatSync(filePath);
+  } catch {
+    return null;
+  }
   if (st.isSymbolicLink() || !st.isFile() || st.size <= maxBytes) return null;
   const raw = readFileSync(filePath, 'utf8');
   const lines = raw.split(/\r?\n/);
@@ -490,7 +741,35 @@ export function runAuditGarbageCollection({
   const auditDir = join(root, '.audit');
   const beforeBytes = measureDirBytes(auditDir);
   if (!existsSync(auditDir)) {
-    return { ok: true, workspaceDir: root, dryRun, beforeBytes: 0, afterBytes: 0, reclaimedBytes: 0, removedCount: 0, removed: [], trimmed: [] };
+    return {
+      ok: true,
+      workspaceDir: root,
+      dryRun,
+      beforeBytes: 0,
+      afterBytes: 0,
+      reclaimedBytes: 0,
+      removedCount: 0,
+      removed: [],
+      trimmed: [],
+    };
+  }
+
+  const preSnap = verifyProtectedSnapshot(root);
+  if (!preSnap.ok) {
+    return {
+      ok: false,
+      code: 'GC_REFUSED_SNAPSHOT_TAMPERED',
+      workspaceDir: root,
+      dryRun,
+      beforeBytes,
+      afterBytes: beforeBytes,
+      reclaimedBytes: 0,
+      removedCount: 0,
+      removed: [],
+      trimmed: [],
+      driftedFiles: preSnap.driftedFiles,
+      reason: `快照校验失败 (${preSnap.reason || 'SNAPSHOT_DRIFT'})，gc 拒绝覆盖或洗白信任基线`,
+    };
   }
 
   const now = Date.now();
@@ -512,7 +791,9 @@ export function runAuditGarbageCollection({
 
   const taskBuckets = new Map();
   let topEntries = [];
-  try { topEntries = readdirSync(auditDir, { withFileTypes: true }); } catch {}
+  try {
+    topEntries = readdirSync(auditDir, { withFileTypes: true });
+  } catch {}
 
   const referencedReportPaths = new Set();
   for (const ent of topEntries) {
@@ -530,7 +811,9 @@ export function runAuditGarbageCollection({
     if (tm) {
       const taskId = tm[1];
       let mtimeMs = 0;
-      try { mtimeMs = statSync(full).mtimeMs; } catch {}
+      try {
+        mtimeMs = statSync(full).mtimeMs;
+      } catch {}
       const bucket = taskBuckets.get(taskId) || { taskId, newestMtime: 0, files: [] };
       bucket.newestMtime = Math.max(bucket.newestMtime, mtimeMs);
       bucket.files.push({ full, name: ent.name, mtimeMs });
@@ -539,7 +822,9 @@ export function runAuditGarbageCollection({
   }
 
   const isReferencedReport = (fileName, relLower) =>
-    [...referencedReportPaths].some((rp) => rp === relLower || rp.endsWith(`/${fileName.toLowerCase()}`) || rp === fileName.toLowerCase());
+    [...referencedReportPaths].some(
+      (rp) => rp === relLower || rp.endsWith(`/${fileName.toLowerCase()}`) || rp === fileName.toLowerCase(),
+    );
 
   const sortedTasks = [...taskBuckets.values()].sort((a, b) => b.newestMtime - a.newestMtime);
   const parsedKeep = Number(keepRecentTasks);
@@ -561,7 +846,12 @@ export function runAuditGarbageCollection({
         .filter((e) => e.isFile())
         .map((e) => {
           const full = join(rrDir, e.name);
-          return { name: e.name, full, rel: `.audit/receipt-reports/${e.name}`.toLowerCase(), mtimeMs: statSync(full).mtimeMs };
+          return {
+            name: e.name,
+            full,
+            rel: `.audit/receipt-reports/${e.name}`.toLowerCase(),
+            mtimeMs: statSync(full).mtimeMs,
+          };
         })
         .sort((a, b) => b.mtimeMs - a.mtimeMs);
       let orphanSeen = 0;
@@ -585,7 +875,12 @@ export function runAuditGarbageCollection({
         .filter((e) => e.isFile())
         .map((e) => {
           const full = join(evDir, e.name);
-          return { name: e.name, full, rel: `.audit/evidence/${e.name}`.toLowerCase(), mtimeMs: statSync(full).mtimeMs };
+          return {
+            name: e.name,
+            full,
+            rel: `.audit/evidence/${e.name}`.toLowerCase(),
+            mtimeMs: statSync(full).mtimeMs,
+          };
         });
       for (const f of evFiles) {
         if (isReferencedReport(f.name, f.rel)) continue;
@@ -687,8 +982,10 @@ export function runAuditGarbageCollection({
 
   const prunedTempGateStates = pruneStaleTempGateStates({ dryRun });
 
-  if (!dryRun && (removed.length > 0 || trimmed.length > 0)) {
-    try { recordTrustedProtectedSnapshot(root); } catch {}
+  if (!dryRun && removed.length > 0) {
+    try {
+      removeApprovedEntriesFromSnapshot(root, removed);
+    } catch {}
   }
 
   const afterBytes = dryRun ? beforeBytes : measureDirBytes(auditDir);

@@ -15,7 +15,7 @@ import {
 export const PLATFORMS = Object.freeze(['desktop', 'android', 'web', 'server']);
 
 const BUILD_GENERATED_PATH_RE =
-  /(?:^|\/)(?:src-tauri\/gen\/(?:schemas(?:\/|$)|android\/(?:\.gradle(?:\/|$)|build(?:\/|$)|app\/build(?:\/|$)|app\/src\/main\/assets(?:\/|$)|app\/src\/main\/jniLibs(?:\/|$)|(?:app\/)?(?:tauri\.properties|gradle\.properties|local\.properties|build\.gradle\.kts|tauri\.build\.gradle\.kts|settings\.gradle\.kts)$)|apple\/(?:build(?:\/|$)|DerivedData(?:\/|$)))|(?:node_modules|\.gradle|src-tauri\/target|target\/(?:debug|release|aarch64-[^/]+|armv7-[^/]+|x86_64-[^/]+)|__pycache__|\.next|\.nuxt|\.svelte-kit|\.vite|\.turbo|\.parcel-cache)(?:\/|$))|^(?:dist|build|target)(?:\/|$)|(?:^|\/)(?:app\/build|android\/(?:app\/)?build)(?:\/|$)/i;
+  /(?:^|\/)(?:src-tauri\/gen\/(?:schemas(?:\/|$)|android\/(?:\.gradle(?:\/|$)|build(?:\/|$)|app\/build(?:\/|$)|app\/src\/main\/assets(?:\/|$)|app\/src\/main\/jniLibs(?:\/|$)|(?:app\/)?(?:tauri\.properties|gradle\.properties|local\.properties|build\.gradle\.kts|tauri\.build\.gradle\.kts|settings\.gradle\.kts)$)|apple\/(?:build(?:\/|$)|DerivedData(?:\/|$)))|(?:node_modules|\.gradle|src-tauri\/target|target\/(?:debug|release|aarch64-[^/]+|armv7-[^/]+|x86_64-[^/]+)|__pycache__|\.next|\.nuxt|\.svelte-kit|\.vite|\.turbo|\.parcel-cache)(?:\/|$))|^(?:dist|build|target)(?:\/|$)|^(?!src\/)(?:[^/]+\/)+(?:dist|build|target)(?:\/|$)/i;
 
 const ALWAYS_IGNORED_SEGMENTS = new Set(
   [...DEFAULT_IGNORED_DIRS].filter((d) => d !== 'build' && d !== 'dist' && d !== 'target'),
@@ -23,18 +23,16 @@ const ALWAYS_IGNORED_SEGMENTS = new Set(
 
 const DOC_EXT_RE = /\.(?:md|txt|rst|adoc|log)$/i;
 const DOC_ROOT_FILE_RE = /^(?:CHANGELOG|LICENSE|NOTICE|AUTHORS|CONTRIBUTORS)(?:\.[^/]+)?$/i;
-const DOC_DIR_RE =
-  /^(?:docs|04-安装指南与方法论传授手册|05-校验清单与安全声明|exports)(?:\/|$)/;
+const DOC_DIR_RE = /^(?:docs|04-安装指南与方法论传授手册|05-校验清单与安全声明|exports)(?:\/|$)/;
 
 const PROD_SCRIPT_RE =
-  /^scripts\/(?:install(?:-[^/]+)?|update(?:-[^/]+)?|uninstall(?:-[^/]+)?|rollback(?:-[^/]+)?|deploy(?:-[^/]+)?|release(?:-[^/]+)?|publish(?:-[^/]+)?|bootstrap(?:-[^/]+)?|sync-docs)\.[a-z0-9]+$/i;
+  /^scripts\/(?:install(?:-[^/]+)?|update(?:-[^/]+)?|uninstall(?:-[^/]+)?|rollback(?:-[^/]+)?|deploy(?:-[^/]+)?|release(?:-[^/]+)?|publish(?:-[^/]+)?|bootstrap(?:-[^/]+)?|sync-docs|verify-install)\.[a-z0-9]+$/i;
 
-const TEST_DIR_RE = /^(?:tests?|__tests__|e2e|qa)\//i;
+const TEST_DIR_RE = /^(?!src\/)(?:(?:[^/]+\/)*(?:tests?|__tests__|e2e|qa))\//i;
 const RULE_OR_SKILL_MD_RE = /^(?:AGENTS|CLAUDE|GEMINI)\.md$|(?:^|\/)(?:rules|skills)\/.*\.md$/i;
 const TEST_FILE_SUFFIX_RE =
   /(?:\.(?:test|spec)\.[a-z0-9]+$|_test\.(?:mjs|cjs|js|ts|go|py|rs)$|(?:^|\/)test_[^/]+\.py$)/i;
-const TEST_SCRIPT_IN_SCRIPTS_RE =
-  /^scripts\/.*(?:robot|verify|e2e|accept|probe|audit|check|test)[^/]*\.[a-z0-9]+$/i;
+const TEST_SCRIPT_IN_SCRIPTS_RE = /^scripts\/.*(?:robot|verify|e2e|accept|probe|audit|check|test)[^/]*\.[a-z0-9]+$/i;
 
 const TEST_PLAT_ANDROID_RE = /(?:^|[-_./])(?:android|mobile|apk|adb)(?:$|[-_./])/i;
 const TEST_PLAT_DESKTOP_RE = /(?:^|[-_./])(?:desktop|windows|win32|win|tauri|electron)(?:$|[-_./])/i;
@@ -142,7 +140,7 @@ function computeFileSignature(absPath) {
   return 'DELETED';
 }
 
-function buildLayeredResult(isGit, head, entries, profile) {
+function buildLayeredResult(isGit, head, entries, profile, headTrackedEntries = null) {
   const productBuckets = { desktop: [], android: [], web: [], server: [], sharedCore: [] };
   const testBuckets = { desktop: [], android: [], web: [], server: [], general: [] };
   const docsBucket = [];
@@ -152,26 +150,37 @@ function buildLayeredResult(isGit, head, entries, profile) {
   const docs = [];
   const codeChangedFiles = [];
 
-  for (const { status, rel, fileSig } of entries) {
+  const pushToBucket = (rel, record, trackChanged) => {
     const cls = classifyFileLayer(rel, profile);
-    if (cls.layer === 'ignored') continue;
-    const record = `${status}|${rel}|${fileSig}`;
+    if (cls.layer === 'ignored') return;
     if (cls.layer === 'docs') {
       docsBucket.push(record);
-      docs.push(rel);
+      if (trackChanged) docs.push(rel);
     } else if (cls.layer === 'test_script') {
       const platKey = testBuckets[cls.platform] ? cls.platform : 'general';
       testBuckets[platKey].push(record);
-      testScripts.push(rel);
+      if (trackChanged) testScripts.push(rel);
     } else {
       const platKey = productBuckets[cls.platform] ? cls.platform : 'sharedCore';
       productBuckets[platKey].push(record);
-      productFilesByPlatform[platKey].push(rel);
-      codeChangedFiles.push(rel);
+      if (trackChanged) {
+        productFilesByPlatform[platKey].push(rel);
+        codeChangedFiles.push(rel);
+      }
+    }
+  };
+
+  if (Array.isArray(headTrackedEntries)) {
+    for (const { rel, blobSha } of headTrackedEntries) {
+      pushToBucket(rel, `HEAD|${rel}|${blobSha}`, false);
     }
   }
 
-  const headPrefix = head ?? 'NO_GIT';
+  for (const { status, rel, fileSig } of entries) {
+    pushToBucket(rel, `${status}|${rel}|${fileSig}`, true);
+  }
+
+  const headPrefix = Array.isArray(headTrackedEntries) ? 'TREE_V2' : (head ?? 'NO_GIT');
   const allProductRecords = [
     ...productBuckets.desktop,
     ...productBuckets.android,
@@ -320,18 +329,18 @@ export function captureLayeredGitFingerprint(rootDir, profile = null) {
       windowsHide: true,
     });
     const head = headRun.status === 0 ? (headRun.stdout || '').trim() : 'UNBORN';
-    const stRun = spawnSync(
-      'git',
-      ['-C', rootAbs, '-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-uall'],
-      {
-        encoding: 'utf8',
-        timeout: 5000,
-        maxBuffer: 64 * 1024 * 1024,
-        windowsHide: true,
-      },
-    );
+    const stRun = spawnSync('git', ['-C', rootAbs, '-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-uall'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      maxBuffer: 64 * 1024 * 1024,
+      windowsHide: true,
+    });
     if (stRun.status !== 0 || stRun.error) {
-      return { ...emptyFingerprint(true, head), ok: false, error: stRun.error?.message || `GIT_STATUS_EXIT_${stRun.status}` };
+      return {
+        ...emptyFingerprint(true, head),
+        ok: false,
+        error: stRun.error?.message || `GIT_STATUS_EXIT_${stRun.status}`,
+      };
     }
 
     const lines = (stRun.stdout || '')
@@ -348,7 +357,31 @@ export function captureLayeredGitFingerprint(rootDir, profile = null) {
       if (cls.layer === 'ignored') continue;
       entries.push({ status, rel, fileSig: computeFileSignature(join(rootAbs, rel)) });
     }
-    return { ...buildLayeredResult(true, head, entries, resolvedProfile), ok: true };
+    let headTrackedEntries = [];
+    if (head && head !== 'UNBORN') {
+      const treeRun = spawnSync('git', ['-C', rootAbs, 'ls-tree', '-r', '-z', 'HEAD'], {
+        encoding: 'utf8',
+        timeout: 5000,
+        maxBuffer: 64 * 1024 * 1024,
+        windowsHide: true,
+      });
+      if (treeRun.status === 0 && !treeRun.error) {
+        for (const rec of (treeRun.stdout || '').split('\0')) {
+          if (!rec) continue;
+          const tab = rec.indexOf('\t');
+          if (tab <= 0) continue;
+          const meta = rec.slice(0, tab).split(/\s+/);
+          const blobSha = meta[2] || '';
+          const rel = rec.slice(tab + 1).replace(/\\/g, '/');
+          if (rel && blobSha && !/^\.audit(?:\/|$)/i.test(rel)) {
+            headTrackedEntries.push({ rel, blobSha });
+          }
+        }
+      } else {
+        headTrackedEntries = null;
+      }
+    }
+    return { ...buildLayeredResult(true, head, entries, resolvedProfile, headTrackedEntries), ok: true };
   } catch (err) {
     return { ...emptyFingerprint(true, null), ok: false, error: err instanceof Error ? err.message : String(err) };
   }

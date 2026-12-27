@@ -69,7 +69,7 @@ function listPackageFiles(kitRoot = KIT_ROOT_DIR) {
     .sort();
 }
 
-export function writePackageSums(baseline, kitRoot = KIT_ROOT_DIR) {
+function writePackageSums(baseline, kitRoot = KIT_ROOT_DIR) {
   const root = resolve(kitRoot);
   const files = listPackageFiles(root);
   const lines = [

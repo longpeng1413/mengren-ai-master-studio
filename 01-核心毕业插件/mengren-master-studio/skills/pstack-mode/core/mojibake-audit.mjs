@@ -36,7 +36,7 @@ export const QA_CORRUPTION_SKIP_KEYS = new Set([
 ]);
 
 export const QA_UI_TEXT_FIELD_RE =
-  /^(?:renderedText|visibleText|uiText|textSample|headerText|symbolName|windowTitle|title|label|caption|displayText|renderedTextSamples|visibleTexts|uiTextSamples|uiTextChecks|capturedTexts|ocrTexts|text|texts)$/i;
+  /^(?:renderedText|visibleText|uiText|textSample|headerText|windowTitle|title|label|caption|displayText|renderedTextSamples|visibleTexts|uiTextSamples|uiTextChecks|capturedTexts|ocrTexts|text|texts)$/i;
 
 export const CLASSIC_MOJIBAKE_RE = /(?:锟斤拷|烫烫烫|屯屯屯|锘؟|锘挎)/;
 const CONTROL_CHAR_CORRUPTION_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;

@@ -5,15 +5,7 @@ import { classifyQaReportSurface } from './surface.mjs';
 import { splitShellSegments } from './shell-parse.mjs';
 import { inspectImageFileSync } from './visual-audit.mjs';
 import { QA_CORRUPTION_SKIP_KEYS, QA_UI_TEXT_FIELD_RE, detectTextCorruption } from './mojibake-audit.mjs';
-import {
-  PROFILE_DELTA_KEYS as CHART_DELTA_KEYS,
-  PROFILE_LOADED_COUNT_KEYS as CHART_LOADED_COUNT_KEYS,
-  PROFILE_RUNTIME_METRIC_KEYS as CHART_RUNTIME_METRIC_KEYS,
-  PROFILE_SNAP_DIFF_KEYS as CHART_SNAP_DIFF_KEYS,
-  auditProfileViewportNode as auditChartViewportNode,
-  isViewportProfileEnabled as isChartProfileEnabled,
-  resolveViewportProfileThresholds as resolveChartThresholds,
-} from '../profiles/index.mjs';
+import { resolveActiveProfiles } from '../profiles/index.mjs';
 
 const ENGINE_INTERNAL_AUDIT_FILE_RE =
   /^(?:contract|verify-latest|verify-pass|verify-unexecuted|debug-verify|first-failure|first-requirement-failure|first-entrypoint-failure|entrypoint-evidence|requirement-evidence|delivery-qualified|gap-report|rework-feedback|premise-check|frozen-manifest|lessons-index|lessons-regression-index|regression-gate|qa-audit|gate-circuit-breaker|blocker-report)(?:-.+)?\.json$/i;
@@ -140,7 +132,7 @@ const QA_CONTENT_SAMPLES_ARR_KEYS = new Set([
   'renderedTextSamples', 'visibleTexts', 'uiTextSamples', 'uiTextChecks', 'capturedTexts', 'ocrTexts',
 ]);
 const QA_STEP_UI_TEXT_KEYS = new Set([
-  'renderedText', 'visibleText', 'uiText', 'textSample', 'headerText', 'symbolName',
+  'renderedText', 'visibleText', 'uiText', 'textSample', 'headerText',
 ]);
 const QA_SCREENSHOT_STR_KEYS = new Set([
   'shot', 'screenshot', 'screenshotPath', 'imagePath', 'capturePath', 'pngPath',
@@ -320,9 +312,10 @@ function isStaticOrUnitStepNode(step) {
   return STATIC_OR_UNIT_STEP_NAME_RE.test(desc);
 }
 
-function hasRealRuntimeTraceSamples(arr, parentNode) {
+function hasRealRuntimeTraceSamples(arr, parentNode, activeProfiles = null) {
   if (!Array.isArray(arr) || arr.length === 0) return false;
   if (parentNode && isStaticOrUnitStepNode(parentNode)) return false;
+  const profileMetricKeySet = new Set(activeProfiles?.enabled ? activeProfiles.runtimeMetricKeys || [] : []);
   for (const item of arr) {
     if (!isPlainObject(item)) continue;
     if (isStaticOrUnitStepNode(item)) continue;
@@ -330,10 +323,10 @@ function hasRealRuntimeTraceSamples(arr, parentNode) {
       return true;
     }
     for (const [k, v] of Object.entries(item)) {
-      const isChartKey = CHART_RUNTIME_METRIC_KEYS.includes(k);
-      if (!TRACE_RUNTIME_METRIC_KEYS.has(k) && !isChartKey) continue;
+      const isProfileMetricKey = profileMetricKeySet.has(k);
+      if (!TRACE_RUNTIME_METRIC_KEYS.has(k) && !isProfileMetricKey) continue;
       if (typeof v === 'number' && Number.isFinite(v)) {
-        if (isChartKey || k === 'fps' || k === 'frameTimeP95Ms' || k === 'renderMs' || k === 'renderedFrames' || k === 'totalFrames' || k === 'backendReqs' || k === 'totalBackendReqs' || k === 'ipcCalls' || k === 'wsFrames' || k === 'httpChecks' || k === 'networkEvents' || k === 'viewportWidth' || k === 'viewportHeight') {
+        if (isProfileMetricKey || k === 'fps' || k === 'frameTimeP95Ms' || k === 'renderMs' || k === 'renderedFrames' || k === 'totalFrames' || k === 'backendReqs' || k === 'totalBackendReqs' || k === 'ipcCalls' || k === 'wsFrames' || k === 'httpChecks' || k === 'networkEvents' || k === 'viewportWidth' || k === 'viewportHeight') {
           if (v > 0) return true;
         } else {
           return true;
@@ -538,13 +531,10 @@ function auditTraceSequence({ arr, parentNode, source, location, cfg, pushViolat
   if (!Array.isArray(arr) || arr.length === 0) return;
   if (!arr.every((it) => isPlainObject(it))) return;
 
-  const snapKeys = cfg.chartProfileEnabled ? [...QA_SNAP_DIFF_KEYS, ...CHART_SNAP_DIFF_KEYS] : QA_SNAP_DIFF_KEYS;
-  const loadedKeys = cfg.chartProfileEnabled ? [...CHART_LOADED_COUNT_KEYS, 'loadedCount', 'count', 'itemsCount', 'fetchedCount'] : ['loadedCount', 'count', 'itemsCount', 'fetchedCount'];
-  const minBaseline = cfg.chartProfileEnabled
-    ? (typeof parentNode?.[cfg.chartBaselineField] === 'number' && Number.isFinite(parentNode[cfg.chartBaselineField])
-      ? parentNode[cfg.chartBaselineField]
-      : cfg.chartThresholds.minItemsBaseline)
-    : 0;
+  const snapKeys = [...QA_SNAP_DIFF_KEYS, ...cfg.activeProfiles.snapDiffKeys];
+  const deltaKeys = [...QA_DELTA_KEYS, ...cfg.activeProfiles.deltaKeys];
+  const loadedKeys = [...cfg.activeProfiles.loadedCountKeys, 'loadedCount', 'count', 'itemsCount', 'fetchedCount'];
+  const minBaseline = cfg.activeProfiles.resolveNodeMinBaseline(parentNode);
   const planned = pickFirstFiniteNumber(parentNode, ['plannedPans', 'expectedSteps', 'totalPans', 'dragCount', 'scrollCount']);
   const allowShortHistory = parentNode?.expectedShortHistory === true;
 
@@ -600,9 +590,15 @@ function auditTraceSequence({ arr, parentNode, source, location, cfg, pushViolat
   }
 
   const statuses = [];
+  const hasProfileStartSnap =
+    isPlainObject(parentNode) &&
+    cfg.activeProfiles.startSnapFields.some((f) => parentNode[f.parentKey] !== undefined);
   const hasStartSnap =
     isPlainObject(parentNode) &&
-    (parentNode.startEarliest !== undefined || parentNode.initialEarliest !== undefined || parentNode.startBars !== undefined || parentNode.startOffset !== undefined);
+    (parentNode.startEarliest !== undefined ||
+      parentNode.initialEarliest !== undefined ||
+      parentNode.startOffset !== undefined ||
+      hasProfileStartSnap);
 
   const readSnap = (obj) => {
     const snap = {};
@@ -631,11 +627,18 @@ function auditTraceSequence({ arr, parentNode, source, location, cfg, pushViolat
   };
 
   const parentStartSnap = hasStartSnap
-    ? {
-        earliest: parentNode.startEarliest ?? parentNode.initialEarliest,
-        bars: parentNode.startBars,
-        offset: parentNode.startOffset,
-      }
+    ? (() => {
+        const snap = {
+          earliest: parentNode.startEarliest ?? parentNode.initialEarliest,
+          offset: parentNode.startOffset,
+        };
+        for (const f of cfg.activeProfiles.startSnapFields) {
+          if (parentNode[f.parentKey] !== undefined) {
+            snap[f.snapKey] = parentNode[f.parentKey];
+          }
+        }
+        return snap;
+      })()
     : null;
 
   for (let i = 0; i < effectiveLen; i++) {
@@ -652,7 +655,7 @@ function auditTraceSequence({ arr, parentNode, source, location, cfg, pushViolat
     if (explicitState === null) {
       let hasDelta = false;
       let nonZeroDelta = false;
-      for (const k of QA_DELTA_KEYS) {
+      for (const k of deltaKeys) {
         if (typeof it[k] === 'number' && Number.isFinite(it[k])) {
           hasDelta = true;
           if (it[k] !== 0) nonZeroDelta = true;
@@ -855,20 +858,17 @@ function normalizeAuditArgs(arg1, arg2, arg3) {
 
 export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
   const { reports, reportPaths, projectDir, auditDir, options } = normalizeAuditArgs(arg1, arg2, arg3);
-  const chartProfileEnabled = isChartProfileEnabled({ projectDir, options });
-  const rawChartThresholds = resolveChartThresholds(options);
-  const chartThresholds = {
-    minItemsBaseline: rawChartThresholds.minItemsBaseline,
-    raw: rawChartThresholds,
-  };
+  const resolvedProfile = projectDir && existsSync(resolve(projectDir)) ? loadProjectProfile(resolve(projectDir)) : null;
+  const activeProfiles = resolveActiveProfiles({ projectDir, profile: resolvedProfile, options });
+  const profileUiTextKeySet = new Set(activeProfiles.uiTextKeys.map((k) => k.toLowerCase()));
+  const stepUiTextKeys = new Set([...QA_STEP_UI_TEXT_KEYS, ...activeProfiles.uiTextKeys]);
+  const isUiTextKey = (k) => QA_UI_TEXT_FIELD_RE.test(k || '') || profileUiTextKeySet.has(String(k || '').toLowerCase());
   const cfg = {
     maxUnresolvedRatio: Number.isFinite(options?.maxUnresolvedRatio) ? options.maxUnresolvedRatio : 0.10,
     minProgressRatio: Number.isFinite(options?.minProgressRatio) ? options.minProgressRatio : 0.50,
     maxConsecutiveStalls: Number.isFinite(options?.maxConsecutiveStalls) ? options.maxConsecutiveStalls : 3,
     tailDeadWindow: Number.isFinite(options?.tailDeadWindow) ? options.tailDeadWindow : 3,
-    chartProfileEnabled,
-    chartThresholds,
-    chartBaselineField: Object.keys(rawChartThresholds)[0],
+    activeProfiles,
     targetPlatform: typeof options?.targetPlatform === 'string' ? options.targetPlatform.trim() : '',
     allowHeadlessCi: options?.allowHeadlessCi === true,
     minPassingScreenshots: Number.isFinite(options?.minPassingScreenshots) ? options.minPassingScreenshots : 1,
@@ -957,7 +957,6 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
     };
   }
 
-  const resolvedProfile = projectDir && existsSync(resolve(projectDir)) ? loadProjectProfile(resolve(projectDir)) : null;
   const violations = [];
   const auditedSources = [];
   const pushViolation = (v) => violations.push(v);
@@ -1014,6 +1013,7 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
       projectDir,
       profile: resolvedProfile,
       targetPlatform: cfg.targetPlatform,
+      options,
     });
     if (surface.surface === 'gui') surfaceSummary.guiReportCount++;
     else if (surface.surface === 'server') surfaceSummary.serverReportCount++;
@@ -1080,7 +1080,7 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
 
       if (Array.isArray(node)) {
         if (QA_TRACE_ARRAY_KEY_RE.test(keyName || '')) {
-          if (inheritedPass && hasRealRuntimeTraceSamples(node, parentObj)) {
+          if (inheritedPass && hasRealRuntimeTraceSamples(node, parentObj, cfg.activeProfiles)) {
             hasRuntimeEvidence = true;
             hasStructuredRuntimeEvidence = true;
           }
@@ -1089,7 +1089,7 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
             auditTraceSequence({ arr: node, parentNode: parentObj, source: entry.source, location, cfg, pushViolation });
           }
         }
-        const isUiArr = QA_UI_TEXT_FIELD_RE.test(keyName || '');
+        const isUiArr = isUiTextKey(keyName);
         const isShotArr = QA_SCREENSHOT_ARR_KEYS.has(keyName || '');
         const isContentSamplesArr = QA_CONTENT_SAMPLES_ARR_KEYS.has(keyName || '');
         for (let i = 0; i < node.length; i++) {
@@ -1209,7 +1209,7 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
               }
             }
           }
-          for (const tk of QA_STEP_UI_TEXT_KEYS) {
+          for (const tk of stepUiTextKeys) {
             if (isNonPlaceholderString(node[tk])) {
               hasContentIntegrityEvidence = true;
               break;
@@ -1273,7 +1273,7 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
         for (const [k, v] of Object.entries(node)) {
           if (typeof v !== 'string' || !v) continue;
           if (QA_CORRUPTION_SKIP_KEYS.has(k)) continue;
-          const isUiField = QA_UI_TEXT_FIELD_RE.test(k);
+          const isUiField = isUiTextKey(k);
           const scanStr = isUiField ? v : v.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
           const cor = detectTextCorruption(scanStr, { isUiTextField: isUiField });
           if (!cor.ok) {
@@ -1401,12 +1401,11 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
           });
         }
 
-        if (cfg.chartProfileEnabled) {
-          auditChartViewportNode({
+        if (cfg.activeProfiles.enabled) {
+          cfg.activeProfiles.auditViewportNode({
             node,
             source: entry.source,
             location,
-            thresholds: cfg.chartThresholds.raw,
             pushViolation,
           });
         }
@@ -1463,10 +1462,13 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
       const hasMultiStepDecl =
         (explicitMultiStepCount !== null && explicitMultiStepCount > 1) ||
         (genericMultiStepCount !== null && genericMultiStepCount > 1 && !hasTopLevelCaseArray);
+      const hasProfileStartEndPair = cfg.activeProfiles.startEndPairs.some(
+        ([startKey, endKey]) => node[startKey] !== undefined && node[endKey] !== undefined,
+      );
       const hasStartEndPair =
         (node.startEarliest !== undefined && node.endEarliest !== undefined) ||
-        (node.startBars !== undefined && node.endBars !== undefined) ||
-        (node.startOffset !== undefined && node.endOffset !== undefined);
+        (node.startOffset !== undefined && node.endOffset !== undefined) ||
+        hasProfileStartEndPair;
       const rangeKeys = Object.entries(node)
         .filter(([k, v]) => isRangeLiteralValue(k, v))
         .map(([k, v]) => `${k}=${v}`);
@@ -1499,14 +1501,8 @@ export function auditQaReport(arg1 = {}, arg2 = undefined, arg3 = undefined) {
           const expectedLen = explicitMultiStepCount ?? (genericMultiStepCount !== null && genericMultiStepCount > 1 ? genericMultiStepCount : null);
           if (expectedLen !== null && traceRef.arr.length < expectedLen) {
             const lastItem = traceRef.arr[traceRef.arr.length - 1];
-            const minBaseline = cfg.chartProfileEnabled
-              ? (typeof node[cfg.chartBaselineField] === 'number' && Number.isFinite(node[cfg.chartBaselineField])
-                ? node[cfg.chartBaselineField]
-                : cfg.chartThresholds.minItemsBaseline)
-              : 0;
-            const loadedKeys = cfg.chartProfileEnabled
-              ? [...CHART_LOADED_COUNT_KEYS, 'loadedCount', 'count', 'itemsCount', 'fetchedCount']
-              : ['loadedCount', 'count', 'itemsCount', 'fetchedCount'];
+            const minBaseline = cfg.activeProfiles.resolveNodeMinBaseline(node);
+            const loadedKeys = [...cfg.activeProfiles.loadedCountKeys, 'loadedCount', 'count', 'itemsCount', 'fetchedCount'];
             const lastLoaded = isPlainObject(lastItem)
               ? pickFirstFiniteNumber(lastItem, loadedKeys)
               : null;

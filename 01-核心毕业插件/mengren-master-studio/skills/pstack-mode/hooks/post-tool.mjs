@@ -1,6 +1,7 @@
-import { statSync } from 'node:fs';
-import { basename, isAbsolute, relative, resolve } from 'node:path';
-import { isPlainObject, loadProjectProfile, normRelPosix, safeReadJson, sha256File } from '../core/fs-safety.mjs';
+import { existsSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isPlainObject, loadProjectProfile, normRelPosix, realpathSafe, safeReadJson, sha256File } from '../core/fs-safety.mjs';
 import {
   extractEarlyStopIdentity,
   extractSegmentHead,
@@ -60,7 +61,6 @@ import {
   GEMINI_DIR,
   PENDING_TTL,
   READ_IMAGE_TOOL_NAMES,
-  RUNTIME_VERIFY_RE,
   SUBAGENT_TOOL_NAMES,
   TRANSCRIPT_MSG_RE,
   WEAK_NON_VERIFY_RE,
@@ -320,28 +320,115 @@ function isStrictZeroSideEffectReadOnlySegment(seg) {
   return STRICT_PASSIVE_READONLY_FIRST_WORDS.has(head.firstWord) && isReadOnlyQueryCommand(s);
 }
 
-export function isStrictlyTrustedGovernanceCommand(cmdStr) {
+const THIS_HOOK_DIR = dirname(fileURLToPath(import.meta.url));
+const NODE_OPTIONS_INJECTION_RE = /(?:^|[\s;|&"'`$:(\[])NODE_OPTIONS(?:\s*=|[\s;|&"'\])]|$)/i;
+const FORBIDDEN_NODE_PRELOAD_FLAG_RE =
+  /^(?:-e|--eval|-p|--print|-r|--require|--import|--loader|--experimental-loader|--inspect|--inspect-brk|--inspect-wait|--test-reporter)(?:=|$)/i;
+
+function isPathInsideTrustedDir(fileReal, dirAbs) {
+  if (!fileReal || !dirAbs || !existsSync(dirAbs)) return false;
+  const dirReal = realpathSafe(dirAbs);
+  const fNorm = fileReal.replace(/\\/g, '/');
+  const dNorm = dirReal.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (process.platform === 'win32') {
+    const fl = fNorm.toLowerCase();
+    const dl = dNorm.toLowerCase();
+    return fl === dl || fl.startsWith(`${dl}/`);
+  }
+  return fNorm === dNorm || fNorm.startsWith(`${dNorm}/`);
+}
+
+function collectTrustedGovernanceDirs() {
+  const dirs = [
+    join(GEMINI_CONFIG_DIR, 'plugins', 'mengren-master-studio'),
+    join(GEMINI_CONFIG_DIR, 'tools'),
+    resolve(THIS_HOOK_DIR, '..'),
+  ];
+  let cur = resolve(THIS_HOOK_DIR, '..');
+  for (let depth = 0; depth < 6; depth++) {
+    const srcPlugin = join(cur, '01-核心毕业插件', 'mengren-master-studio');
+    const srcTools = join(cur, '02-全局自动化配套层', 'tools');
+    if (existsSync(srcPlugin) && existsSync(srcTools)) {
+      dirs.push(srcPlugin, srcTools);
+      break;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  const extra = String(process.env.STUDIO_TRUSTED_GOVERNANCE_DIRS || '').trim();
+  if (extra) {
+    for (const part of extra.split(process.platform === 'win32' ? ';' : ':')) {
+      if (part.trim()) dirs.push(resolve(part.trim()));
+    }
+  }
+  return [...new Set(dirs.map((d) => resolve(d)))];
+}
+
+function isTrustedGovernanceScriptPath(scriptTok, workspaceDir = '') {
+  if (!scriptTok) return false;
+  const baseDir = workspaceDir ? resolve(workspaceDir) : process.cwd();
+  const abs = isAbsolute(scriptTok) ? resolve(scriptTok) : resolve(baseDir, scriptTok);
+  if (!existsSync(abs)) return false;
+  const realScript = realpathSafe(abs);
+  const envEngine = String(process.env.STUDIO_ENGINE_SCRIPT || '').trim();
+  if (envEngine && existsSync(envEngine)) {
+    const envReal = realpathSafe(resolve(envEngine));
+    if (
+      process.platform === 'win32'
+        ? realScript.toLowerCase() === envReal.toLowerCase()
+        : realScript === envReal
+    ) {
+      return true;
+    }
+  }
+  return collectTrustedGovernanceDirs().some((dir) => isPathInsideTrustedDir(realScript, dir));
+}
+
+export function isStrictlyTrustedGovernanceCommand(cmdStr, workspaceDir = '') {
   const raw = String(cmdStr || '').trim();
   if (!raw || hasShellCommandSubstitution(raw)) return false;
+  if (NODE_OPTIONS_INJECTION_RE.test(raw)) return false;
   const leafSegs = unwrapSubshellCommands(raw, 0, { leafOnly: true })
     .map(stripInlineShellComment)
     .filter((s) => s && !isPassiveContextOrAssignSegment(s));
   if (leafSegs.length === 0) return false;
   let sawTrusted = false;
   for (const seg of leafSegs) {
-    if (hasShellCommandSubstitution(seg)) return false;
+    if (hasShellCommandSubstitution(seg) || NODE_OPTIONS_INJECTION_RE.test(seg)) return false;
     const head = extractSegmentHead(seg);
+    if (head.envPart && NODE_OPTIONS_INJECTION_RE.test(head.envPart)) return false;
     if (head.firstWord === 'node' || head.firstWord === 'nodejs') {
       const toks = tokenizeShellWords(head.argsRest);
-      if (toks.some((t) => t === '-e' || t === '--eval' || t === '-p' || t === '--print')) return false;
-      const scriptTok = toks.find((t) => t && !t.startsWith('-'));
-      if (!scriptTok) return false;
+      let scriptIdx = -1;
+      for (let i = 0; i < toks.length; i++) {
+        const t = toks[i];
+        if (!t) continue;
+        if (t === '--') break;
+        if (t.startsWith('-')) {
+          if (FORBIDDEN_NODE_PRELOAD_FLAG_RE.test(t)) return false;
+          continue;
+        }
+        scriptIdx = i;
+        break;
+      }
+      if (scriptIdx === -1) return false;
+      const scriptTok = toks[scriptIdx];
+      const scriptArgs = toks.slice(scriptIdx + 1);
+      if (!isTrustedGovernanceScriptPath(scriptTok, workspaceDir)) return false;
       const scriptBase = basename(scriptTok.replace(/\\/g, '/')).toLowerCase();
       if (scriptBase === 'studio-engine.mjs') {
         sawTrusted = true;
         continue;
       }
-      if (scriptBase === 'studio-delivery-gate-hook.mjs' && toks.includes('--run-verified')) {
+      if (scriptBase === 'studio-delivery-gate-hook.mjs' && scriptArgs.includes('--run-verified')) {
+        sawTrusted = true;
+        continue;
+      }
+      if (
+        scriptBase === 'studio-project-bootstrap.mjs' &&
+        (scriptArgs.includes('--init') || scriptArgs.includes('--upgrade'))
+      ) {
         sawTrusted = true;
         continue;
       }
@@ -804,7 +891,7 @@ export function evaluatePostToolGate(payload) {
   const fp = getFp();
 
   const cmds = inv.commands;
-  const isTrustedGovernanceCmd = cmds.length > 0 && cmds.every((c) => isStrictlyTrustedGovernanceCommand(c));
+  const isTrustedGovernanceCmd = cmds.length > 0 && cmds.every((c) => isStrictlyTrustedGovernanceCommand(c, ws));
   if (isPlainObject(state.preToolGovernanceSnapshot?.files) && !isTrustedGovernanceCmd) {
     const afterCore = captureGovernanceCoreMap(ws);
     const rawDrifted = diffProtectedMaps(state.preToolGovernanceSnapshot.files, afterCore);

@@ -1,10 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { escapeRegExp, isPlainObject, normalizePathKey } from './fs-safety.mjs';
-import {
-  isViewportProfileEnabled as isChartProfileEnabled,
-  scanProfileVerifyScript as scanChartVerifyScript,
-} from '../profiles/index.mjs';
+import { resolveActiveProfiles } from '../profiles/index.mjs';
 
 const QA_NEGATIVE_EVENT_HAD_HAS_RE =
   /^(?:had|has)(?:Error|Errors|Fail|Failure|Failures|Crash|Crashes|Exception|Exceptions|Leak|Leaks|Timeout|Timeouts|Warn|Warning|Warnings|Conflict|Conflicts|Drift|Drifts|Alert|Alerts|Defect|Defects|Bug|Bugs|Stall|Stalls|Retry|Retries|Fallback|Fallbacks|Overflow|Dropped|Reject|Rejected|Violation|Violations|Blank|Empty|NaN|Null|Undefined|Duplicate|Duplicates|Loop|Storm|Block|Blocked)/i;
@@ -487,7 +484,7 @@ function discoverVerifyScriptsForProject(projectDir) {
   return found;
 }
 
-function lintScriptContent(source, code, maxEarlyBreakIter, { chartProfileEnabled = false } = {}) {
+function lintScriptContent(source, code, maxEarlyBreakIter, { activeProfiles = null } = {}) {
   const violations = [];
   const codeNoStr = stripJsCommentsPreserveLines(code, true);
   const codeKeepStr = stripJsCommentsPreserveLines(code, false);
@@ -741,8 +738,8 @@ function lintScriptContent(source, code, maxEarlyBreakIter, { chartProfileEnable
     });
   }
 
-  if (chartProfileEnabled) {
-    scanChartVerifyScript({ codeNoStr, source, offsetToLineNumber, violations });
+  if (activeProfiles?.enabled) {
+    activeProfiles.scanVerifyScript({ codeNoStr, source, offsetToLineNumber, violations });
   }
 
   const scriptGuiSignals = detectScriptGuiSignals(codeKeepStr);
@@ -942,12 +939,12 @@ export function scanVerifyScriptsForFakeGreen(projectDirOrOpts = {}, options = {
     }
   }
 
-  const chartProfileEnabled = isChartProfileEnabled({ projectDir, options: opts });
+  const activeProfiles = resolveActiveProfiles({ projectDir, options: opts });
   const violations = [];
   const scannedScripts = [];
   for (const target of targets) {
     scannedScripts.push(target.source);
-    violations.push(...lintScriptContent(target.source, target.code, maxEarlyBreakIter, { chartProfileEnabled }));
+    violations.push(...lintScriptContent(target.source, target.code, maxEarlyBreakIter, { activeProfiles }));
   }
 
   const summaryByCode = summarizeViolationsByCode(violations);

@@ -1,16 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import {
-  copyFileSync,
   existsSync,
   lstatSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
 import {
   atomicWriteJson,
@@ -36,7 +33,11 @@ import {
   isLiveInstallOrDeployCommand,
   resolveProjectRobotReadiness,
 } from './robot-registry.mjs';
-import { recordTrustedProtectedSnapshot, resolveSnapshotBaseDir } from './audit-snapshot.mjs';
+import {
+  patchTrustedProtectedSnapshot,
+  recordTrustedProtectedSnapshot,
+  resolveSnapshotBaseDir,
+} from './audit-snapshot.mjs';
 import {
   checkRecentEvidenceFailure,
   clearCircuitBreaker,
@@ -246,6 +247,11 @@ export function createEmptyGateState(workspaceDir = null) {
     lastGreenClearedAt: 0,
     stopBlockCount: 0,
     lastStopBlockFingerprint: null,
+    desktopBaselineSchema: 0,
+    desktopBaselineCapturedAt: 0,
+    desktopBaselineExecutables: null,
+    snapshotTamperDetected: null,
+    snapshotTamperClearedAt: 0,
   };
 }
 
@@ -468,6 +474,48 @@ export function saveGateState(workspaceDirOrPath, state) {
         state.mutatedFiles = [
           ...new Set([...disk.mutatedFiles, ...(Array.isArray(state.mutatedFiles) ? state.mutatedFiles : [])]),
         ].slice(-80);
+      }
+      state.snapshotTamperClearedAt = Math.max(
+        Number(disk.snapshotTamperClearedAt || 0),
+        Number(state.snapshotTamperClearedAt || 0),
+      );
+      if (
+        isPlainObject(disk.snapshotTamperDetected) &&
+        Array.isArray(disk.snapshotTamperDetected.driftedFiles) &&
+        disk.snapshotTamperDetected.driftedFiles.length > 0 &&
+        Number(disk.snapshotTamperDetected.at || 0) > state.snapshotTamperClearedAt
+      ) {
+        if (
+          !isPlainObject(state.snapshotTamperDetected) ||
+          !Array.isArray(state.snapshotTamperDetected.driftedFiles) ||
+          state.snapshotTamperDetected.driftedFiles.length === 0
+        ) {
+          state.snapshotTamperDetected = disk.snapshotTamperDetected;
+        } else {
+          const seenDrift = new Set(state.snapshotTamperDetected.driftedFiles.map((d) => `${d?.rel}|${d?.kind}`));
+          const mergedDrifts = [...state.snapshotTamperDetected.driftedFiles];
+          for (const d of disk.snapshotTamperDetected.driftedFiles) {
+            const k = `${d?.rel}|${d?.kind}`;
+            if (!seenDrift.has(k)) {
+              seenDrift.add(k);
+              mergedDrifts.push(d);
+            }
+          }
+          state.snapshotTamperDetected = {
+            ...disk.snapshotTamperDetected,
+            ...state.snapshotTamperDetected,
+            driftedFiles: mergedDrifts.slice(0, 10),
+          };
+        }
+      }
+      if (isPlainObject(disk.desktopBaselineExecutables)) {
+        const diskSchema = Number(disk.desktopBaselineSchema || 0);
+        const curSchema = Number(state.desktopBaselineSchema || 0);
+        if (!isPlainObject(state.desktopBaselineExecutables) || diskSchema > curSchema) {
+          state.desktopBaselineExecutables = disk.desktopBaselineExecutables;
+          state.desktopBaselineSchema = diskSchema;
+          state.desktopBaselineCapturedAt = Number(disk.desktopBaselineCapturedAt || 0);
+        }
       }
     }
   }
@@ -1019,7 +1067,7 @@ export function writeStructuredBlockerReport(workspaceDir, reportInput = {}) {
   ensureDir(join(root, '.audit'));
   atomicWriteJson(outPath, doc);
   try {
-    recordTrustedProtectedSnapshot(root);
+    patchTrustedProtectedSnapshot(root, ['.audit/blocker-report.json']);
   } catch {}
   return { ok: true, path: outPath, report: doc };
 }
@@ -1605,6 +1653,21 @@ export function reconcileCircuitBreaker({
   const cbStatus = readSignedCircuitBreaker(workspaceDir, state);
   if (!cbStatus.tripped) return { action: 'noop', tripped: false, cbStatus };
   if (cbStatus.corrupt) return { action: 'keep', tripped: true, reason: 'CIRCUIT_BREAKER_CORRUPT', cbStatus };
+
+  const preReasonKinds =
+    Array.isArray(cbStatus.reasonKinds) && cbStatus.reasonKinds.length > 0
+      ? cbStatus.reasonKinds
+      : deriveCircuitBreakerReasonKinds({
+          blockingReasons: cbStatus.blockingReasons,
+          missingRoles: cbStatus.missingRoles,
+        });
+  const hasStateTamper =
+    isPlainObject(state?.snapshotTamperDetected) &&
+    Array.isArray(state.snapshotTamperDetected.driftedFiles) &&
+    state.snapshotTamperDetected.driftedFiles.length > 0;
+  if (preReasonKinds.includes('SNAPSHOT_TAMPER') || hasStateTamper) {
+    return { action: 'keep', tripped: true, reason: 'SNAPSHOT_TAMPER', cbStatus };
+  }
 
   const root = resolve(workspaceDir);
   const resolvedProfile = isPlainObject(profile) ? profile : loadProjectProfile(root);
@@ -2250,10 +2313,7 @@ export function recoverCorruptStudioState({ workspaceDir, confirmOwner = '', ver
 
     const cbPath = join(auditDir, 'gate-circuit-breaker.json');
     if (existsSync(cbPath)) {
-      const cbDoc = safeReadJson(cbPath, null);
-      if (!cbDoc || !verifyReceiptSignature(cbDoc, root)) {
-        moveToArchive(cbPath);
-      }
+      moveToArchive(cbPath);
     }
     try {
       for (const name of readdirSync(auditDir)) {
@@ -2286,6 +2346,7 @@ export function recoverCorruptStudioState({ workspaceDir, confirmOwner = '', ver
   state.stopBlockCount = 0;
   state.lastStopBlockFingerprint = null;
   state.snapshotTamperDetected = null;
+  state.snapshotTamperClearedAt = Date.now();
   state.lastGreenClearedAt = Date.now();
   saveGateState(statePath, state);
   try {

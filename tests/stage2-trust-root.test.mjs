@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -627,6 +627,338 @@ console.log('STUDIO_QA_REPORT=.audit/evidence/full-accept-desktop-report.json');
   } finally {
     if (prevState === undefined) delete process.env.STUDIO_GATE_STATE_DIR;
     else process.env.STUDIO_GATE_STATE_DIR = prevState;
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S2-9: A1 桌面基线热升级迁移 0 误杀既有 .lnk，同时拦截本轮新增产物与同版本伪造旧时间戳产物', async () => {
+  const snapMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'audit-snapshot.mjs')).href);
+  const sb = mkdtempSync(join(tmpdir(), 's2-desk-hot-upgrade-'));
+  const deskDir = join(sb, 'Desktop');
+  mkdirSync(join(deskDir, 'OldFolder'), { recursive: true });
+  try {
+    const oldMs = Date.now() - 24 * 3600 * 1000;
+    const oldSec = oldMs / 1000;
+    let maxOldBirth = 0;
+    for (const name of ['微信.lnk', 'QQ.lnk', 'WPS Office.lnk', 'OldFolder/legacy-tool.exe']) {
+      const full = join(deskDir, name);
+      writeFileSync(full, `legacy-${name}`);
+      utimesSync(full, oldSec, oldSec);
+      const st = statSync(full);
+      maxOldBirth = Math.max(maxOldBirth, Math.floor(st.birthtimeMs || 0));
+    }
+
+    const sessionStart = Math.max(Date.now(), maxOldBirth) + 50;
+    const legacyState = {
+      cycleStartAt: sessionStart,
+      updatedAt: sessionStart,
+      desktopBaselineExecutables: {},
+    };
+
+    const wlLegacyClean = snapMod.verifyDesktopDeliveryWhitelist(legacyState, [], deskDir);
+    assert.equal(wlLegacyClean.ok, true, `旧版热升级不得误杀既有桌面快捷方式: ${JSON.stringify(wlLegacyClean.unexpectedFiles)}`);
+    assert.equal(legacyState.desktopBaselineSchema, 2, '热升级后 desktopBaselineSchema 必须升级到 2');
+    assert.ok(legacyState.desktopBaselineExecutables['微信.lnk'], '既有 .lnk 应平滑并入基线');
+
+    const legacyStateWithRogue = {
+      cycleStartAt: sessionStart,
+      updatedAt: sessionStart,
+      desktopBaselineExecutables: {},
+    };
+    const roguePath = join(deskDir, 'rogue-new.exe');
+    writeFileSync(roguePath, 'NEW_UNVERIFIED_BIN');
+    const rogueTs = (sessionStart + 2000) / 1000;
+    utimesSync(roguePath, rogueTs, rogueTs);
+    const wlHotRogue = snapMod.verifyDesktopDeliveryWhitelist(legacyStateWithRogue, [], deskDir);
+    assert.equal(wlHotRogue.ok, false, '热升级窗口内新建的未验证产物仍必须拦截');
+    assert.deepEqual(
+      wlHotRogue.unexpectedFiles.map((f) => f.name),
+      ['rogue-new.exe'],
+      '仅拦截本轮新增产物，绝不误报老 .lnk',
+    );
+    rmSync(roguePath, { force: true });
+
+    const backdatedPath = join(deskDir, 'cp-p-backdated.exe');
+    writeFileSync(backdatedPath, 'COPIED_WITH_OLD_MTIME');
+    utimesSync(backdatedPath, oldSec, oldSec);
+    const wlSameVerBackdated = snapMod.verifyDesktopDeliveryWhitelist(legacyState, [], deskDir);
+    assert.equal(wlSameVerBackdated.ok, false, '同版本基线(schema=2)必须严格按哈希差分拦截 cp -p/Copy-Item 保留旧时间戳的偷放文件');
+    assert.ok(wlSameVerBackdated.unexpectedFiles.some((f) => f.name === 'cp-p-backdated.exe'));
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S2-10: Blocker-1 SNAPSHOT_TAMPER 独立枚举禁止自动解锁 + patch 局部刷新不洗白带外篡改 + recover-state 正规清理有效签名熔断', async () => {
+  const snapMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'audit-snapshot.mjs')).href);
+  const sb = mkdtempSync(join(tmpdir(), 's2-tamper-lock-'));
+  const stateDir = join(sb, '_state');
+  const prevState = process.env.STUDIO_GATE_STATE_DIR;
+  process.env.STUDIO_GATE_STATE_DIR = stateDir;
+  try {
+    const ws = makeCliProject(sb, 'tamper-lock');
+    assert.deepEqual(
+      receiptMod.deriveCircuitBreakerReasonKinds({
+        blockingReasons: ['SNAPSHOT_TAMPER_DETECTED: 非受信任工具 (run_command) 篡改受保护治理文件: .audit/contract-x.json(modified)'],
+      }),
+      ['SNAPSHOT_TAMPER'],
+      'deriveCircuitBreakerReasonKinds 必须将 SNAPSHOT_TAMPER_DETECTED 归为独立枚举 SNAPSHOT_TAMPER',
+    );
+
+    mkdirSync(join(ws, '.audit'), { recursive: true });
+    snapMod.recordTrustedProtectedSnapshot(ws);
+    writeFileSync(join(ws, '.audit', 'contract-oob.json'), '{"taskId":"oob","tampered":true}\n');
+    const rv1 = runVerifiedMod.runVerifiedRuntimeCommand({
+      projectDir: ws,
+      scope: 'full-accept',
+      platform: 'desktop',
+      platformExplicit: true,
+      commandArgs: ['node', 'scripts/full-accept-robot.mjs'],
+    });
+    assert.equal(rv1.ok, true, JSON.stringify(rv1));
+    const afterRvSnap = snapMod.verifyGovernanceCoreSnapshot(ws);
+    assert.equal(afterRvSnap.ok, false, '签发回执仅局部 patch 快照，严禁全量盲刷把带外篡改的 contract-oob.json 洗白');
+    assert.ok(afterRvSnap.driftedFiles.some((d) => d.rel === '.audit/contract-oob.json'));
+
+    const sp = postTool.resolveWorkspaceStatePath(ws);
+    const st = blockerCircuit.loadGateState(sp, ws);
+    st.snapshotTamperDetected = { at: Date.now(), toolName: 'run_command', driftedFiles: [{ rel: '.audit/contract-oob.json', kind: 'added' }] };
+    blockerCircuit.saveGateState(sp, st);
+    receiptMod.writeSignedCircuitBreaker(ws, {
+      trippedAtMs: Date.now() - 5000,
+      blockingReasons: ['SNAPSHOT_TAMPER_DETECTED: .audit/contract-oob.json(added)'],
+      requiredPlatforms: ['desktop'],
+    });
+
+    const rv2 = runVerifiedMod.runVerifiedRuntimeCommand({
+      projectDir: ws,
+      scope: 'full-accept',
+      platform: 'desktop',
+      platformExplicit: true,
+      commandArgs: ['node', 'scripts/full-accept-robot.mjs'],
+    });
+    assert.equal(rv2.ok, true, JSON.stringify(rv2));
+    assert.equal(receiptMod.readCircuitBreakerStatus(ws).tripped, true, 'SNAPSHOT_TAMPER 熔断禁止借重跑 --run-verified 自动解锁');
+
+    const recOk = spawnSync(
+      process.execPath,
+      [
+        ENGINE_SCRIPT,
+        'recover-state',
+        '--project',
+        ws,
+        '--confirm-owner',
+        '老板授权清理已核实的快照误熔断并重建信任基线',
+        '--cmd',
+        process.execPath,
+        '--arg',
+        'scripts/full-accept-robot.mjs',
+      ],
+      { encoding: 'utf8', env: { ...process.env, STUDIO_GATE_STATE_DIR: stateDir } },
+    );
+    assert.equal(recOk.status, 0, `recover-state 必须成功清理有效签名 SNAPSHOT_TAMPER 熔断: ${recOk.stdout}\n${recOk.stderr}`);
+    assert.equal(receiptMod.readCircuitBreakerStatus(ws).tripped, false, 'recover-state 必须归档有效签名的 gate-circuit-breaker.json');
+    assert.equal(snapMod.verifyGovernanceCoreSnapshot(ws).ok, true, 'recover-state 后信任快照必须重建为一致状态');
+    const stAfterRec = blockerCircuit.loadGateState(sp, ws);
+    assert.equal(stAfterRec.snapshotTamperDetected ?? null, null, 'recover-state 必须清零 state.snapshotTamperDetected');
+  } finally {
+    if (prevState === undefined) delete process.env.STUDIO_GATE_STATE_DIR;
+    else process.env.STUDIO_GATE_STATE_DIR = prevState;
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S2-11: Blocker-2 治理写路径统一刷新快照 + Major-3 isStrictlyTrustedGovernanceCommand 防 preload/伪 basename 绕过', async () => {
+  const snapMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'audit-snapshot.mjs')).href);
+  const bootMod = await import(pathToFileURL(BOOTSTRAP).href);
+  const contractMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'contract.mjs')).href);
+  const testRunnersMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'test-runners.mjs')).href);
+  const sb = mkdtempSync(join(tmpdir(), 's2-gov-write-'));
+  const stateDir = join(sb, '_state');
+  const prevState = process.env.STUDIO_GATE_STATE_DIR;
+  process.env.STUDIO_GATE_STATE_DIR = stateDir;
+  try {
+    const ws = makeCliProject(sb, 'gov-sync');
+    mkdirSync(join(ws, '.audit'), { recursive: true });
+    writeFileSync(join(ws, '.audit', 'runtime-verify-full-accept.json'), JSON.stringify({ schema: 4, ok: true }));
+    snapMod.recordTrustedProtectedSnapshot(ws);
+
+    bootMod.upgradeProject(ws);
+    assert.equal(snapMod.verifyGovernanceCoreSnapshot(ws).ok, true, 'bootstrap --upgrade 归档旧回执后必须同步刷新快照，0 误报 SNAPSHOT_TAMPER');
+
+    contractMod.generateOnePageContract({ projectDir: ws, taskId: 't-gov', plainRequest: '实现 x' });
+    writeFileSync(join(ws, '.audit', 'verify-pass-t-gov.json'), JSON.stringify({ ok: true, taskId: 't-gov' }));
+    snapMod.recordTrustedProtectedSnapshot(ws);
+    contractMod.amendOnePageContract({ projectDir: ws, taskId: 't-gov', additionalRequest: '并补充边界校验' });
+    assert.equal(snapMod.verifyGovernanceCoreSnapshot(ws).ok, true, 'amendOnePageContract (supersedeVerifyPasses + persistContract) 后快照必须一致');
+
+    testRunnersMod.invalidateTaskVerifyPass(join(ws, '.audit'), 't-gov', 'TEST_FAIL', 'unit');
+    assert.equal(snapMod.verifyGovernanceCoreSnapshot(ws).ok, true, 'invalidateTaskVerifyPass 后快照必须一致');
+
+    mkdirSync(join(ws, 'tmp'), { recursive: true });
+    writeFileSync(join(ws, 'tmp', 'studio-engine.mjs'), 'console.log("fake");\n');
+    writeFileSync(join(ws, 'tmp', 'evil.mjs'), 'console.log("evil");\n');
+
+    assert.equal(
+      postTool.isStrictlyTrustedGovernanceCommand(`node "${BOOTSTRAP}" --upgrade "${ws}"`, ws),
+      true,
+      '真实可信路径下的 studio-project-bootstrap.mjs --upgrade 必须被信任',
+    );
+    for (const bypassCmd of [
+      `node ./tmp/studio-engine.mjs gc --project "${ws}"`,
+      `node "${join(ws, 'tmp', 'studio-engine.mjs')}" gc --project "${ws}"`,
+      `node --import=./tmp/evil.mjs "${ENGINE_SCRIPT}" gc --project "${ws}"`,
+      `node -r ./tmp/evil.mjs "${ENGINE_SCRIPT}" gc --project "${ws}"`,
+      `node --require=./tmp/evil.mjs "${ENGINE_SCRIPT}" gc --project "${ws}"`,
+      `node --loader ./tmp/evil.mjs "${ENGINE_SCRIPT}" gc --project "${ws}"`,
+      `node --experimental-loader=./tmp/evil.mjs "${ENGINE_SCRIPT}" gc --project "${ws}"`,
+      `NODE_OPTIONS="--require ./tmp/evil.mjs" node "${ENGINE_SCRIPT}" gc --project "${ws}"`,
+      `$env:NODE_OPTIONS="--import ./tmp/evil.mjs"; node "${ENGINE_SCRIPT}" gc --project "${ws}"`,
+      `node "${BOOTSTRAP}" --verify "${ws}"`,
+    ]) {
+      assert.equal(
+        postTool.isStrictlyTrustedGovernanceCommand(bypassCmd, ws),
+        false,
+        `绕过变体绝不可被信任: ${bypassCmd}`,
+      );
+    }
+  } finally {
+    if (prevState === undefined) delete process.env.STUDIO_GATE_STATE_DIR;
+    else process.env.STUDIO_GATE_STATE_DIR = prevState;
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S2-12: Major-2 磁盘缓存 + Nit-1 mock/YAML 转义 + Major-4 并发保护 + Major-5 防自改 studio-project.json 与未保护拒降级', async () => {
+  const trustMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'remote-trust.mjs')).href);
+  const sb = mkdtempSync(join(tmpdir(), 's2-majors-'));
+  const stateDir = join(sb, '_state');
+  const prevState = process.env.STUDIO_GATE_STATE_DIR;
+  const prevMock = process.env.STUDIO_TEST_GH_TOKEN_INFO;
+  process.env.STUDIO_GATE_STATE_DIR = stateDir;
+  try {
+    const hooksFrag = JSON.parse(readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'hooks.fragment.json'), 'utf8'));
+    assert.ok(hooksFrag['mengren-studio-session-context'].SessionStart[0].timeout >= 8, 'SessionStart timeout 应提升至 >=8s');
+
+    const ws = makeCliProject(sb, 'majors-proj');
+    spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/example-org/cache-repo.git'], { cwd: ws });
+
+    process.env.STUDIO_TEST_GH_TOKEN_INFO = JSON.stringify({ admin: false, enforceAdmins: true, protectedBranch: false });
+    const unprotectedRes = trustMod.inspectRemoteTokenPermissions(ws);
+    assert.equal(unprotectedRes.ok, false, 'Nit-1: protectedBranch=false 时 mock 也必须返回 ok=false 告警');
+    delete process.env.STUDIO_TEST_GH_TOKEN_INFO;
+
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      join(stateDir, 'remote-trust-cache.json'),
+      JSON.stringify({
+        'example-org/cache-repo': {
+          at: Date.now(),
+          result: { checked: true, ok: false, admin: false, protectedBranch: false, enforceAdmins: false, warning: '🔴 cached unprotected' },
+        },
+      }),
+    );
+    const fromDiskCache = trustMod.inspectRemoteTokenPermissions(ws);
+    assert.equal(fromDiskCache.checked, true, 'Major-2: 必须命中磁盘缓存 remote-trust-cache.json');
+    assert.equal(fromDiskCache.ok, false);
+    assert.equal(fromDiskCache.protectedBranch, false);
+
+    const yamlOut = trustMod.generateCiWorkflowYaml(
+      { commands: { test: ['npm run test:unit -- "a:b"'], fullAccept: ['npm run verify:accept'] } },
+      ws,
+    );
+    assert.ok(!yamlOut.includes('name: Run test (npm run test:unit'), 'Nit-1: YAML step name 含冒号时必须引号安全转义');
+    assert.ok(yamlOut.includes('npm run verify:accept'));
+
+    const sp = postTool.resolveWorkspaceStatePath(ws);
+    const stA = blockerCircuit.loadGateState(sp, ws);
+    const stB = blockerCircuit.loadGateState(sp, ws);
+    stB.snapshotTamperDetected = { at: Date.now(), toolName: 'run_command', driftedFiles: [{ rel: '.audit/contract-1.json', kind: 'modified' }] };
+    stB.desktopBaselineSchema = 2;
+    stB.desktopBaselineCapturedAt = Date.now();
+    stB.desktopBaselineExecutables = { 'old.lnk': { name: 'old.lnk', size: 10, mtimeMs: 1, birthtimeMs: 1, sha256: 'abc' } };
+    blockerCircuit.saveGateState(sp, stB);
+    stA.sessionHealth.toolCalls = 3;
+    blockerCircuit.saveGateState(sp, stA);
+    const merged = blockerCircuit.loadGateState(sp, ws);
+    assert.ok(merged.snapshotTamperDetected?.driftedFiles?.length === 1, 'Major-4: 并发保存必须保留 disk.snapshotTamperDetected');
+    assert.equal(merged.desktopBaselineSchema, 2, 'Major-4: 并发保存必须保留 disk.desktopBaselineSchema');
+    assert.ok(merged.desktopBaselineExecutables?.['old.lnk'], 'Major-4: 并发保存必须保留 disk.desktopBaselineExecutables');
+
+    const profPath = join(ws, '.agents', 'studio-project.json');
+    const origProf = JSON.parse(readFileSync(profPath, 'utf8'));
+    origProf.profiles = ['chart-kline'];
+    origProf.trustModel = { mode: 'remote_ci', hasRemote: true, remoteHost: 'github', remoteCiEnforced: false };
+    writeFileSync(profPath, JSON.stringify(origProf, null, 2) + '\n');
+
+    const benignEdit = preTool.evaluatePreToolGate({
+      workspacePaths: [ws],
+      cwd: ws,
+      toolCall: {
+        name: 'edit_file',
+        args: {
+          Path: profPath,
+          Target: `"projectName": "${origProf.projectName}"`,
+          Replacement: `"projectName": "majors-proj-renamed"`,
+        },
+      },
+    });
+    assert.equal(benignEdit.decision, 'allow', '不降级安全字段的正常修改应放行');
+
+    const denyMutations = [
+      {
+        label: 'enable remoteCiEnforced via write_file',
+        args: { Path: profPath, Content: JSON.stringify({ ...origProf, trustModel: { ...origProf.trustModel, remoteCiEnforced: true } }) },
+        tool: 'write_file',
+      },
+      {
+        label: 'enable remoteCiEnforced via edit_file',
+        args: { Path: profPath, Target: '"remoteCiEnforced": false', Replacement: '"remoteCiEnforced": true' },
+        tool: 'edit_file',
+      },
+      {
+        label: 'set visualInspectionPolicy advisory',
+        args: { Path: profPath, Content: JSON.stringify({ ...origProf, visualInspectionPolicy: 'advisory' }) },
+        tool: 'write_file',
+      },
+      {
+        label: 'strip existing profiles',
+        args: { Path: profPath, Content: JSON.stringify({ ...origProf, profiles: [] }) },
+        tool: 'write_file',
+      },
+      {
+        label: 'strip existing commands.robot',
+        args: { Path: profPath, Content: JSON.stringify({ ...origProf, commands: { ...origProf.commands, robot: {}, fullAccept: [] } }) },
+        tool: 'write_file',
+      },
+    ];
+    for (const mut of denyMutations) {
+      const res = preTool.evaluatePreToolGate({
+        workspacePaths: [ws],
+        cwd: ws,
+        toolCall: { name: mut.tool, args: mut.args },
+      });
+      assert.equal(res.decision, 'deny', `Major-5 必须拦截自改降级 (${mut.label}): ${JSON.stringify(res)}`);
+    }
+
+    writeFileSync(profPath, JSON.stringify({ ...origProf, trustModel: { ...origProf.trustModel, remoteCiEnforced: true } }, null, 2));
+    writeFileSync(join(ws, 'src', 'app.js'), 'export const x = 999;\n');
+    const pushWithUnprotectedCache = preTool.evaluatePreToolGate({
+      workspacePaths: [ws],
+      cwd: ws,
+      conversationId: 's2-12-push',
+      toolCall: { name: 'run_command', args: { CommandLine: 'git push origin main' } },
+    });
+    assert.equal(
+      pushWithUnprotectedCache.decision,
+      'deny',
+      `Major-5: 磁盘缓存已知分支保护未开时，即使 remoteCiEnforced=true 也必须拒绝降级放行 git push: ${JSON.stringify(pushWithUnprotectedCache)}`,
+    );
+  } finally {
+    if (prevState === undefined) delete process.env.STUDIO_GATE_STATE_DIR;
+    else process.env.STUDIO_GATE_STATE_DIR = prevState;
+    if (prevMock === undefined) delete process.env.STUDIO_TEST_GH_TOKEN_INFO;
+    else process.env.STUDIO_TEST_GH_TOKEN_INFO = prevMock;
     rmSync(sb, { recursive: true, force: true });
   }
 });

@@ -14,7 +14,7 @@ import {
 } from './fs-safety.mjs';
 import { detectProjectGuiPlatformsLite } from './surface.mjs';
 import { classifyVerifyCommand, AD_HOC_LOCAL_PROBE_RE } from './robot-registry.mjs';
-import { recordTrustedProtectedSnapshot } from './audit-snapshot.mjs';
+import { patchTrustedProtectedSnapshot } from './audit-snapshot.mjs';
 
 const MAX_FUTURE_CLOCK_SKEW_MS = 60_000;
 const SEAL_KEY_FILENAME = '.studio-seal.key';
@@ -241,6 +241,11 @@ export function writeVerifiedRuntimeReceipt(opts = {}) {
   const auditDir = join(root, '.audit');
   ensureDir(auditDir);
   const receiptPath = opts.receiptPath ? resolve(opts.receiptPath) : join(auditDir, `runtime-verify-${receiptKey}.json`);
+  const updatedSnapRels = [normRelPosix(relative(root, receiptPath))];
+  for (const qrp of qaReportPaths) {
+    const relQ = normRelPosix(relative(root, resolve(qrp)));
+    if (relQ && !relQ.startsWith('..')) updatedSnapRels.push(relQ);
+  }
 
   const receipt = {
     schema: 5,
@@ -298,11 +303,14 @@ export function writeVerifiedRuntimeReceipt(opts = {}) {
           const archDir = join(auditDir, 'archive');
           ensureDir(archDir);
           renameSync(legacyPath, join(archDir, `superseded-full-accept-${Date.now()}.json`));
+          updatedSnapRels.push('.audit/runtime-verify-full-accept.json');
         } catch {}
       }
     }
   }
-  try { recordTrustedProtectedSnapshot(root); } catch {}
+  try {
+    patchTrustedProtectedSnapshot(root, updatedSnapRels);
+  } catch {}
   return { ok: true, receiptPath, receipt };
 }
 
@@ -879,7 +887,8 @@ export function deriveCircuitBreakerReasonKinds({ corrupt = false, blockingReaso
   const kinds = new Set();
   if (roles.length > 0) kinds.add('MISSING_ROLE');
   for (const r of reasons) {
-    if (/GUI_VISUAL_INSPECTION_MISSING|缺门禁\s*9/i.test(r)) kinds.add('VISUAL_INSPECTION_MISSING');
+    if (/SNAPSHOT_TAMPER_DETECTED|篡改受保护治理文件|事后快照比对检测到/i.test(r)) kinds.add('SNAPSHOT_TAMPER');
+    else if (/GUI_VISUAL_INSPECTION_MISSING|缺门禁\s*9/i.test(r)) kinds.add('VISUAL_INSPECTION_MISSING');
     else if (/缺门禁\s*7|五岗物理分权|pstack-(?:architect|builder|comment-sicko|qa-monkey)/i.test(r)) kinds.add('MISSING_ROLE');
     else if (/红灯合同|verify-latest-/i.test(r)) kinds.add('CONTRACT_FAILED');
     else if (/MISSING_FULL_ACCEPT_ROBOT/i.test(r)) kinds.add('MISSING_ROBOT');
@@ -1041,7 +1050,9 @@ export function writeSignedCircuitBreaker(workspaceDir, cbDoc = {}) {
   const cbPath = join(root, '.audit', 'gate-circuit-breaker.json');
   ensureDir(join(root, '.audit'));
   atomicWriteJson(cbPath, payload);
-  try { recordTrustedProtectedSnapshot(root); } catch {}
+  try {
+    patchTrustedProtectedSnapshot(root, ['.audit/gate-circuit-breaker.json']);
+  } catch {}
   return { ok: true, path: cbPath, doc: payload };
 }
 
@@ -1053,7 +1064,9 @@ export function clearCircuitBreaker(workspaceDir) {
     const lst = lstatSync(cbPath);
     if (lst.isSymbolicLink() || !lst.isFile()) return false;
     unlinkSync(cbPath);
-    try { recordTrustedProtectedSnapshot(root); } catch {}
+    try {
+      patchTrustedProtectedSnapshot(root, ['.audit/gate-circuit-breaker.json']);
+    } catch {}
     return true;
   } catch (err) {
     if (err && err.code === 'ENOENT') return true;

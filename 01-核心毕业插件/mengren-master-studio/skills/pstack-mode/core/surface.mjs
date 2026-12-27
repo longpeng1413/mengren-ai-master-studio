@@ -8,6 +8,21 @@ import {
   normRelPosix,
   safeReadJson,
 } from './fs-safety.mjs';
+import { resolveActiveProfiles } from '../profiles/index.mjs';
+
+const EXPLICIT_ANDROID_PROJECT_MARKERS = Object.freeze([
+  'android',
+  'app/android',
+  'apps/android',
+  'src-tauri/tauri.android.conf.json',
+  'app/src-tauri/tauri.android.conf.json',
+  'build.gradle',
+  'build.gradle.kts',
+  'app/build.gradle',
+  'app/build.gradle.kts',
+  'AndroidManifest.xml',
+  'app/src/main/AndroidManifest.xml',
+]);
 
 const GUI_SCAN_SKIP_DIRS = new Set([
   'node_modules',
@@ -45,8 +60,6 @@ const GUI_REPORT_SIGNAL_KEYS = new Set([
   'viewport',
   'viewportWidth',
   'viewportHeight',
-  'chartWidthPx',
-  'chartHeightPx',
   'canvas',
   'webview',
   'cdp',
@@ -449,19 +462,7 @@ export function detectProjectRealPlatforms(rootDir, profile = null) {
     plats.add(wsPlat);
   }
 
-  // 排除 Tauri 构建缓存，防桌面误判安卓
-  const hasAndroidFs =
-    existsSync(join(root, 'android')) ||
-    existsSync(join(root, 'app', 'android')) ||
-    existsSync(join(root, 'apps', 'android')) ||
-    existsSync(join(root, 'src-tauri', 'tauri.android.conf.json')) ||
-    existsSync(join(root, 'app', 'src-tauri', 'tauri.android.conf.json')) ||
-    existsSync(join(root, 'build.gradle')) ||
-    existsSync(join(root, 'build.gradle.kts')) ||
-    existsSync(join(root, 'app', 'build.gradle')) ||
-    existsSync(join(root, 'app', 'build.gradle.kts')) ||
-    existsSync(join(root, 'AndroidManifest.xml')) ||
-    existsSync(join(root, 'app', 'src', 'main', 'AndroidManifest.xml'));
+  const hasAndroidFs = EXPLICIT_ANDROID_PROJECT_MARKERS.some((rel) => existsSync(join(root, ...rel.split('/'))));
   const hasAndroidProfile =
     profilePlats.some((p) => p.includes('android') || p.includes('mobile')) ||
     profileStack.some((t) => t.includes('android') || t.includes('kotlin'));
@@ -711,9 +712,13 @@ function extractCommandStringsFromNode(node) {
   return out;
 }
 
-export function detectReportGuiSignals(doc) {
+export function detectReportGuiSignals(doc, extraGuiSignalKeys = []) {
   const signals = new Set();
   if (!doc || typeof doc !== 'object') return [];
+  const effectiveSignalKeys =
+    Array.isArray(extraGuiSignalKeys) && extraGuiSignalKeys.length > 0
+      ? new Set([...GUI_REPORT_SIGNAL_KEYS, ...extraGuiSignalKeys])
+      : GUI_REPORT_SIGNAL_KEYS;
   const visited = new WeakSet();
 
   const walk = (node) => {
@@ -726,7 +731,7 @@ export function detectReportGuiSignals(doc) {
     for (const [k, v] of Object.entries(node)) {
       if (GUI_SHOT_ATTR_KEYS.has(k)) {
         signals.add(`shotKey:${k}`);
-      } else if (GUI_REPORT_SIGNAL_KEYS.has(k) && v !== undefined) {
+      } else if (effectiveSignalKeys.has(k) && v !== undefined) {
         signals.add(`key:${k}`);
       }
       if ((k === 'exe' || k === 'appBinary') && typeof v === 'string' && v.trim()) {
@@ -779,7 +784,12 @@ export function classifyQaReportSurface(reportObjOrOpts, projectDirArg = '', pro
       ? loadProjectProfile(projectDir)
       : null;
   const projCap = detectProjectGuiCapabilities(projectDir, resolvedProfile);
-  const reportGuiSignals = detectReportGuiSignals(doc);
+  const activeProfiles = resolveActiveProfiles({
+    projectDir,
+    profile: resolvedProfile,
+    options: isOptionsObj && isPlainObject(reportObjOrOpts.options) ? reportObjOrOpts.options : {},
+  });
+  const reportGuiSignals = detectReportGuiSignals(doc, activeProfiles.guiSignalKeys);
   const targetLower = String(targetPlatform || '').trim().toLowerCase();
 
   const buildResult = (surface, isGui, downgradeAttempt, reason) => ({

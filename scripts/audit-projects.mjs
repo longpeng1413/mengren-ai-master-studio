@@ -739,7 +739,7 @@ function formatReadableSummary(report) {
     }
     const baseTag = p.outdatedBaseline ? `滞后(${p.studioVersion || '未接入'})` : `最新(${p.studioVersion})`;
     const robotTag = p.robotReadiness.releaseBlocked
-      ? `缺机器人[发版已锁死:${p.robotReadiness.missingPlatforms.join(',') || 'all'}]`
+      ? `缺机器人[发版已拦截:${p.robotReadiness.missingPlatforms.join(',') || 'all'}]`
       : `${p.robotReadiness.status}(${p.robotReadiness.validEntries.length})`;
     const receiptTag = p.suspiciousReceipts.length > 0 ? ` | 可疑回执:${p.suspiciousReceipts.length}` : '';
     const upTag = p.upgradeResult ? ` | 升级:${p.upgradeResult.ok ? 'OK' : 'FAIL'}` : '';

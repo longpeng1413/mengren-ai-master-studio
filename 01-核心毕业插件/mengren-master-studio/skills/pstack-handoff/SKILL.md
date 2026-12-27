@@ -1,11 +1,11 @@
 ---
 name: pstack-handoff
-description: 跨窗口与跨模型（ChatGPT / DeepSeek）应急无缝交接技能（v2.1.0）。上下文偏重、额度临时用尽或需换新窗口/换外援模型接力时激活，结合 .audit/handoff-latest.md 极简断点与 studio-engine.mjs 检查点实现零失忆续跑。
+description: 跨窗口与跨模型（ChatGPT / DeepSeek）应急无缝交接技能（v3.0.0）。上下文偏重、额度临时用尽或需换新窗口/换外援模型接力时激活，结合 .audit/handoff-latest.md 极简断点与 studio-engine.mjs 检查点实现零失忆续跑。
 ---
 
-# 跨窗口与跨模型无缝交接 (`pstack-handoff` · v2.1.0)
+# 跨窗口与跨模型无缝交接 (`pstack-handoff` · v3.0.0)
 
-交接的灵魂是用**自动落盘的极简断点 + 代码库物理硬护栏（`AGENTS.md` + `verify-*` + `studio-probes` + 门禁测试）**无缝接力，不让老板重复讲背景！
+交接的灵魂是用**自动落盘的极简断点 + 代码库确定性护栏（`AGENTS.md` + `verify-*` + `studio-probes` + 门禁测试）**无缝接力，不让老板重复讲背景！
 
 ## 1. v2.0.0 极简断点自动接力（`.audit/handoff-latest.md`）
 - **自动触发落盘**：`PostToolUse` 钩子持续跟踪会话健康度（工具调用次数、读图次数与 transcript 体积）；当达到提醒阈值时自动写入 `<=15` 行的 `.audit/handoff-latest.md`，记录当前健康等级、Quick/Release 轨道、Git HEAD、改动文件数、已构建端、连败计数与最近失败摘要。

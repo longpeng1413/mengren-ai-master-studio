@@ -1770,13 +1770,29 @@ function normalizeTokenDynamicValue(tok, workspaceDir = '', { normalizeNumericSu
   let out = String(tok || '').trim();
   if (!out) return '';
   if (workspaceDir && isAbsolute(out)) {
-    const wsN = resolve(workspaceDir).replace(/\\/g, '/'); const tokN = resolve(out).replace(/\\/g, '/');
-    if (process.platform === 'win32' ? tokN.toLowerCase().startsWith(wsN.toLowerCase() + '/') : tokN.startsWith(wsN + '/')) out = relative(resolve(workspaceDir), resolve(out)).replace(/\\/g, '/');
+    const wsN = resolve(workspaceDir).replace(/\\/g, '/');
+    const tokN = resolve(out).replace(/\\/g, '/');
+    if (
+      process.platform === 'win32'
+        ? tokN.toLowerCase().startsWith(`${wsN.toLowerCase()}/`)
+        : tokN.startsWith(`${wsN}/`)
+    ) {
+      out = relative(resolve(workspaceDir), resolve(out)).replace(/\\/g, '/');
+    }
   }
-  out = out.replace(/\\/g, '/').replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<UUID>')
+  out = out
+    .replace(/\\/g, '/')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<UUID>')
     .replace(/(?:\$env:(?:TEMP|TMP)|%(?:TEMP|TMP)%|\/tmp|appdata\/local\/temp)\/[^\s"']+/gi, '<TMP>')
-    .replace(/\b\d{4}-\d{2}-\d{2}(?:[T_ ]\d{2}[:_-]?\d{2}(?:[:_-]?\d{2})?(?:\.\d+)?Z?)?\b/g, '<TS>').replace(/\b\d{10,13}\b/g, '<TS>');
-  if (normalizeNumericSuffix && !out.includes('/') && !out.includes('.') && !out.startsWith('-') && !/^(?:python3|webview2|es\d+|sha256|sha512|utf8|v\d+)$/i.test(out)) {
+    .replace(/\b\d{4}-\d{2}-\d{2}(?:[T_ ]\d{2}[:_-]?\d{2}(?:[:_-]?\d{2})?(?:\.\d+)?Z?)?\b/g, '<TS>')
+    .replace(/\b\d{10,13}\b/g, '<TS>');
+  if (
+    normalizeNumericSuffix &&
+    !out.includes('/') &&
+    !out.includes('.') &&
+    !out.startsWith('-') &&
+    !/^(?:python3|webview2|es\d+|sha256|sha512|utf8|v\d+)$/i.test(out)
+  ) {
     out = out.replace(/^([a-z][a-z0-9_-]*[a-z_-])\d+$/i, '$1<N>');
   }
   return out;
@@ -1786,9 +1802,21 @@ function expandPkgRunScript(fw, tokens, workspaceDir) {
   if (!workspaceDir || !/^(?:npm|pnpm|yarn)$/.test(fw) || tokens.length === 0) return null;
   const p = join(resolve(workspaceDir), 'package.json');
   if (!existsSync(p)) return null;
-  let scripts = null; try { scripts = JSON.parse(readFileSync(p, 'utf8'))?.scripts; } catch { return null; }
+  let scripts = null;
+  try {
+    scripts = JSON.parse(readFileSync(p, 'utf8'))?.scripts;
+  } catch {
+    return null;
+  }
   if (!scripts || typeof scripts !== 'object') return null;
-  const [name, restIdx] = tokens[0] === 'run' && tokens[1] ? [tokens[1], 2] : tokens[0] === 'test' ? ['test', 1] : fw !== 'npm' && !tokens[0].startsWith('-') && typeof scripts[tokens[0]] === 'string' ? [tokens[0], 1] : ['', -1];
+  const [name, restIdx] =
+    tokens[0] === 'run' && tokens[1]
+      ? [tokens[1], 2]
+      : tokens[0] === 'test'
+        ? ['test', 1]
+        : fw !== 'npm' && !tokens[0].startsWith('-') && typeof scripts[tokens[0]] === 'string'
+          ? [tokens[0], 1]
+          : ['', -1];
   if (!name || typeof scripts[name] !== 'string' || !scripts[name].trim()) return null;
   const extra = tokens.slice(restIdx).filter((t, i) => !(i === 0 && t === '--'));
   return extra.length > 0 ? `${scripts[name].trim()} ${extra.join(' ')}` : scripts[name].trim();
@@ -1804,8 +1832,20 @@ function inferIdentityPlatform(text) {
 
 function collectProfileVerifyStrings(profile) {
   const out = [];
-  const push = (v) => { if (typeof v === 'string' && v.trim()) out.push(v.trim().toLowerCase()); else if (Array.isArray(v)) v.forEach(push); else if (v && typeof v === 'object') Object.values(v).forEach(push); };
-  if (profile?.commands) [profile.commands.verify, profile.commands.fullAccept, profile.commands.accept, profile.commands.robot, profile.commands.fullAcceptByPlatform].forEach(push);
+  const push = (v) => {
+    if (typeof v === 'string' && v.trim()) out.push(v.trim().toLowerCase());
+    else if (Array.isArray(v)) v.forEach(push);
+    else if (v && typeof v === 'object') Object.values(v).forEach(push);
+  };
+  if (profile?.commands) {
+    [
+      profile.commands.verify,
+      profile.commands.fullAccept,
+      profile.commands.accept,
+      profile.commands.robot,
+      profile.commands.fullAcceptByPlatform,
+    ].forEach(push);
+  }
   return out;
 }
 
@@ -1816,11 +1856,15 @@ export function extractEarlyStopIdentity(cmdStr, profile = null, workspaceDir = 
     .map(stripRedirectionsFromSegment)
     .filter((s) => s && !isPassiveContextOrAssignSegment(s));
   if (rawSegs.length === 0) return empty;
-  let fromRv = false; let scope = String(opts?.scopeHint || '').trim().toLowerCase(); let platform = String(opts?.platformHint || '').trim().toLowerCase();
+  let fromRv = false;
+  let scope = String(opts?.scopeHint || '').trim().toLowerCase();
+  let platform = String(opts?.platformHint || '').trim().toLowerCase();
   const expandedSegs = [];
   for (const seg of rawSegs) {
-    const head = extractSegmentHead(seg); if (!head.firstWord) continue;
-    let fw = head.firstWord; let toks = tokenizeShellWords(head.argsRest);
+    const head = extractSegmentHead(seg);
+    if (!head.firstWord) continue;
+    let fw = head.firstWord;
+    let toks = tokenizeShellWords(head.argsRest);
     const rvIdx = toks.findIndex((t) => t === '--run-verified');
     if (rvIdx !== -1) {
       fromRv = true;
@@ -1844,13 +1888,20 @@ export function extractEarlyStopIdentity(cmdStr, profile = null, workspaceDir = 
     }
     const pkgExp = expandPkgRunScript(fw, toks, workspaceDir);
     if (pkgExp) {
-      for (const sub of unwrapSubshellCommands(pkgExp, 0, { leafOnly: true }).map(stripInlineShellComment).filter((s) => s && !isPassiveContextOrAssignSegment(s))) {
-        const sh = extractSegmentHead(sub); if (sh.firstWord) expandedSegs.push({ fw: sh.firstWord, toks: tokenizeShellWords(sh.argsRest) });
+      for (const sub of unwrapSubshellCommands(pkgExp, 0, { leafOnly: true })
+        .map(stripInlineShellComment)
+        .filter((s) => s && !isPassiveContextOrAssignSegment(s))) {
+        const sh = extractSegmentHead(sub);
+        if (sh.firstWord) expandedSegs.push({ fw: sh.firstWord, toks: tokenizeShellWords(sh.argsRest) });
       }
-    } else expandedSegs.push({ fw, toks });
+    } else {
+      expandedSegs.push({ fw, toks });
+    }
   }
   if (expandedSegs.length === 0) return empty;
-  const fullJoined = expandedSegs.map((s) => [s.fw, ...s.toks.map((t) => normalizeTokenDynamicValue(t, workspaceDir, { normalizeNumericSuffix: false }))].join(' ')).join(' && ');
+  const fullJoined = expandedSegs
+    .map((s) => [s.fw, ...s.toks.map((t) => normalizeTokenDynamicValue(t, workspaceDir, { normalizeNumericSuffix: false }))].join(' '))
+    .join(' && ');
   let scriptTarget = '';
   for (const s of expandedSegs) {
     if (!EARLY_STOP_INTERPRETERS.has(s.fw)) continue;
@@ -1858,33 +1909,53 @@ export function extractEarlyStopIdentity(cmdStr, profile = null, workspaceDir = 
       const t = s.toks[i];
       if (t === '-e' || t === '--eval' || t === '-c') break;
       if (t.startsWith('-')) {
-        if (/^(?:-File|-f)$/i.test(t) && s.toks[i + 1]) { scriptTarget = normalizeTokenDynamicValue(s.toks[i + 1], workspaceDir, { normalizeNumericSuffix: false }).toLowerCase(); break; }
+        if (/^(?:-File|-f)$/i.test(t) && s.toks[i + 1]) {
+          scriptTarget = normalizeTokenDynamicValue(s.toks[i + 1], workspaceDir, { normalizeNumericSuffix: false }).toLowerCase();
+          break;
+        }
         if (NODE_VALUED_FLAGS.has(t)) i++;
         continue;
       }
-      if (/\.(?:mjs|cjs|js|ts|py|sh|ps1|bat|cmd)$/i.test(t)) scriptTarget = normalizeTokenDynamicValue(t, workspaceDir, { normalizeNumericSuffix: false }).toLowerCase();
+      if (/\.(?:mjs|cjs|js|ts|py|sh|ps1|bat|cmd)$/i.test(t)) {
+        scriptTarget = normalizeTokenDynamicValue(t, workspaceDir, { normalizeNumericSuffix: false }).toLowerCase();
+      }
       break;
     }
     if (scriptTarget) break;
   }
-  const isVerify = fromRv || VERIFY_CMD_HINT_RE.test(fullJoined) || (scriptTarget && VERIFY_SCRIPT_TOKEN_RE.test(scriptTarget)) || collectProfileVerifyStrings(profile).some((vs) => fullJoined.toLowerCase().includes(vs));
+  const isVerify =
+    fromRv ||
+    VERIFY_CMD_HINT_RE.test(fullJoined) ||
+    (scriptTarget && VERIFY_SCRIPT_TOKEN_RE.test(scriptTarget)) ||
+    collectProfileVerifyStrings(profile).some((vs) => fullJoined.toLowerCase().includes(vs));
   const cleanedSegs = expandedSegs.map((s) => {
     const out = [];
     for (let i = 0; i < s.toks.length; i++) {
-      const tok = s.toks[i]; const eqIdx = tok.indexOf('='); const flag = (eqIdx !== -1 ? tok.slice(0, eqIdx) : tok).toLowerCase();
+      const tok = s.toks[i];
+      const eqIdx = tok.indexOf('=');
+      const flag = (eqIdx !== -1 ? tok.slice(0, eqIdx) : tok).toLowerCase();
       if (flag === '--platform') {
-        const val = eqIdx !== -1 ? tok.slice(eqIdx + 1) : (s.toks[++i] || '');
+        const val = eqIdx !== -1 ? tok.slice(eqIdx + 1) : s.toks[++i] || '';
         if (!platform && val) platform = val.toLowerCase();
         if (!isVerify) out.push('--platform', normalizeTokenDynamicValue(val, workspaceDir));
       } else if (EARLY_STOP_NOISE_FLAGS.has(flag) || (isVerify && EARLY_STOP_VERIFY_TARGET_FLAGS.has(flag))) {
         if (eqIdx === -1 && i + 1 < s.toks.length && !s.toks[i + 1].startsWith('-')) i++;
-      } else out.push(normalizeTokenDynamicValue(tok, workspaceDir));
+      } else {
+        out.push(normalizeTokenDynamicValue(tok, workspaceDir));
+      }
     }
     return [s.fw, ...out].join(' ').trim();
   });
   const exactSig = cleanedSegs.join(' && ').replace(/\s+/g, ' ').trim();
-  const coreTarget = isVerify ? (scriptTarget || exactSig.toLowerCase()) : exactSig;
+  const coreTarget = isVerify ? scriptTarget || exactSig.toLowerCase() : exactSig;
   if (!platform && isVerify) platform = inferIdentityPlatform(scriptTarget || coreTarget) || 'any';
-  const normPlat = platform === 'all' || platform === 'full-accept' ? 'any' : (platform || (isVerify ? 'any' : ''));
-  return { key: isVerify ? `verify::${coreTarget}::${normPlat || 'any'}` : exactSig, exactSig, kind: isVerify ? 'verify' : 'command', coreTarget, platform: normPlat, scope };
+  const normPlat = platform === 'all' || platform === 'full-accept' ? 'any' : platform || (isVerify ? 'any' : '');
+  return {
+    key: isVerify ? `verify::${coreTarget}::${normPlat || 'any'}` : exactSig,
+    exactSig,
+    kind: isVerify ? 'verify' : 'command',
+    coreTarget,
+    platform: normPlat,
+    scope,
+  };
 }

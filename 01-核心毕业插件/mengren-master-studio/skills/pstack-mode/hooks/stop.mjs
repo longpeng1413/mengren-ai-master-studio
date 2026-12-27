@@ -2,8 +2,8 @@ import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isPlainObject, loadProjectProfile, normRelPosix, safeReadJson } from '../core/fs-safety.mjs';
 import {
-  captureDesktopExecutablesMap,
   recordTrustedProtectedSnapshot,
+  refreshDesktopBaseline,
   verifyDesktopDeliveryWhitelist,
   verifyGovernanceCoreSnapshot,
 } from '../core/audit-snapshot.mjs';
@@ -686,7 +686,7 @@ export function evaluateStopGate(payload, opts = {}) {
   if (blockers.length === 0) {
     if (fp.productCodeDigest) state.baselineTreeDigest = fp.productCodeDigest;
     if (fp.isGit && fp.head && fp.head !== 'UNBORN') state.baselineHead = fp.head;
-    state.desktopBaselineExecutables = captureDesktopExecutablesMap();
+    refreshDesktopBaseline(state);
     try {
       recordTrustedProtectedSnapshot(ws);
     } catch {}
@@ -716,6 +716,7 @@ export function evaluateStopGate(payload, opts = {}) {
       activeVerifyTaskIds: {},
       pendingSubagentCalls: [],
       snapshotTamperDetected: null,
+      snapshotTamperClearedAt: Date.now(),
       lastGreenClearedAt: Date.now(),
       bgSuspend: { count: 0, firstAt: 0, lastAt: 0, lastToolAt: 0 },
       circuitBreaker: {

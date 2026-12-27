@@ -4,7 +4,7 @@
       {
         "type": "command",
         "command": "node \"./tools/studio-session-start-hook.mjs\"",
-        "timeout": 5
+        "timeout": 8
       }
     ]
   },

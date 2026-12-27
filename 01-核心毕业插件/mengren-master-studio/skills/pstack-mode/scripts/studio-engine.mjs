@@ -179,7 +179,7 @@ const BOOL_FLAGS = new Set([
 
 const CMD_USAGE = {
   'audit-qa-report':
-    'audit-qa-report [--project <dir>] [--report <path> ...] [--platform <plat>] [--allow-headless-ci] [--min-passing-screenshots 1] [--min-screenshot-width 200] [--min-screenshot-height 200] [--max-unresolved-ratio 0.10] [--min-progress-ratio 0.50] [--max-consecutive-stalls 3] [--min-bars-baseline 50] [--max-left-blank-ratio 0.15] [--min-filled-ratio 0.90]',
+    'audit-qa-report [--project <dir>] [--report <path> ...] [--profile <id> ...] [--platform <plat>] [--allow-headless-ci] [--min-passing-screenshots 1] [--min-screenshot-width 200] [--min-screenshot-height 200] [--max-unresolved-ratio 0.10] [--min-progress-ratio 0.50] [--max-consecutive-stalls 3] [--min-items-baseline 50] [--max-left-blank-ratio 0.15] [--min-filled-ratio 0.90]',
   'report-blocker':
     'report-blocker --project <dir> --category <cat> --summary <txt> --evidence <txt> --option "A:..." --option "B:..."',
   'sweep-zombies': 'sweep-zombies --project <dir> [--dry-run] [--threshold-ms <n>]',
@@ -630,10 +630,12 @@ function runCli(argv) {
         projectDir,
         reportPaths,
         options: {
+          ...(multi.profile?.length ? { profiles: multi.profile } : {}),
           maxUnresolvedRatio: parseNum(flags, 'max-unresolved-ratio'),
           minProgressRatio: parseNum(flags, 'min-progress-ratio'),
           maxConsecutiveStalls: parseNum(flags, 'max-consecutive-stalls'),
           tailDeadWindow: parseNum(flags, 'tail-dead-window'),
+          minItemsBaseline: parseNum(flags, 'min-items-baseline'),
           minBarsBaseline: parseNum(flags, 'min-bars-baseline'),
           maxLeftBlankRatio: parseNum(flags, 'max-left-blank-ratio'),
           minFilledRatio: parseNum(flags, 'min-filled-ratio'),

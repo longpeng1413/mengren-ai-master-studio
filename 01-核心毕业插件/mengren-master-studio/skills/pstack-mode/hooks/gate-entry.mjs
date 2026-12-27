@@ -33,7 +33,7 @@ import {
 } from '../core/blocker-circuit.mjs';
 import {
   evaluatePostToolGate, extractExplicitOutputPathsFromCommand, getRequiredFreshSince, isParentSessionFromTranscript,
-  isSubagentFromTranscript, logGateEvent, normalizeSubagentRole, resolveTranscriptPath, resolveWorkspaceStatePath,
+  isSubagentFromTranscript, normalizeSubagentRole, resolveTranscriptPath, resolveWorkspaceStatePath,
 } from './post-tool.mjs';
 import {
   computeRequiredPlatforms, ensureWorkspaceBaseline, evaluatePreToolGate, isZeroDiffVerifiedReleaseEligible,

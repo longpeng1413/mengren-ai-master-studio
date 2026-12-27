@@ -14,7 +14,7 @@ import {
   sha256File,
   sha256Text,
 } from './fs-safety.mjs';
-import { recordTrustedProtectedSnapshot } from './audit-snapshot.mjs';
+import { patchTrustedProtectedSnapshot, writeProtectedAuditFile } from './audit-snapshot.mjs';
 import { detectCliSkipFilter } from './qa-auditor.mjs';
 import { spawnCommandCrossPlatform } from './shell-parse.mjs';
 import { discoverCargoWorkspaceMembers } from './surface.mjs';
@@ -117,8 +117,9 @@ export function invalidateTaskVerifyPass(auditDir, taskId, code, failureKey = 'd
   if (!auditDir || !taskId) return;
   try {
     mkdirSync(auditDir, { recursive: true });
+    const snapRoot = basename(resolve(auditDir)).toLowerCase() === '.audit' ? dirname(resolve(auditDir)) : '';
     const nowIso = new Date().toISOString();
-    atomicWriteJson(join(auditDir, `verify-latest-${taskId}.json`), {
+    writeProtectedAuditFile(snapRoot, join(auditDir, `verify-latest-${taskId}.json`), {
       ok: false,
       taskId,
       code,
@@ -133,7 +134,7 @@ export function invalidateTaskVerifyPass(auditDir, taskId, code, failureKey = 'd
       try {
         o = JSON.parse(readFileSync(p, 'utf8'));
       } catch {}
-      atomicWriteJson(p, { ...o, ...obj });
+      writeProtectedAuditFile(snapRoot, p, { ...o, ...obj });
     };
     patch(`verify-pass-${taskId}.json`, {
       ok: false,
@@ -1364,9 +1365,6 @@ export function freezeAndVerifyCandidate({
   mkdirSync(auditDir, { recursive: true });
   const failVerify = (p) => {
     invalidateTaskVerifyPass(auditDir, taskId, p.code, failureKey, { stage: p.stage });
-    try {
-      recordTrustedProtectedSnapshot(root);
-    } catch {}
     return p;
   };
 
@@ -1442,7 +1440,7 @@ export function freezeAndVerifyCandidate({
       usedEvidenceHashes: [...new Set([...(curEntry?.usedEvidenceHashes || []), cp.evidenceSha256].filter(Boolean))],
       resetAt: new Date().toISOString(),
     };
-    atomicWriteJson(breakerPath, breaker);
+    writeProtectedAuditFile(root, breakerPath, breaker);
   }
 
   const frozenFiles = hygiene.fileHashes;
@@ -1459,8 +1457,8 @@ export function freezeAndVerifyCandidate({
   };
   const frozenPath = join(auditDir, 'frozen-candidate.json');
   const taskFrozenPath = join(auditDir, `frozen-candidate-${taskId}.json`);
-  atomicWriteJson(frozenPath, frozenDoc);
-  atomicWriteJson(taskFrozenPath, frozenDoc);
+  writeProtectedAuditFile(root, frozenPath, frozenDoc);
+  writeProtectedAuditFile(root, taskFrozenPath, frozenDoc);
 
   if (effectiveRo) {
     const safety = assessReadOnlySafety(root, verifyCmd, verifyArgs, Object.keys(frozenFiles));
@@ -1583,10 +1581,10 @@ export function freezeAndVerifyCandidate({
       lastFailureCode: 'VERIFY_FAILED',
       lastFailedAt: new Date().toISOString(),
     };
-    atomicWriteJson(breakerPath, breaker);
+    writeProtectedAuditFile(root, breakerPath, breaker);
     const ffPath = join(auditDir, `first-failure-${taskId}.json`);
     if (!existsSync(ffPath))
-      atomicWriteJson(ffPath, {
+      writeProtectedAuditFile(root, ffPath, {
         ok: false,
         taskId,
         failureKey,
@@ -1761,11 +1759,11 @@ export function freezeAndVerifyCandidate({
     failureKey,
     passedAt: new Date().toISOString(),
   };
-  atomicWriteJson(breakerPath, breaker);
+  writeProtectedAuditFile(root, breakerPath, breaker);
 
   if (!existingContract || allowPartialDebug) {
     const debugPath = join(auditDir, `debug-verify-${taskId}.json`);
-    atomicWriteJson(debugPath, {
+    writeProtectedAuditFile(root, debugPath, {
       ok: true,
       scope: 'single_command_debug',
       deliveryQualified: false,
@@ -1778,9 +1776,6 @@ export function freezeAndVerifyCandidate({
       manifestSha256,
       frozenFiles,
     });
-    try {
-      recordTrustedProtectedSnapshot(root);
-    } catch {}
     return {
       ok: true,
       code: allowPartialDebug ? 'PARTIAL_DEBUG_VERIFIED' : 'SINGLE_COMMAND_FROZEN_NO_CONTRACT',
@@ -1797,7 +1792,7 @@ export function freezeAndVerifyCandidate({
   const nowIso = new Date().toISOString();
   const verifyResultPath = join(auditDir, `verify-pass-${taskId}.json`);
   const contractSha256 = existingContract?.jsonPath ? sha256File(existingContract.jsonPath) : null;
-  atomicWriteJson(verifyResultPath, {
+  writeProtectedAuditFile(root, verifyResultPath, {
     ok: true,
     schema: 4,
     taskId,
@@ -1816,7 +1811,8 @@ export function freezeAndVerifyCandidate({
     frozenFiles,
     firstFailureStillPreserved: existsSync(ffPath),
   });
-  atomicWriteJson(join(auditDir, `verify-latest-${taskId}.json`), {
+  const latestPath = join(auditDir, `verify-latest-${taskId}.json`);
+  writeProtectedAuditFile(root, latestPath, {
     ok: true,
     taskId,
     code: 'VERIFIED_ON_FROZEN_CANDIDATE',
@@ -1825,7 +1821,7 @@ export function freezeAndVerifyCandidate({
     at: nowIso,
   });
   try {
-    recordTrustedProtectedSnapshot(root);
+    patchTrustedProtectedSnapshot(root, [breakerPath, frozenPath, taskFrozenPath, verifyResultPath, latestPath]);
   } catch {}
   return {
     ok: true,

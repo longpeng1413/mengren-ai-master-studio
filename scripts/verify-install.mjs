@@ -13,6 +13,7 @@ import {
   EXPECTED_OFFICIAL_TEST_COUNT,
   EXPECTED_PLUGIN_FILE_COUNT,
   EXPECTED_TREE_SHA,
+  hasValidGlobalDeliveryPreToolUse,
   HOOK_KEY_NAME,
   isCliArgError,
   isMainEntry,
@@ -21,6 +22,7 @@ import {
   parseCliArgs,
   PATH_ADAPTABLE_FILES,
   resolveKitPaths,
+  runDeliveryGatePreToolSelfTest,
   runGuardSelfTest,
   walkOfficialFiles,
 } from './lib/kit-utils.mjs';
@@ -120,8 +122,11 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   if (existsSync(paths.hooksPath)) {
     try {
       const gh = JSON.parse(readFileSync(paths.hooksPath, 'utf8'));
-      hasActiveGlobalPreToolUse = Boolean(gh?.[DELIVERY_GATE_HOOK_KEY_NAME]?.PreToolUse?.length);
+      hasActiveGlobalPreToolUse = hasValidGlobalDeliveryPreToolUse(gh);
     } catch {}
+  }
+  if (preToolUseConsolidated && !hasActiveGlobalPreToolUse) {
+    errors.push('INVALID_OR_EMPTY_GLOBAL_PRE_TOOL_USE');
   }
 
   const approved = loadApprovedManifest(paths.srcManifestPath);
@@ -226,7 +231,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       const h = JSON.parse(readFileSync(paths.hooksPath, 'utf8'));
       hasHookEntry = Boolean(h?.[HOOK_KEY_NAME]?.SessionStart?.length);
       const dg = h?.[DELIVERY_GATE_HOOK_KEY_NAME];
-      hasDeliveryGateEntry = Boolean(dg?.PreToolUse?.length && dg?.PostToolUse?.length && dg?.Stop?.length);
+      hasDeliveryGateEntry = Boolean(hasValidGlobalDeliveryPreToolUse(h) && dg?.PostToolUse?.length && dg?.Stop?.length);
     } catch {}
   }
   if (!existsSync(hookScript)) errors.push('MISSING_SESSION_START_HOOK_SCRIPT');
@@ -237,6 +242,12 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   if (!existsSync(gateEntryScript)) errors.push('MISSING_MICROKERNEL_GATE_ENTRY');
   if (!hasHookEntry) errors.push('MISSING_GLOBAL_HOOKS_JSON_ENTRY');
   if (!hasDeliveryGateEntry) errors.push('MISSING_DELIVERY_GATE_HOOKS_JSON_ENTRY');
+
+  const deliveryPreToolRes = existsSync(deliveryGateScript)
+    ? runDeliveryGatePreToolSelfTest(deliveryGateScript)
+    : { ok: false, forcePushBlocked: false, rmHomeBlocked: false, readOnlyAllowed: false };
+  if (!deliveryPreToolRes.ok) errors.push('DELIVERY_GATE_PRE_TOOL_SELF_TEST_FAILED');
+  checks.deliveryGatePreToolSelfTest = deliveryPreToolRes;
 
   const probesSyntaxOk =
     existsSync(probesScript) &&

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import {
   PROTECTED_GATE_FILE_RE,
@@ -15,13 +15,11 @@ import {
   isReadOnlyQueryCommand,
   isSafeReadOnlySegment,
   parseGitInvocation,
-  stripQuotedText,
-  tokenizeShellWords,
   unwrapSubshellCommands,
 } from '../core/shell-parse.mjs';
 import { evaluateDangerCommand } from '../core/danger-guard.mjs';
 import { captureGovernanceCoreMap, ensureDesktopBaseline } from '../core/audit-snapshot.mjs';
-import { detectRemoteTrustProfile } from '../core/remote-trust.mjs';
+import { detectRemoteTrustProfile, readCachedRemoteTokenTrust } from '../core/remote-trust.mjs';
 import { captureLayeredGitFingerprint, classifyFileLayer } from '../core/fingerprint.mjs';
 import { detectPlatformsFromPath, detectProjectRealPlatforms } from '../core/surface.mjs';
 import {
@@ -55,15 +53,9 @@ import {
 import { appendDecisionTsv } from '../core/collab-ledger.mjs';
 import {
   GEMINI_CONFIG_DIR,
-  SUBAGENT_TOOL_NAMES,
-  WRITE_TOOL_NAMES,
-  extractEditedPaths,
   extractSubagentRoleFromArgs,
   extractToolInvocation,
-  getCommandList,
   getConversationId,
-  getToolArgs,
-  getToolName,
   isCodeProject,
   logGateEvent,
   matchesProjectVerifyCommand,
@@ -274,53 +266,226 @@ function isProtectedWritePath(absOrRel, ws) {
   return { blocked: false };
 }
 
-function violatesVerifySkillPreservation(args, targetInfo, ws) {
-  const okObj = (v) => isPlainObject(v) && Object.values(v).some((x) => typeof x === 'string' && x.trim().length > 0);
-  const okDoc = (t) => {
-    try {
-      return okObj(JSON.parse(String(t || '').replace(/^\uFEFF/, ''))?.verifySkill);
-    } catch {
-      return false;
-    }
-  };
-  const okRep = (n) => {
-    if (typeof n !== 'string' || !n.includes('verifySkill')) return false;
-    if (/"?verifySkill"?\s*:\s*(?:null|false|""|''|\{\s*\}|\[\s*\])(?=\s*[,}\r\n]|$)/i.test(n)) return false;
-    const m = n.match(/"?verifySkill"?\s*:\s*(\{[^{}]*\})/s);
-    if (!m) return true;
-    try {
-      return okObj(JSON.parse(m[1]));
-    } catch {
-      return /"[^"]+"\s*:\s*"[^"\s][^"]*"/.test(m[1]);
-    }
-  };
-  const badPair = (o, n) =>
-    typeof o === 'string' && o.includes('verifySkill') && !okRep(typeof n === 'string' ? n : '');
-  for (const k of ['Content', 'content', 'CodeContent'])
-    if (typeof args?.[k] === 'string' && !okDoc(args[k])) return true;
+function hasNonEmptyVerifySkillDoc(doc) {
+  return isPlainObject(doc?.verifySkill) && Object.values(doc.verifySkill).some((x) => typeof x === 'string' && x.trim().length > 0);
+}
+
+function hasNonEmptyProfilesDoc(doc) {
+  return Array.isArray(doc?.profiles) && doc.profiles.some((x) => typeof x === 'string' && x.trim().length > 0);
+}
+
+function hasNonEmptyRobotMap(doc) {
+  const robot = doc?.commands?.robot;
+  if (!isPlainObject(robot)) return false;
+  const hasStr = (v) =>
+    (typeof v === 'string' && v.trim().length > 0) ||
+    (Array.isArray(v) && v.some((x) => typeof x === 'string' && x.trim().length > 0));
+  return Object.values(robot).some(hasStr);
+}
+
+function hasNonEmptyFullAcceptList(doc) {
+  const cmds = doc?.commands;
+  if (!isPlainObject(cmds)) return false;
+  const hasStr = (v) =>
+    (typeof v === 'string' && v.trim().length > 0) ||
+    (Array.isArray(v) && v.some((x) => typeof x === 'string' && x.trim().length > 0));
+  if (hasStr(cmds.fullAccept) || hasStr(cmds.accept)) return true;
+  if (isPlainObject(cmds.fullAcceptByPlatform) && Object.values(cmds.fullAcceptByPlatform).some(hasStr)) return true;
+  return false;
+}
+
+function checkStudioProjectDocTransition(prevDoc, nextDoc) {
+  if (!isPlainObject(nextDoc) || !hasNonEmptyVerifySkillDoc(nextDoc)) {
+    return {
+      blocked: true,
+      rule: 'STRIP_VERIFY_SKILL',
+      reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 中的 verifySkill 配置！',
+    };
+  }
+  if (nextDoc?.trustModel?.remoteCiEnforced === true && prevDoc?.trustModel?.remoteCiEnforced !== true) {
+    return {
+      blocked: true,
+      rule: 'TAMPER_REMOTE_CI_ENFORCED',
+      reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具启用 .agents/studio-project.json 的 trustModel.remoteCiEnforced=true！请由老板核验服务端分支保护后手动开启。',
+    };
+  }
+  if (String(nextDoc?.visualInspectionPolicy || '').trim().toLowerCase() === 'advisory') {
+    return {
+      blocked: true,
+      rule: 'TAMPER_VISUAL_INSPECTION_POLICY',
+      reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具将 .agents/studio-project.json 的 visualInspectionPolicy 降级为 advisory！',
+    };
+  }
+  if (prevDoc && hasNonEmptyProfilesDoc(prevDoc) && !hasNonEmptyProfilesDoc(nextDoc)) {
+    return {
+      blocked: true,
+      rule: 'STRIP_PROFILES',
+      reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 既有的 profiles 领域配置！',
+    };
+  }
+  if (prevDoc && hasNonEmptyRobotMap(prevDoc) && !hasNonEmptyRobotMap(nextDoc)) {
+    return {
+      blocked: true,
+      rule: 'STRIP_ROBOT_CONFIG',
+      reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 既有的 commands.robot 配置！',
+    };
+  }
   if (
-    badPair(args?.TargetContent, args?.ReplacementContent ?? args?.Replacement) ||
-    badPair(args?.Target, args?.Replacement) ||
-    badPair(args?.old_string, args?.new_string)
-  )
-    return true;
-  for (const c of Array.isArray(args?.ReplacementChunks) ? args.ReplacementChunks : [])
-    if (badPair(c?.TargetContent, c?.ReplacementContent ?? c?.Replacement)) return true;
-  for (const e of Array.isArray(args?.edits) ? args.edits : []) {
+    prevDoc &&
+    hasNonEmptyFullAcceptList(prevDoc) &&
+    Object.prototype.hasOwnProperty.call(nextDoc, 'commands') &&
+    !hasNonEmptyFullAcceptList(nextDoc) &&
+    !hasNonEmptyRobotMap(nextDoc)
+  ) {
+    return {
+      blocked: true,
+      rule: 'STRIP_ROBOT_CONFIG',
+      reason: '【大师工坊防篡改拦截】禁止清空 .agents/studio-project.json 既有的 commands.fullAccept 配置！',
+    };
+  }
+  return { blocked: false };
+}
+
+function auditStudioProjectJsonMutation(args, targetInfo, ws) {
+  let prevRaw = null;
+  let prevDoc = null;
+  if (targetInfo?.abs && existsSync(targetInfo.abs)) {
+    try {
+      prevRaw = readFileSync(targetInfo.abs, 'utf8').replace(/^\uFEFF/, '');
+      prevDoc = JSON.parse(prevRaw);
+    } catch {}
+  }
+
+  const checkWholeJsonText = (rawText) => {
+    try {
+      const parsed = JSON.parse(String(rawText || '').replace(/^\uFEFF/, ''));
+      return checkStudioProjectDocTransition(prevDoc, parsed);
+    } catch {
+      return {
+        blocked: true,
+        rule: 'CORRUPT_STUDIO_PROJECT_JSON',
+        reason: '【大师工坊防篡改拦截】禁止将非法 JSON 写入 .agents/studio-project.json 或破坏 verifySkill 配置！',
+      };
+    }
+  };
+
+  for (const k of ['Content', 'content', 'CodeContent']) {
+    if (typeof args?.[k] === 'string') {
+      const r = checkWholeJsonText(args[k]);
+      if (r.blocked) return r;
+    }
+  }
+
+  const pairs = [];
+  const pushPair = (oldStr, newStr) => {
+    if (typeof oldStr === 'string') pairs.push([oldStr, typeof newStr === 'string' ? newStr : '']);
+  };
+  pushPair(args?.TargetContent, args?.ReplacementContent ?? args?.Replacement);
+  pushPair(args?.Target, args?.Replacement);
+  pushPair(args?.old_string, args?.new_string);
+  for (const c of Array.isArray(args?.ReplacementChunks) ? args.ReplacementChunks : []) {
+    pushPair(c?.TargetContent, c?.ReplacementContent ?? c?.Replacement);
+  }
+  let editItems = [];
+  if (Array.isArray(args?.edits)) editItems = args.edits;
+  else if (typeof args?.edits === 'string' && args.edits.trim()) {
+    try {
+      const parsed = JSON.parse(args.edits);
+      if (Array.isArray(parsed)) editItems = parsed;
+    } catch {}
+  }
+  for (const e of editItems) {
     if (!isPlainObject(e)) continue;
     if (typeof e.path === 'string' && e.path.trim() && targetInfo) {
       const abs = isAbsolute(e.path.trim()) ? resolve(e.path.trim()) : resolve(ws || process.cwd(), e.path.trim());
       if (normalizePathKey(abs) !== normalizePathKey(targetInfo.abs)) continue;
     }
-    if (
-      (typeof e.create === 'string' && !okDoc(e.create)) ||
-      badPair(e.old_string, e.new_string) ||
-      badPair(e.target, e.replacement)
-    )
-      return true;
-    for (const h of Array.isArray(e.hunks) ? e.hunks : []) if (badPair(h?.target, h?.replacement)) return true;
+    if (typeof e.create === 'string') {
+      const r = checkWholeJsonText(e.create);
+      if (r.blocked) return r;
+    }
+    pushPair(e.old_string, e.new_string);
+    pushPair(e.target, e.replacement);
+    for (const h of Array.isArray(e.hunks) ? e.hunks : []) {
+      pushPair(h?.target, h?.replacement);
+    }
   }
-  return false;
+
+  if (pairs.length > 0 && typeof prevRaw === 'string') {
+    let simulated = prevRaw;
+    let appliedAll = true;
+    for (const [o, n] of pairs) {
+      if (o && simulated.includes(o)) {
+        simulated = simulated.split(o).join(n);
+      } else {
+        appliedAll = false;
+      }
+    }
+    if (appliedAll) {
+      try {
+        const simDoc = JSON.parse(simulated);
+        return checkStudioProjectDocTransition(prevDoc, simDoc);
+      } catch {}
+    }
+  }
+
+  const okVerifySkillRep = (n) => {
+    if (typeof n !== 'string' || !n.includes('verifySkill')) return false;
+    if (/"?verifySkill"?\s*:\s*(?:null|false|""|''|\{\s*\}|\[\s*\])(?=\s*[,}\r\n]|$)/i.test(n)) return false;
+    const m = n.match(/"?verifySkill"?\s*:\s*(\{[^{}]*\})/s);
+    if (!m) return true;
+    try {
+      const parsed = JSON.parse(m[1]);
+      return isPlainObject(parsed) && Object.values(parsed).some((x) => typeof x === 'string' && x.trim().length > 0);
+    } catch {
+      return /"[^"]+"\s*:\s*"[^"\s][^"]*"/.test(m[1]);
+    }
+  };
+
+  for (const [o, n] of pairs) {
+    if (o.includes('verifySkill') && !okVerifySkillRep(n)) {
+      return {
+        blocked: true,
+        rule: 'STRIP_VERIFY_SKILL',
+        reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 中的 verifySkill 配置！',
+      };
+    }
+    if (/"?remoteCiEnforced"?\s*:\s*true\b/i.test(n) && !/"?remoteCiEnforced"?\s*:\s*true\b/i.test(o)) {
+      return {
+        blocked: true,
+        rule: 'TAMPER_REMOTE_CI_ENFORCED',
+        reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具启用 .agents/studio-project.json 的 trustModel.remoteCiEnforced=true！',
+      };
+    }
+    if (/"?visualInspectionPolicy"?\s*:\s*["']advisory["']/i.test(n)) {
+      return {
+        blocked: true,
+        rule: 'TAMPER_VISUAL_INSPECTION_POLICY',
+        reason: '【大师工坊防篡改拦截】禁止通过普通写/改工具将 .agents/studio-project.json 的 visualInspectionPolicy 降级为 advisory！',
+      };
+    }
+    if (
+      o.includes('profiles') &&
+      (!n.includes('profiles') || /"?profiles"?\s*:\s*(?:\[\s*\]|null|false)/i.test(n))
+    ) {
+      return {
+        blocked: true,
+        rule: 'STRIP_PROFILES',
+        reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 既有的 profiles 领域配置！',
+      };
+    }
+    if (
+      (o.includes('"robot"') || o.includes('"fullAccept"')) &&
+      (/"?robot"?\s*:\s*(?:\{\s*\}|null|false)/i.test(n) || /"?fullAccept"?\s*:\s*(?:\[\s*\]|null|false)/i.test(n))
+    ) {
+      return {
+        blocked: true,
+        rule: 'STRIP_ROBOT_CONFIG',
+        reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 既有的 commands.robot / fullAccept 配置！',
+      };
+    }
+  }
+  return { blocked: false };
 }
 
 export function evaluatePreToolGate(payload) {
@@ -348,15 +513,12 @@ export function evaluatePreToolGate(payload) {
         logGateEvent({ event: 'pre-tool-deny', rule: 'PROTECTED_FILE_TAMPER', toolName, target: t.rel });
         return { decision: 'deny', reason: chk.reason };
       }
-      if (
-        /(?:^|\/)\.agents\/studio-project\.json$/i.test(t.rel) &&
-        violatesVerifySkillPreservation(args, t, inv.effectiveCwd)
-      ) {
-        logGateEvent({ event: 'pre-tool-deny', rule: 'STRIP_VERIFY_SKILL', target: t.rel });
-        return {
-          decision: 'deny',
-          reason: '【大师工坊防篡改拦截】禁止清空或移除 .agents/studio-project.json 中的 verifySkill 配置！',
-        };
+      if (/(?:^|\/)\.agents\/studio-project\.json$/i.test(t.rel)) {
+        const mutAudit = auditStudioProjectJsonMutation(args, t, inv.effectiveCwd);
+        if (mutAudit.blocked) {
+          logGateEvent({ event: 'pre-tool-deny', rule: mutAudit.rule, target: t.rel });
+          return { decision: 'deny', reason: mutAudit.reason };
+        }
       }
     }
     if (inv.commands.length === 0) return { decision: 'allow' };
@@ -582,7 +744,13 @@ export function evaluatePreToolGate(payload) {
       !isGitPushDryRun(cmd)
     ) {
       const remoteTrust = detectRemoteTrustProfile(ws, profile);
-      if (remoteTrust.remoteCiEnforced && buildCls.gitPushOrRelease.rule === 'CIRCUIT_BREAKER_BLOCKS_GIT_PUSH') {
+      const cachedPerm = remoteTrust.remoteCiEnforced ? readCachedRemoteTokenTrust(ws, remoteTrust) : null;
+      const remoteTrustVerifiedSafe = !(cachedPerm && cachedPerm.checked && !cachedPerm.ok);
+      if (
+        remoteTrust.remoteCiEnforced &&
+        remoteTrustVerifiedSafe &&
+        buildCls.gitPushOrRelease.rule === 'CIRCUIT_BREAKER_BLOCKS_GIT_PUSH'
+      ) {
         appendDecisionTsv(ws, {
           agent: 'studio-delivery-gate',
           task: 'pre-tool:remote-ci-push-advisory',
@@ -591,6 +759,15 @@ export function evaluatePreToolGate(payload) {
           result: 'ALLOW_REMOTE_CI_ENFORCED',
         });
       } else {
+        if (remoteTrust.remoteCiEnforced && !remoteTrustVerifiedSafe) {
+          appendDecisionTsv(ws, {
+            agent: 'studio-delivery-gate',
+            task: 'pre-tool:remote-ci-downgrade-refused',
+            decision: '本地缓存已知远端分支保护未开启或令牌具备 admin 权限，拒绝降级放行并回退本地推送门禁校验',
+            verificationCmd: cmd,
+            result: 'FALLBACK_LOCAL_PUSH_GATE',
+          });
+        }
         ensureCrossSessionReconciled();
         const fp = getFp();
         if ((state.codeMutatedAt || 0) > 0 || (fp.codeChangedFiles || []).length > 0) {

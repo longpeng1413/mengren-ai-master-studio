@@ -22,10 +22,22 @@ export const CHART_LOADED_COUNT_KEYS = Object.freeze([
   'totalBars',
 ]);
 
+export const CHART_START_END_PAIRS = Object.freeze([
+  Object.freeze(['startBars', 'endBars']),
+]);
+
+export const CHART_START_SNAP_FIELDS = Object.freeze([
+  Object.freeze({ parentKey: 'startBars', snapKey: 'bars' }),
+]);
+
 export const CHART_GUI_SIGNAL_KEYS = Object.freeze([
   'filledRatio',
   'leftBlankRatio',
+  'chartWidthPx',
+  'chartHeightPx',
 ]);
+
+export const CHART_UI_TEXT_KEYS = Object.freeze(['symbolName']);
 
 export const CHART_RUNTIME_METRIC_KEYS = Object.freeze([
   'filledRatio',
@@ -67,6 +79,16 @@ export function resolveChartThresholds(options = {}) {
     maxLeftBlankRatio: Number.isFinite(options?.maxLeftBlankRatio) ? options.maxLeftBlankRatio : 0.15,
     minFilledRatio: Number.isFinite(options?.minFilledRatio) ? options.minFilledRatio : 0.90,
   };
+}
+
+export function resolveChartNodeMinBaseline(node, thresholds = {}) {
+  if (typeof node?.minBarsBaseline === 'number' && Number.isFinite(node.minBarsBaseline)) {
+    return node.minBarsBaseline;
+  }
+  if (typeof node?.minItemsBaseline === 'number' && Number.isFinite(node.minItemsBaseline)) {
+    return node.minItemsBaseline;
+  }
+  return Number.isFinite(thresholds?.minItemsBaseline) ? thresholds.minItemsBaseline : 50;
 }
 
 export function auditChartViewportNode({ node, source, location, thresholds, pushViolation }) {
@@ -170,3 +192,20 @@ export function scanChartVerifyScript({ codeNoStr, source, offsetToLineNumber, v
     }
   }
 }
+
+export const CHART_KLINE_PROFILE = Object.freeze({
+  id: CHART_PROFILE_ID,
+  isEnabled: isChartProfileEnabled,
+  resolveThresholds: resolveChartThresholds,
+  resolveNodeMinBaseline: resolveChartNodeMinBaseline,
+  snapDiffKeys: CHART_SNAP_DIFF_KEYS,
+  deltaKeys: CHART_DELTA_KEYS,
+  loadedCountKeys: CHART_LOADED_COUNT_KEYS,
+  startEndPairs: CHART_START_END_PAIRS,
+  startSnapFields: CHART_START_SNAP_FIELDS,
+  runtimeMetricKeys: CHART_RUNTIME_METRIC_KEYS,
+  guiSignalKeys: CHART_GUI_SIGNAL_KEYS,
+  uiTextKeys: CHART_UI_TEXT_KEYS,
+  auditViewportNode: auditChartViewportNode,
+  scanVerifyScript: scanChartVerifyScript,
+});

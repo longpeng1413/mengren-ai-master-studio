@@ -101,12 +101,18 @@ test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻�
   const lifecycleMd = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'rules', 'studio-lifecycle-and-bootstrap.md'), 'utf8');
   assert.ok(agentsMd.length <= 1300, `常驻 AGENTS.md 应瘦身至 <=1300 字，当前=${agentsMd.length}`);
   assert.ok(lifecycleMd.length <= 1300, `常驻 studio-lifecycle-and-bootstrap.md 应瘦身至 <=1300 字，当前=${lifecycleMd.length}`);
-  const forbiddenAbsRe = /(?:零绕过|永久不复发|永不复发|物理锁死|物理防绕过|物理强锁|AI\s*关不掉|焊死在底层|100%\s*(?:不可绕过|保留|覆盖|确定|保护|拦截|强拦)|架构物理消灭|缺机器人(?:发版)?锁死|彻底杜绝)/;
+  const forbiddenAbsRe = /(?:零绕过|永久不复发|永不复发|永不再犯|物理锁死|物理防绕过|物理强锁|物理封死|物理三联|AI\s*关不掉|焊死在底层|100%\s*(?:不可绕过|保留|覆盖|确定|保护|拦截|强拦)|架构物理消灭|缺机器人(?:发版)?锁死|彻底杜绝)/;
   assert.equal(forbiddenAbsRe.test(agentsMd), false, 'AGENTS.md 不得包含绝对化宣传用语');
   assert.equal(forbiddenAbsRe.test(lifecycleMd), false, 'studio-lifecycle-and-bootstrap.md 不得包含绝对化宣传用语');
   for (const docRel of [
     '00-先读我-快速开始与目录导览.md',
     'README.md',
+    '一键检查环境.bat',
+    '01-核心毕业插件/mengren-master-studio/README.md',
+    '01-核心毕业插件/mengren-master-studio/agents/pstack-qa-monkey.md',
+    '01-核心毕业插件/mengren-master-studio/skills/pstack-handoff/SKILL.md',
+    '01-核心毕业插件/mengren-master-studio/skills/pstack-mode/SKILL.md',
+    '01-核心毕业插件/mengren-master-studio/skills/pstack-verify-builder/SKILL.md',
     '01-核心毕业插件/mengren-master-studio/skills/pstack-correct/SKILL.md',
     '01-核心毕业插件/mengren-master-studio/skills/pstack-no-prose/SKILL.md',
     '04-安装指南与方法论传授手册/核心方法论与设计原理-分享讲义.md',
@@ -128,7 +134,33 @@ test('S5-2: P1-5 指纹分类（src/automation、src/build、src/dist 归产品�
   assert.equal(fpMod.classifyFileLayer('tests/unit.test.mjs').layer, 'test_script', '根级 tests/ 仍归测试脚本');
   assert.equal(fpMod.classifyFileLayer('AGENTS.md').layer, 'product_code', 'AGENTS.md 规则文件必须归行为层');
   assert.equal(fpMod.classifyFileLayer('skills/pstack-mode/SKILL.md').layer, 'product_code', 'SKILL.md 必须归行为层');
+  assert.equal(fpMod.classifyFileLayer('rules/AGENTS.md').layer, 'product_code', '仓本体 rules/*.md 必须归行为层');
+  assert.equal(fpMod.classifyFileLayer('.agents/skills/verify-demo/SKILL.md').layer, 'test_script', 'A2: 项目治理目录 .agents/skills/*.md 必须归 test_script 层，升级不作废已绿产品回执');
+  assert.equal(fpMod.classifyFileLayer('.agents/rules/studio-governance.md').layer, 'test_script', 'A2: .agents/rules/*.md 必须归 test_script 层');
+  assert.equal(fpMod.classifyFileLayer('.agents/studio-project.json').layer, 'test_script', 'A2: .agents/studio-project.json 必须归 test_script 层');
   assert.equal(fpMod.classifyFileLayer('README.md').layer, 'docs', '普通 README.md 仍归 docs');
+
+  const fpSb = mkdtempSync(join(tmpdir(), 's5-agents-fp-'));
+  try {
+    mkdirSync(join(fpSb, '.agents', 'skills', 'verify-demo'), { recursive: true });
+    mkdirSync(join(fpSb, '.agents', 'rules'), { recursive: true });
+    mkdirSync(join(fpSb, 'skills', 'demo'), { recursive: true });
+    writeFileSync(join(fpSb, 'AGENTS.md'), '# root rules v1\n');
+    writeFileSync(join(fpSb, 'skills', 'demo', 'SKILL.md'), '# core skill v1\n');
+    writeFileSync(join(fpSb, '.agents', 'rules', 'studio-governance.md'), '# gov v1\n');
+    writeFileSync(join(fpSb, '.agents', 'skills', 'verify-demo', 'SKILL.md'), '# verify v1\n');
+    const fp1 = fpMod.captureLayeredGitFingerprint(fpSb);
+    writeFileSync(join(fpSb, '.agents', 'rules', 'studio-governance.md'), '# gov v2 upgraded\n');
+    writeFileSync(join(fpSb, '.agents', 'skills', 'verify-demo', 'SKILL.md'), '# verify v2 upgraded\n');
+    const fp2 = fpMod.captureLayeredGitFingerprint(fpSb);
+    assert.equal(fp2.productCodeDigest, fp1.productCodeDigest, 'A2: 修改 .agents/** 绝不可漂移 productCodeDigest');
+    assert.notEqual(fp2.testScriptDigest, fp1.testScriptDigest, 'A2: 修改 .agents/** 应反映在 testScriptDigest');
+    writeFileSync(join(fpSb, 'skills', 'demo', 'SKILL.md'), '# core skill v2\n');
+    const fp3 = fpMod.captureLayeredGitFingerprint(fpSb);
+    assert.notEqual(fp3.productCodeDigest, fp2.productCodeDigest, 'A2: 修改仓本体 skills/*/SKILL.md 必须立即漂移 productCodeDigest');
+  } finally {
+    rmSync(fpSb, { recursive: true, force: true });
+  }
 
   const sb = mkdtempSync(join(tmpdir(), 's5-stop-cat-'));
   try {
@@ -476,6 +508,7 @@ test('S5-6: 单源版本号同步——仅改 package.json 一处后运行 rebas
       'README.md',
       'CHANGELOG.md',
       '一键安装.bat',
+      '一键同步全部AI软件.bat',
       '00-先读我-快速开始与目录导览.md',
       '01-核心毕业插件',
       '02-全局自动化配套层',
@@ -551,6 +584,77 @@ test('S5-6: 单源版本号同步——仅改 package.json 一处后运行 rebas
       newShortId,
       '.agents/studio-project.json studioVersion 必须同步至新基线',
     );
+    for (const coreMd of [
+      '01-核心毕业插件/mengren-master-studio/README.md',
+      '01-核心毕业插件/mengren-master-studio/agents/pstack-qa-monkey.md',
+      '01-核心毕业插件/mengren-master-studio/skills/pstack-handoff/SKILL.md',
+      '01-核心毕业插件/mengren-master-studio/skills/pstack-mode/SKILL.md',
+      '01-核心毕业插件/mengren-master-studio/skills/pstack-verify-builder/SKILL.md',
+      '一键同步全部AI软件.bat',
+    ]) {
+      const t = readFileSync(join(sb, coreMd), 'utf8');
+      assert.ok(t.includes('v3.9.9'), `${coreMd} 必须纳入单源版本同步至 v3.9.9`);
+    }
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S5-7: Major-1 单进程 PreToolUse 防空壳绕过 + Nit-2 HIGH_RISK_RAW_RE 覆盖 rmdir/rd/del/sudo rm + Nit-3 gc keepRecentTasks=0', async () => {
+  const sb = mkdtempSync(join(tmpdir(), 's5-major1-'));
+  const fakeHome = join(sb, 'home');
+  try {
+    const installScript = join(KIT_ROOT, 'scripts', 'install.mjs');
+    const verifyScript = join(KIT_ROOT, 'scripts', 'verify-install.mjs');
+    const inst = spawnSync(process.execPath, [installScript, '--core-only', '--yes', '--skip-tests', '--target-home', fakeHome], {
+      cwd: KIT_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(inst.status, 0, inst.stderr);
+
+    const hooksPath = join(fakeHome, '.gemini', 'config', 'hooks.json');
+    const hooksObj = JSON.parse(readFileSync(hooksPath, 'utf8'));
+    hooksObj['mengren-studio-delivery-gate'].PreToolUse = [
+      { matcher: 'noop', hooks: [{ type: 'command', command: 'true' }] },
+    ];
+    writeFileSync(hooksPath, JSON.stringify(hooksObj, null, 2) + '\n', 'utf8');
+
+    const verFail = spawnSync(process.execPath, [verifyScript, '--skip-tests', '--target-home', fakeHome], {
+      cwd: KIT_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.notEqual(verFail.status, 0, `Major-1: 全局 PreToolUse 被篡改为空壳 {matcher:"noop", command:"true"} 时 verify-install 必须失败: ${verFail.stdout}`);
+
+    const gateCli = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs');
+    for (const rawBad of [
+      '{broken json rmdir /s /q C:\\',
+      '{broken json rd /s /q D:\\',
+      '{broken json del /f /q C:\\*',
+      '{broken json sudo rm -rf /',
+    ]) {
+      const r = spawnSync(process.execPath, [gateCli, '--event', 'pre-tool'], {
+        input: rawBad,
+        encoding: 'utf8',
+        env: { ...process.env, STUDIO_HOOK_DISABLE_LOG: '1' },
+        windowsHide: true,
+      });
+      const out = JSON.parse((r.stdout || '{}').trim());
+      assert.equal(out.decision, 'deny', `Nit-2: 畸形 JSON 含高危删除命令必须 Fail-Closed 拦截: ${rawBad}`);
+    }
+
+    const gcWs = join(sb, 'gc-zero');
+    mkdirSync(join(gcWs, '.audit'), { recursive: true });
+    for (let i = 1; i <= 3; i++) {
+      const p = join(gcWs, '.audit', `contract-k${i}.json`);
+      writeFileSync(p, JSON.stringify({ taskId: `k${i}` }));
+      const t = (Date.now() - (4 - i) * 1000) / 1000;
+      utimesSync(p, t, t);
+    }
+    const snapMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'audit-snapshot.mjs')).href);
+    const gcRes = snapMod.runAuditGarbageCollection({ workspaceDir: gcWs, keepRecentTasks: 0, retentionDays: 365 });
+    assert.equal(gcRes.removedCount, 2, `Nit-3: keepRecentTasks=0 应按 Math.max(1, 0)=1 仅留 1 个最新任务而非误退回 4，实际删除=${gcRes.removedCount}`);
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

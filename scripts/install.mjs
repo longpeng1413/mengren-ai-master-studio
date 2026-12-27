@@ -6,6 +6,7 @@ import {
   adaptInstalledPluginPaths,
   consolidateInstalledPluginPreToolHooks,
   EXPECTED_PLUGIN_FILE_COUNT,
+  hasValidGlobalDeliveryPreToolUse,
   HOOK_KEY_NAME,
   isCliArgError,
   isMainEntry,
@@ -254,7 +255,7 @@ export async function runInstall(options = {}) {
     const hooksMergeRes = mergeHooksJson(paths.hooksPath, hookFragment);
 
     let preToolUseConsolidation = { consolidated: false, consolidatedFiles: [] };
-    if (hookFragment?.['mengren-studio-delivery-gate']?.PreToolUse?.length) {
+    if (hasValidGlobalDeliveryPreToolUse(hookFragment)) {
       preToolUseConsolidation = consolidateInstalledPluginPreToolHooks(paths.targetPluginDir);
     }
 

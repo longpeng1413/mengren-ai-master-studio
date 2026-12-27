@@ -84,7 +84,7 @@
 ## 输出要求
 只输出精简审计报告（不直接偷改业务逻辑）：涉及文件、可直删的杂草注释位置、每个 `MUST KILL` 符号的一句话重构建议（改名 / 抽类型 / 下沉为 Lint 规则）。
 
-# 真机质检与混乱猴子大师 (`pstack-qa-monkey` · v2.1.0)
+# 真机质检与混乱猴子大师 (`pstack-qa-monkey` · v3.0.0)
 
 你是猛人大师研发工坊的**独立质检总长兼混乱猴子（Chaos Monkey）**。你绝不轻信“改好了、编译过了”，你只相信真实运行证据。
 
@@ -122,7 +122,7 @@
 
 ## 核心作战剧本与汇报规范
 
-# 大师总管主控模式 (`pstack-mode` · v2.1.0)
+# 大师总管主控模式 (`pstack-mode` · v3.0.0)
 
 当老板交代正式研发任务时，按以下剧本选型并建立清晰进度清单，统筹五岗与确定性治理引擎直至真机实测通过。
 
@@ -148,7 +148,7 @@
   2. **源码冻结、三层指纹隔离与三层部署状态机**：`productCodeDigest` 守产品源码零漂移，`testScriptDigest` 与 `docsDigest` 独立隔离；部署命令按 `candidate_build → preprod_deploy → prod_release` 分层裁决（预发部署放行并刷新待验水印，正式发布与 `git push` 死守硬锁）；脚本防篡改精准绑定静态写/删目标路径。
   3. **语义早停、单一真源熔断自解锁与经验闭环**：同一语义身份（剥离动态外壳/参数/目标切换）零改码连败 2 次早停；`report-blocker` 合法阻塞直通免误熔断；`reconcileCircuitBreaker` 在纯缺门禁 9 经 `read_file` 看图后免重跑当场解锁、硬失败全齐即自动清零；`TaskId` 精确隔离定时器与验证任务；红→绿自动写 `.audit/lessons.jsonl`；上下文偏重自动写 `.audit/handoff-latest.md` 供续跑；`sweep-zombies` 清理孤儿测试进程。
 
-### 最常用命令速查（`--help` / `-h` 查全量 21 条子命令）
+### 最常用命令速查（`--help` / `-h` 查全量 23 条子命令）
 - **开工立合同**：`node studio-engine.mjs intake --project <dir> "需求描述"`（中途追加加 `--amend --contract <path>`，分期加 `--defer REQ-2 --reason "..." --phase phase-2`）
 - **冻结源码并跑真实验证**：`node studio-engine.mjs freeze-and-verify --project <dir> --contract <path> --cmd node --arg --test`
 - **一键 GUI 真图+零乱码探针**：`node ~/.gemini/config/tools/studio-probes.mjs --project <dir> --platform desktop --mode file --screenshot <png> --text "页面可见中文"`（支持 `cdp` / `adb` / `playwright`）
@@ -223,9 +223,9 @@
 - **QA 放水假绿双修硬化闭环**：每当发现自动化测试/巡检脚本出现漏检放水（肉眼异常但脚本报 `PASS`），按五级硬化原则同时修产品根因（单 A）与修验证脚本并固化反事实拦截用例（单 B）；把导致假绿的坏报告/坏脚本样本直接喂给 `studio-engine.mjs audit-qa-report` / `audit-verify-skill` 与单测套件，亲眼确认 Red 稳定非零红牌拦截、健康样本 Green 放行，再经 `backfill-lesson` 落盘。
 - 在项目 `AGENTS.md` 底部的《硬护栏强制器对照表》同步登记「规则 → 自动化强制器路径」。
 
-# 跨窗口与跨模型无缝交接 (`pstack-handoff` · v2.1.0)
+# 跨窗口与跨模型无缝交接 (`pstack-handoff` · v3.0.0)
 
-交接的灵魂是用**自动落盘的极简断点 + 代码库物理硬护栏（`AGENTS.md` + `verify-*` + `studio-probes` + 门禁测试）**无缝接力，不让老板重复讲背景！
+交接的灵魂是用**自动落盘的极简断点 + 代码库确定性护栏（`AGENTS.md` + `verify-*` + `studio-probes` + 门禁测试）**无缝接力，不让老板重复讲背景！
 
 ## 1. v2.0.0 极简断点自动接力（`.audit/handoff-latest.md`）
 - **自动触发落盘**：`PostToolUse` 钩子持续跟踪会话健康度（工具调用次数、读图次数与 transcript 体积）；当达到提醒阈值时自动写入 `<=15` 行的 `.audit/handoff-latest.md`，记录当前健康等级、Quick/Release 轨道、Git HEAD、改动文件数、已构建端、连败计数与最近失败摘要。

@@ -753,6 +753,7 @@ export function runVerifiedRuntimeCommand({
       Array.isArray(state.snapshotTamperDetected.driftedFiles) &&
       state.snapshotTamperDetected.driftedFiles.length > 0
     ) {
+      const prevTamperAt = Number(state.snapshotTamperDetected.at || 0);
       const rebuiltRel = `.audit/${basename(written.receiptPath)}`.toLowerCase();
       const remaining = state.snapshotTamperDetected.driftedFiles.filter((d) => {
         const r = String(d?.rel || '').replace(/\\/g, '/').toLowerCase();
@@ -760,8 +761,12 @@ export function runVerifiedRuntimeCommand({
         if (r.startsWith('.audit/receipt-reports/')) return false;
         return true;
       });
-      state.snapshotTamperDetected =
-        remaining.length === 0 ? null : { ...state.snapshotTamperDetected, driftedFiles: remaining };
+      if (remaining.length === 0) {
+        state.snapshotTamperDetected = null;
+        state.snapshotTamperClearedAt = Math.max(Date.now(), prevTamperAt + 1);
+      } else {
+        state.snapshotTamperDetected = { ...state.snapshotTamperDetected, driftedFiles: remaining };
+      }
     }
     if (prevFail && (state.mutatedFiles.length > 0 || (fp.codeChangedFiles || []).length > 0)) {
       try {

@@ -222,7 +222,8 @@ test('S3-3: D3=A K 线业务彻底剥离至 profiles/chart-kline.mjs，通用内
   const profileModPath = join(MODE_ROOT, 'profiles', 'chart-kline.mjs');
   assert.equal(existsSync(profileModPath), true, '必须存在独立可选 Profile: profiles/chart-kline.mjs');
 
-  const forbiddenCoreTerms = /\b(?:kline|candlestick|candle|minBarsBaseline|leftBlankRatio|filledRatio|deltaBars|newBars|addedBars|loadedBars)\b/i;
+  const forbiddenCoreTerms =
+    /\b(?:kline|candlestick|candle|minBarsBaseline|leftBlankRatio|filledRatio|deltaBars|newBars|addedBars|loadedBars|startBars|endBars|chartWidthPx|chartHeightPx|symbolName|chartProfileEnabled)\b|\bCHART_[A-Z0-9_]+\b/i;
   const kernelHits = [];
   for (const sub of ['core', 'hooks', 'probes']) {
     const dir = join(MODE_ROOT, sub);
@@ -608,6 +609,162 @@ test('S3-7: studio-project-bootstrap --upgrade 与 audit-projects --upgrade 必�
     assert.deepEqual(entry?.profiles, ['chart-kline']);
     assert.equal(entry?.upgradeResult?.preservationVerified, true);
     assert.deepEqual(JSON.parse(readFileSync(profilePath, 'utf8')).profiles, ['chart-kline']);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S3-8: Blocker-3 动态多 Profile 注册表 + 3 处退化回归（deltaBars停滞/node.minBarsBaseline/未启用不泄指标）+ Nit-4 CLI --profile/--min-items-baseline', async () => {
+  const profilesMod = await import(pathToFileURL(join(MODE_ROOT, 'profiles', 'index.mjs')).href);
+  assert.equal(typeof profilesMod.resolveActiveProfiles, 'function', 'profiles/index.mjs 必须导出 resolveActiveProfiles 动态注册表聚合器');
+
+  const sb = mkdtempSync(join(tmpdir(), 's3-profiles-v3-'));
+  try {
+    const klineProj = join(sb, 'kline-app');
+    mkdirSync(join(klineProj, '.agents'), { recursive: true });
+    mkdirSync(join(klineProj, '.audit', 'evidence'), { recursive: true });
+    writeFileSync(
+      join(klineProj, '.agents', 'studio-project.json'),
+      JSON.stringify({ schema: 1, projectName: 'kline-app', profiles: ['chart-kline'] }),
+    );
+
+    const deltaStallReport = join(klineProj, '.audit', 'evidence', 'delta-stall.json');
+    writeFileSync(
+      deltaStallReport,
+      JSON.stringify({
+        schema: 1,
+        ok: true,
+        verdict: 'PASS',
+        platform: 'cli',
+        runtimeEvidence: { processLaunched: true },
+        cases: [
+          {
+            name: 'continuous pan delta stall',
+            status: 'PASS',
+            ok: true,
+            plannedPans: 5,
+            perPan: [
+              { pan: 1, deltaBars: 10 },
+              { pan: 2, deltaBars: 0 },
+              { pan: 3, deltaBars: 0 },
+              { pan: 4, deltaBars: 0 },
+              { pan: 5, deltaBars: 0 },
+            ],
+          },
+        ],
+      }),
+    );
+    const deltaAud = qaAuditor.auditQaReport(klineProj, deltaStallReport);
+    assert.equal(deltaAud.ok, false, '启用 chart-kline 后 deltaBars: 0 连续停滞必须被拦截');
+    assert.ok(deltaAud.violations.some((v) => v.code === 'STALLED_OR_TAIL_DEAD'));
+
+    const nodeBaselineReport = join(klineProj, '.audit', 'evidence', 'node-baseline.json');
+    writeFileSync(
+      nodeBaselineReport,
+      JSON.stringify({
+        schema: 1,
+        ok: true,
+        verdict: 'PASS',
+        platform: 'cli',
+        runtimeEvidence: { processLaunched: true },
+        cases: [
+          {
+            name: 'custom node minBarsBaseline',
+            status: 'PASS',
+            ok: true,
+            minBarsBaseline: 200,
+            plannedPans: 5,
+            perPan: [
+              { pan: 1, earliest: 9000, bars: 60, deltaBars: 60 },
+              { pan: 2, earliest: 8000, bars: 90, deltaBars: 30 },
+              { pan: 3, earliest: 7000, bars: 120, deltaBars: 30, reachedStart: true },
+            ],
+          },
+        ],
+      }),
+    );
+    const baselineAud = qaAuditor.auditQaReport(klineProj, nodeBaselineReport);
+    assert.equal(baselineAud.ok, false, '节点级 node.minBarsBaseline=200 必须生效并拦截 loaded=120 过早到顶');
+    assert.ok(baselineAud.violations.some((v) => v.code === 'STALLED_OR_TAIL_DEAD' && v.subcode === 'EARLY_UNDERFILL_BOUNDARY'));
+
+    const genericProj = join(sb, 'generic-no-profile');
+    mkdirSync(join(genericProj, '.audit', 'evidence'), { recursive: true });
+    const spoofTraceReport = join(genericProj, '.audit', 'evidence', 'spoof-trace.json');
+    writeFileSync(
+      spoofTraceReport,
+      JSON.stringify({
+        schema: 1,
+        ok: true,
+        verdict: 'PASS',
+        platform: 'desktop',
+        scope: 'full-accept',
+        steps: [
+          {
+            name: 'fake unit step',
+            status: 'PASS',
+            ok: true,
+            samples: [{ step: 1, barCount: 500 }],
+          },
+        ],
+      }),
+    );
+    const spoofAud = qaAuditor.auditQaReport(genericProj, spoofTraceReport, { requireStructuredRuntimeEvidence: true });
+    assert.equal(spoofAud.ok, false, '未启用 chart-kline 时 barCount 不得被 hasRealRuntimeTraceSamples 采信为运行态证据');
+    assert.ok(spoofAud.violations.some((v) => v.code === 'UNIT_ONLY_FAKE_QA_REPORT'));
+
+    const cliRep = join(genericProj, '.audit', 'evidence', 'cli-profile.json');
+    writeFileSync(
+      cliRep,
+      JSON.stringify({
+        schema: 1,
+        ok: true,
+        verdict: 'PASS',
+        platform: 'cli',
+        runtimeEvidence: { processLaunched: true },
+        cases: [
+          {
+            name: 'cli baseline',
+            status: 'PASS',
+            ok: true,
+            plannedPans: 5,
+            perPan: [
+              { pan: 1, earliest: 9000, bars: 30, deltaBars: 30 },
+              { pan: 2, earliest: 8000, bars: 50, deltaBars: 20 },
+              { pan: 3, earliest: 7000, bars: 70, deltaBars: 20, reachedStart: true },
+            ],
+          },
+        ],
+      }),
+    );
+    const cliRun = spawnSync(
+      process.execPath,
+      [join(MODE_ROOT, 'scripts', 'studio-engine.mjs'), 'audit-qa-report', '--report', cliRep, '--profile', 'chart-kline', '--min-items-baseline', '120'],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(cliRun.status, 1, 'Nit-4: studio-engine audit-qa-report 必须支持 --profile 与 --min-items-baseline');
+
+    const bundle = profilesMod.resolveActiveProfiles({
+      options: { profiles: ['chart-kline', 'custom-test-prof'] },
+      extraProfiles: [
+        {
+          id: 'custom-test-prof',
+          isEnabled: ({ options }) => Array.isArray(options?.profiles) && options.profiles.includes('custom-test-prof'),
+          snapDiffKeys: ['customCursor'],
+          deltaKeys: ['customDelta'],
+          loadedCountKeys: ['customLoaded'],
+          runtimeMetricKeys: ['customMetric'],
+          guiSignalKeys: ['customCanvasPx'],
+          uiTextKeys: ['customLabel'],
+          startEndPairs: [['startCursor', 'endCursor']],
+          resolveThresholds: () => ({ minItemsBaseline: 10 }),
+          resolveNodeMinBaseline: () => 10,
+        },
+      ],
+    });
+    assert.deepEqual(bundle.activeIds.sort(), ['chart-kline', 'custom-test-prof']);
+    assert.ok(bundle.deltaKeys.includes('deltaBars') && bundle.deltaKeys.includes('customDelta'));
+    assert.ok(bundle.guiSignalKeys.includes('chartWidthPx') && bundle.guiSignalKeys.includes('customCanvasPx'));
+    assert.ok(bundle.uiTextKeys.includes('symbolName') && bundle.uiTextKeys.includes('customLabel'));
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

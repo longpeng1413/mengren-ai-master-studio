@@ -5,15 +5,21 @@ import { dirname, join } from 'node:path';
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|ico|avif|heic|heif)$/i;
 const FAST_READ_TOOLS = new Set(['read_file', 'view_file', 'read']);
 
-export const HIGH_RISK_RAW_RE =
-  /(?:git\s+(?:-[A-Za-z]\s+\S+\s+)*(?:push|tag|reset\s+--hard|clean\s+-[a-z]*f)|gh\s+release|(?:npm|pnpm|yarn|bun|cargo|poetry|vsce|ovsx|jsr)\s+publish|twine\s+upload|gem\s+push|nuget\s+push|docker\s+push|helm\s+push|Desktop|桌面|\.audit[\\/]|verify-pass-|runtime-verify-|gate-circuit-breaker|circuit-breaker\.json|frozen-candidate|studio-project\.json|hooks\.json|rm\s+-rf|Remove-Item|Copy-Item|Start-Process|adb\s+install|tauri\s+build|gradlew?|node\s+|python3?\s+|pwsh|powershell|cmd\s+\/c|deploy|release|install|apply_edits|write_file|edit_file|manage_task|call_mcp_tool)/i;
+const HIGH_RISK_RAW_RE =
+  /(?:git\s+(?:-[A-Za-z]\s+\S+\s+)*(?:push|tag|reset\s+--hard|clean\s+-[a-z]*f)|gh\s+release|(?:npm|pnpm|yarn|bun|cargo|poetry|vsce|ovsx|jsr)\s+publish|twine\s+upload|gem\s+push|nuget\s+push|docker\s+push|helm\s+push|Desktop|桌面|\.audit[\\/]|verify-pass-|runtime-verify-|gate-circuit-breaker|circuit-breaker\.json|frozen-candidate|studio-project\.json|hooks\.json|rm\s+-rf|\b(?:rmdir|rd|del|sudo\s+rm)\b|Remove-Item|Copy-Item|Start-Process|adb\s+install|tauri\s+build|gradlew?|node\s+|python3?\s+|pwsh|powershell|cmd\s+\/c|deploy|release|install|apply_edits|write_file|edit_file|manage_task|call_mcp_tool)/i;
 
 export function formatHostOutput(event, result, host = 'antigravity') {
   const h = String(host || 'antigravity').toLowerCase();
   if (h === 'claude') {
     if (event === 'pre-tool') {
       return result.decision === 'deny'
-        ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: result.reason } }
+        ? {
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'deny',
+              permissionDecisionReason: result.reason,
+            },
+          }
         : {};
     }
     return event === 'stop' && result.decision === 'continue' ? { decision: 'block', reason: result.reason } : {};
@@ -26,38 +32,71 @@ export function formatHostOutput(event, result, host = 'antigravity') {
     }
     return {};
   }
-  if (event === 'pre-tool') return result.decision === 'deny' ? { decision: 'deny', reason: result.reason } : { decision: 'allow' };
-  if (event === 'stop') return result.decision === 'continue' ? { decision: 'continue', reason: result.reason } : {};
+  if (event === 'pre-tool') {
+    return result.decision === 'deny' ? { decision: 'deny', reason: result.reason } : { decision: 'allow' };
+  }
+  if (event === 'stop') {
+    return result.decision === 'continue' ? { decision: 'continue', reason: result.reason } : {};
+  }
   return {};
 }
 
 export function parseGateArgs(argv) {
   const out = {
-    event: 'stop', host: 'antigravity', runVerified: false, platform: 'desktop', platformExplicit: false,
-    scope: 'platform', project: '', artifact: '', scenarios: '', reports: [], commandArgs: [],
+    event: 'stop',
+    host: 'antigravity',
+    runVerified: false,
+    platform: 'desktop',
+    platformExplicit: false,
+    scope: 'platform',
+    project: '',
+    artifact: '',
+    scenarios: '',
+    reports: [],
+    commandArgs: [],
   };
   const sepIdx = argv.indexOf('--');
   const own = sepIdx === -1 ? argv : argv.slice(0, sepIdx);
   if (sepIdx !== -1) out.commandArgs = argv.slice(sepIdx + 1);
   for (let i = 0; i < own.length; i++) {
     const a = own[i];
-    if (a === '--run-verified') out.runVerified = true;
-    else if (a === '--event' && own[i + 1]) out.event = own[++i];
-    else if (a.startsWith('--event=')) out.event = a.slice(8);
-    else if (a === '--host' && own[i + 1]) out.host = own[++i];
-    else if (a.startsWith('--host=')) out.host = a.slice(7);
-    else if (a === '--platform' && own[i + 1]) { out.platform = own[++i]; out.platformExplicit = true; }
-    else if (a.startsWith('--platform=')) { out.platform = a.slice(11); out.platformExplicit = true; }
-    else if (a === '--scope' && own[i + 1]) out.scope = own[++i];
-    else if (a.startsWith('--scope=')) out.scope = a.slice(8);
-    else if (a === '--project' && own[i + 1]) out.project = own[++i];
-    else if (a.startsWith('--project=')) out.project = a.slice(10);
-    else if (a === '--artifact' && own[i + 1]) out.artifact = own[++i];
-    else if (a.startsWith('--artifact=')) out.artifact = a.slice(11);
-    else if (a === '--scenarios' && own[i + 1]) out.scenarios = own[++i];
-    else if (a.startsWith('--scenarios=')) out.scenarios = a.slice(12);
-    else if (a === '--report' && own[i + 1]) out.reports.push(own[++i]);
-    else if (a.startsWith('--report=')) out.reports.push(a.slice(9));
+    if (a === '--run-verified') {
+      out.runVerified = true;
+    } else if (a === '--event' && own[i + 1]) {
+      out.event = own[++i];
+    } else if (a.startsWith('--event=')) {
+      out.event = a.slice(8);
+    } else if (a === '--host' && own[i + 1]) {
+      out.host = own[++i];
+    } else if (a.startsWith('--host=')) {
+      out.host = a.slice(7);
+    } else if (a === '--platform' && own[i + 1]) {
+      out.platform = own[++i];
+      out.platformExplicit = true;
+    } else if (a.startsWith('--platform=')) {
+      out.platform = a.slice(11);
+      out.platformExplicit = true;
+    } else if (a === '--scope' && own[i + 1]) {
+      out.scope = own[++i];
+    } else if (a.startsWith('--scope=')) {
+      out.scope = a.slice(8);
+    } else if (a === '--project' && own[i + 1]) {
+      out.project = own[++i];
+    } else if (a.startsWith('--project=')) {
+      out.project = a.slice(10);
+    } else if (a === '--artifact' && own[i + 1]) {
+      out.artifact = own[++i];
+    } else if (a.startsWith('--artifact=')) {
+      out.artifact = a.slice(11);
+    } else if (a === '--scenarios' && own[i + 1]) {
+      out.scenarios = own[++i];
+    } else if (a.startsWith('--scenarios=')) {
+      out.scenarios = a.slice(12);
+    } else if (a === '--report' && own[i + 1]) {
+      out.reports.push(own[++i]);
+    } else if (a.startsWith('--report=')) {
+      out.reports.push(a.slice(9));
+    }
   }
   return out;
 }
@@ -79,11 +118,13 @@ export function recordHookErrorAlertLight(workspaceDir, entry) {
   } catch {}
 }
 
-export function isFastNoopPostToolRead(payload) {
+function isFastNoopPostToolRead(payload) {
   const name = String(payload?.toolCall?.name || payload?.tool_name || payload?.toolName || '').toLowerCase();
   if (!FAST_READ_TOOLS.has(name)) return false;
   const args = payload?.toolCall?.args || payload?.tool_input || payload?.toolInput || {};
-  const rawPath = String(args?.Path ?? args?.path ?? args?.file_path ?? args?.AbsolutePath ?? args?.filePath ?? '').trim();
+  const rawPath = String(
+    args?.Path ?? args?.path ?? args?.file_path ?? args?.AbsolutePath ?? args?.filePath ?? '',
+  ).trim();
   if (!rawPath) return true;
   return !IMAGE_EXT_RE.test(rawPath);
 }
@@ -94,18 +135,31 @@ export async function runGateCliAsync(argv = process.argv.slice(2)) {
   if (opts.runVerified) {
     const { runVerifiedRuntimeCommand } = await import('./run-verified.mjs');
     const res = runVerifiedRuntimeCommand({
-      projectDir: opts.project || process.cwd(), platform: opts.platform, platformExplicit: opts.platformExplicit,
-      scope: opts.scope, artifactPath: opts.artifact, scenarios: opts.scenarios, reportPaths: opts.reports, commandArgs: opts.commandArgs,
+      projectDir: opts.project || process.cwd(),
+      platform: opts.platform,
+      platformExplicit: opts.platformExplicit,
+      scope: opts.scope,
+      artifactPath: opts.artifact,
+      scenarios: opts.scenarios,
+      reportPaths: opts.reports,
+      commandArgs: opts.commandArgs,
     });
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');
-    process.exit(res.ok ? 0 : (Number(res.exitCode) || 1));
+    process.exit(res.ok ? 0 : Number(res.exitCode) || 1);
   }
-  let raw = ''; try { raw = readFileSync(0, 'utf8'); } catch {}
+  let raw = '';
+  try {
+    raw = readFileSync(0, 'utf8');
+  } catch {}
   let payload = {};
   let jsonParseErr = null;
   const trimmed = raw.replace(/^\uFEFF/, '').trim();
   if (trimmed) {
-    try { payload = JSON.parse(trimmed); } catch (err) { jsonParseErr = err; }
+    try {
+      payload = JSON.parse(trimmed);
+    } catch (err) {
+      jsonParseErr = err;
+    }
   }
   if (!jsonParseErr && opts.event === 'post-tool' && isFastNoopPostToolRead(payload)) {
     process.stdout.write('{}\n');

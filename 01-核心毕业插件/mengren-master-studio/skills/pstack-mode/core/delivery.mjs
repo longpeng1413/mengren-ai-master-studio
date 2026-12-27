@@ -28,7 +28,7 @@ import {
   sha256Text,
 } from './fs-safety.mjs';
 import { appendManualLessonCard } from './lessons.mjs';
-import { recordTrustedProtectedSnapshot } from './audit-snapshot.mjs';
+import { writeProtectedAuditFile } from './audit-snapshot.mjs';
 import {
   auditQaReport,
   classifyAcceptanceCommand,
@@ -2162,7 +2162,7 @@ export function evaluateTaskDelivery({
     ...(qaGate.summary ? { qaAudit: qaGate.summary } : {}),
     bossBriefLines,
   };
-  atomicWriteJson(deliveryReportPath, deliveryDoc);
+  writeProtectedAuditFile(root, deliveryReportPath, deliveryDoc);
   const cbFile = join(auditDir, 'circuit-breaker.json');
   if (existsSync(cbFile)) {
     try {
@@ -2175,13 +2175,10 @@ export function evaluateTaskDelivery({
             cbDirty = true;
           }
         }
-        if (cbDirty) atomicWriteJson(cbFile, cbObj);
+        if (cbDirty) writeProtectedAuditFile(root, cbFile, cbObj);
       }
     } catch {}
   }
-  try {
-    recordTrustedProtectedSnapshot(root);
-  } catch {}
   return { ok: true, code: 'DELIVERY_QUALIFIED', deliveryReportPath, ...deliveryDoc };
 }
 
@@ -2435,7 +2432,7 @@ export function runAutonomousTaskCycle({
     const vp = join(auditDir, `verify-pass-${taskId}.json`);
     if (existsSync(vp))
       try {
-        atomicWriteJson(vp, { ...JSON.parse(readFileSync(vp, 'utf8')), ...patch });
+        writeProtectedAuditFile(root, vp, { ...JSON.parse(readFileSync(vp, 'utf8')), ...patch });
       } catch {}
   };
   const history = [];
@@ -2519,10 +2516,7 @@ export function runAutonomousTaskCycle({
         lastFailureCode: deliv.code,
         lastFailedAt: new Date().toISOString(),
       };
-      atomicWriteJson(bp, br);
-      try {
-        recordTrustedProtectedSnapshot(root);
-      } catch {}
+      writeProtectedAuditFile(root, bp, br);
       if (strikes >= 2) {
         markPass({
           deliveryBlockedCode: 'TWO_STRIKE_PREMISE_CHECK_REQUIRED',

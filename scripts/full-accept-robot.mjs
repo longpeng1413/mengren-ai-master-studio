@@ -319,7 +319,8 @@ export function runCaseC1SourcePluginIntegrity({
         violations: privacyHits.slice(0, 10),
       });
 
-      const domainTermRe = /\b(?:kline|candlestick|candle|minBarsBaseline|leftBlankRatio|filledRatio|deltaBars|newBars|addedBars|loadedBars)\b/i;
+      const domainTermRe =
+        /\b(?:kline|candlestick|candle|minBarsBaseline|leftBlankRatio|filledRatio|deltaBars|newBars|addedBars|loadedBars|startBars|endBars|chartWidthPx|chartHeightPx|symbolName|chartProfileEnabled)\b|\bCHART_[A-Z0-9_]+\b/i;
       const kernelDomainHits = [];
       for (const sub of ['core', 'hooks', 'probes']) {
         const subDir = join(pluginMeta.pluginDir, 'skills', 'pstack-mode', sub);

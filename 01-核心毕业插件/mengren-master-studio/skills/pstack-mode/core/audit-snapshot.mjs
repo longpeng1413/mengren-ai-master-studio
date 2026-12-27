@@ -1,9 +1,10 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   PROTECTED_GATE_FILE_RE,
   atomicWriteJson,
+  atomicWriteText,
   ensureDir,
   isPlainObject,
   normRelPosix,
@@ -13,23 +14,25 @@ import {
   sha256Text,
 } from './fs-safety.mjs';
 
+export const DESKTOP_SCANNER_VERSION = 2;
+
 const DESKTOP_EXEC_EXT_RE =
   /\.(?:exe|msi|msix|apk|aab|dmg|pkg|appimage|deb|rpm|zip|7z|rar|tar|gz|ime|bat|cmd|ps1|vbs|scr|com|lnk|jar)$/i;
 
 export function resolveSnapshotBaseDir() {
   if (process.env.STUDIO_GATE_STATE_DIR) return resolve(process.env.STUDIO_GATE_STATE_DIR);
   const geminiDir = process.env.STUDIO_GEMINI_DIR || join(homedir(), '.gemini');
-  return join(geminiDir, 'antigravity', 'scratch', 'studio-gate-states') || join(tmpdir(), 'studio-gate-states');
+  return join(geminiDir, 'antigravity', 'scratch', 'studio-gate-states');
 }
 
-export function resolveSnapshotPath(workspaceDir) {
+function resolveSnapshotPath(workspaceDir) {
   const baseDir = resolveSnapshotBaseDir();
   ensureDir(baseDir);
   const wsHash = sha256Text(normalizePathKey(workspaceDir || process.cwd())).slice(0, 16);
   return join(baseDir, `snap-${wsHash}.json`);
 }
 
-export function captureProtectedFileMap(workspaceDir) {
+function captureProtectedFileMap(workspaceDir) {
   const root = resolve(workspaceDir || process.cwd());
   const auditDir = join(root, '.audit');
   const files = {};
@@ -80,6 +83,88 @@ export function recordTrustedProtectedSnapshot(workspaceDir) {
   };
   atomicWriteJson(snapPath, doc);
   return { snapPath, doc };
+}
+
+export function patchTrustedProtectedSnapshot(workspaceDir, updatedRels = []) {
+  if (!workspaceDir) return null;
+  const root = resolve(workspaceDir);
+  const snapPath = resolveSnapshotPath(root);
+  const saved = safeReadJson(snapPath, null);
+  if (!isPlainObject(saved) || !isPlainObject(saved.files)) {
+    return recordTrustedProtectedSnapshot(root);
+  }
+  const files = { ...saved.files };
+  for (const rawItem of Array.isArray(updatedRels) ? updatedRels : []) {
+    const s = String(rawItem || '').trim();
+    if (!s) continue;
+    const rel = isAbsolute(s) ? normRelPosix(relative(root, resolve(s))) : normRelPosix(s);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
+    if (!PROTECTED_GATE_FILE_RE.test(rel)) continue;
+    const abs = resolve(root, ...rel.split('/'));
+    if (!existsSync(abs)) {
+      delete files[rel];
+      continue;
+    }
+    try {
+      const lst = lstatSync(abs);
+      if (lst.isSymbolicLink() || !lst.isFile()) {
+        delete files[rel];
+        continue;
+      }
+      const st = statSync(abs);
+      const sha = st.size <= 4 * 1024 * 1024 ? sha256File(abs) : null;
+      files[rel] = { size: st.size, mtimeMs: Math.floor(st.mtimeMs), sha256: sha };
+    } catch {}
+  }
+  const doc = {
+    schema: 1,
+    workspaceDir: root,
+    updatedAt: Date.now(),
+    files,
+  };
+  atomicWriteJson(snapPath, doc);
+  return { snapPath, doc };
+}
+
+export function writeProtectedAuditFile(workspaceDir, absPath, data, { isJson = true } = {}) {
+  const targetAbs = resolve(absPath);
+  ensureDir(dirname(targetAbs));
+  if (isJson) atomicWriteJson(targetAbs, data);
+  else atomicWriteText(targetAbs, String(data ?? ''));
+  if (workspaceDir) {
+    try {
+      const root = resolve(workspaceDir);
+      const rel = normRelPosix(relative(root, targetAbs));
+      if (rel && !rel.startsWith('..') && !isAbsolute(rel) && PROTECTED_GATE_FILE_RE.test(rel)) {
+        patchTrustedProtectedSnapshot(root, [rel]);
+      }
+    } catch {}
+  }
+  return targetAbs;
+}
+
+export function archiveProtectedAuditFile(workspaceDir, absPath, archiveSubDir = '') {
+  if (!workspaceDir || !absPath) return { archived: false, dst: null };
+  const root = resolve(workspaceDir);
+  const srcAbs = resolve(absPath);
+  if (!existsSync(srcAbs)) return { archived: false, dst: null };
+  try {
+    const lst = lstatSync(srcAbs);
+    if (lst.isSymbolicLink() || !lst.isFile()) return { archived: false, dst: null };
+    const archDir = archiveSubDir
+      ? join(root, '.audit', 'archive', archiveSubDir)
+      : join(root, '.audit', 'archive');
+    ensureDir(archDir);
+    const dst = join(archDir, basename(srcAbs));
+    renameSync(srcAbs, dst);
+    const rel = normRelPosix(relative(root, srcAbs));
+    if (rel && !rel.startsWith('..') && !isAbsolute(rel) && PROTECTED_GATE_FILE_RE.test(rel)) {
+      patchTrustedProtectedSnapshot(root, [rel]);
+    }
+    return { archived: true, dst };
+  } catch {
+    return { archived: false, dst: null };
+  }
 }
 
 export function captureGovernanceCoreMap(workspaceDir) {
@@ -148,9 +233,22 @@ export function verifyGovernanceCoreSnapshot(workspaceDir) {
   };
 }
 
-export function resolveDesktopDir() {
+function resolveDesktopDir() {
   if (process.env.STUDIO_DESKTOP_DIR) return resolve(process.env.STUDIO_DESKTOP_DIR);
   return join(homedir(), 'Desktop');
+}
+
+function computeDesktopSessionFloorMs(state) {
+  const cands = [
+    Number(state?.cycleStartAt || 0),
+    Number(state?.firstCodeMutatedAt || 0),
+    Number(state?.deliveredToDesktopAt || 0),
+    Number(state?.lastCandidateBuildAt || 0),
+    Number(state?.lastBuildAt || 0),
+  ].filter((t) => Number.isFinite(t) && t > 0);
+  if (cands.length > 0) return Math.min(...cands);
+  const upd = Number(state?.updatedAt || 0);
+  return Number.isFinite(upd) && upd > 0 ? upd : Date.now() - 60_000;
 }
 
 export function captureDesktopExecutablesMap(desktopDir = resolveDesktopDir()) {
@@ -161,7 +259,13 @@ export function captureDesktopExecutablesMap(desktopDir = resolveDesktopDir()) {
       const lst = lstatSync(full);
       if (lst.isSymbolicLink() || !lst.isFile()) return;
       const sha = lst.size <= 256 * 1024 * 1024 ? sha256File(full) : `${lst.size}:${Math.floor(lst.mtimeMs)}`;
-      out[relKey] = { name: relKey, size: lst.size, mtimeMs: Math.floor(lst.mtimeMs), sha256: sha };
+      out[relKey] = {
+        name: relKey,
+        size: lst.size,
+        birthtimeMs: Math.floor(lst.birthtimeMs || 0),
+        mtimeMs: Math.floor(lst.mtimeMs || 0),
+        sha256: sha,
+      };
     } catch {}
   };
   let ents = [];
@@ -193,16 +297,62 @@ export function captureDesktopExecutablesMap(desktopDir = resolveDesktopDir()) {
   return out;
 }
 
+export function refreshDesktopBaseline(state, desktopDir = resolveDesktopDir()) {
+  if (!isPlainObject(state)) return false;
+  state.desktopBaselineExecutables = captureDesktopExecutablesMap(desktopDir);
+  state.desktopBaselineSchema = DESKTOP_SCANNER_VERSION;
+  state.desktopBaselineCapturedAt = Date.now();
+  return true;
+}
+
 export function ensureDesktopBaseline(state, desktopDir = resolveDesktopDir()) {
   if (!isPlainObject(state)) return false;
-  if (isPlainObject(state.desktopBaselineExecutables)) return false;
-  state.desktopBaselineExecutables = captureDesktopExecutablesMap(desktopDir);
+  const currentSchema = Number(state.desktopBaselineSchema || 0);
+  if (isPlainObject(state.desktopBaselineExecutables) && currentSchema === DESKTOP_SCANNER_VERSION) {
+    return false;
+  }
+  const current = captureDesktopExecutablesMap(desktopDir);
+  const hasExistingMap = isPlainObject(state.desktopBaselineExecutables);
+  const hasActiveWindow = [
+    state.cycleStartAt,
+    state.firstCodeMutatedAt,
+    state.deliveredToDesktopAt,
+    state.lastCandidateBuildAt,
+    state.lastBuildAt,
+  ].some((t) => Number.isFinite(Number(t)) && Number(t) > 0);
+
+  if (!hasExistingMap && !hasActiveWindow) {
+    state.desktopBaselineExecutables = current;
+  } else {
+    const floorMs = computeDesktopSessionFloorMs(state);
+    const migrated = hasExistingMap ? { ...state.desktopBaselineExecutables } : {};
+    for (const [name, cur] of Object.entries(current)) {
+      const prev = migrated[name];
+      if (prev && prev.sha256 === cur.sha256 && prev.size === cur.size) {
+        migrated[name] = cur;
+        continue;
+      }
+      if (!prev) {
+        const latestTs = Math.max(Number(cur.birthtimeMs || 0), Number(cur.mtimeMs || 0));
+        if (latestTs > 0 && latestTs < floorMs) {
+          migrated[name] = cur;
+        }
+      }
+    }
+    state.desktopBaselineExecutables = migrated;
+  }
+
+  state.desktopBaselineSchema = DESKTOP_SCANNER_VERSION;
+  state.desktopBaselineCapturedAt = Date.now();
   return true;
 }
 
 export function verifyDesktopDeliveryWhitelist(state, validReceipts = [], desktopDir = resolveDesktopDir()) {
   if (!isPlainObject(state) || !isPlainObject(state.desktopBaselineExecutables)) {
     return { ok: true, checked: false, unexpectedFiles: [] };
+  }
+  if (Number(state.desktopBaselineSchema || 0) < DESKTOP_SCANNER_VERSION) {
+    ensureDesktopBaseline(state, desktopDir);
   }
   const base = state.desktopBaselineExecutables;
   const current = captureDesktopExecutablesMap(desktopDir);
@@ -381,7 +531,8 @@ export function runAuditGarbageCollection({
     [...referencedReportPaths].some((rp) => rp === relLower || rp.endsWith(`/${fileName.toLowerCase()}`) || rp === fileName.toLowerCase());
 
   const sortedTasks = [...taskBuckets.values()].sort((a, b) => b.newestMtime - a.newestMtime);
-  const keepCount = Math.max(1, Number(keepRecentTasks) || 4);
+  const parsedKeep = Number(keepRecentTasks);
+  const keepCount = Number.isFinite(parsedKeep) ? Math.max(1, parsedKeep) : 2;
   for (let i = keepCount; i < sortedTasks.length; i++) {
     for (const f of sortedTasks[i].files) removeEntry(f.full, `.audit/${f.name}`);
   }

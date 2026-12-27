@@ -30,8 +30,7 @@ const PROD_SCRIPT_RE =
   /^scripts\/(?:install(?:-[^/]+)?|update(?:-[^/]+)?|uninstall(?:-[^/]+)?|rollback(?:-[^/]+)?|deploy(?:-[^/]+)?|release(?:-[^/]+)?|publish(?:-[^/]+)?|bootstrap(?:-[^/]+)?|sync-docs)\.[a-z0-9]+$/i;
 
 const TEST_DIR_RE = /^(?:tests?|__tests__|e2e|qa)\//i;
-const RULE_OR_SKILL_MD_RE =
-  /^(?:AGENTS|CLAUDE|GEMINI)\.md$|(?:^|\/)(?:rules|skills)\/.*\.md$|^\.agents\/skills\/.*\.md$/i;
+const RULE_OR_SKILL_MD_RE = /^(?:AGENTS|CLAUDE|GEMINI)\.md$|(?:^|\/)(?:rules|skills)\/.*\.md$/i;
 const TEST_FILE_SUFFIX_RE =
   /(?:\.(?:test|spec)\.[a-z0-9]+$|_test\.(?:mjs|cjs|js|ts|go|py|rs)$|(?:^|\/)test_[^/]+\.py$)/i;
 const TEST_SCRIPT_IN_SCRIPTS_RE =
@@ -98,6 +97,10 @@ export function classifyFileLayer(relPosix, profile = null) {
     return { layer: 'ignored', platform: null };
   }
 
+  if (rel.startsWith('.agents/')) {
+    return { layer: 'test_script', platform: classifyTestScriptPlatform(rel) };
+  }
+
   const base = segs[segs.length - 1] || '';
   if (RULE_OR_SKILL_MD_RE.test(rel)) {
     return { layer: 'product_code', platform: 'sharedCore' };
@@ -112,7 +115,6 @@ export function classifyFileLayer(relPosix, profile = null) {
   const inExtraTestDir = extraTestDirs.some((d) => rel === d || rel.startsWith(`${d}/`));
 
   if (
-    rel.startsWith('.agents/') ||
     TEST_DIR_RE.test(rel) ||
     inExtraTestDir ||
     TEST_FILE_SUFFIX_RE.test(rel) ||

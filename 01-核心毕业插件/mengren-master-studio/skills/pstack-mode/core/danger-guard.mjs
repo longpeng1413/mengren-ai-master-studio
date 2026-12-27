@@ -14,7 +14,7 @@ import {
 
 export { SHELL_EXPLICIT_WRITE_RE };
 
-export function isTauriWorkspace(dir) {
+function isTauriWorkspace(dir) {
   if (!dir || !existsSync(dir)) return false;
   return (
     existsSync(join(dir, 'src-tauri', 'tauri.conf.json')) ||
@@ -215,7 +215,7 @@ export function evaluateDangerCommand(cmd, { workspaceDir = '' } = {}) {
           blocked: true,
           rule: 'TAURI_BARE_CARGO_RELEASE',
           reason:
-            '大师工坊物理防呆护栏：Tauri 桌面项目禁止裸跑 `cargo build --release`（会漏掉嵌入式前端资源导致黑屏空壳），请改用 `npx tauri build --no-bundle` 或项目正式构建脚本',
+            '大师工坊防呆护栏：Tauri 桌面项目禁止裸跑 `cargo build --release`（会漏掉嵌入式前端资源导致黑屏空壳），请改用 `npx tauri build --no-bundle` 或项目正式构建脚本',
         };
       }
     }

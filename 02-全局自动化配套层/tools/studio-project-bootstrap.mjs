@@ -18,10 +18,13 @@ import {
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 let remoteTrustMod = null;
+let auditSnapshotMod = null;
 try {
   const modeRoot = resolveModeRoot(THIS_DIR);
   const rtPath = join(modeRoot, 'core', 'remote-trust.mjs');
   if (existsSync(rtPath)) remoteTrustMod = await import(pathToFileURL(rtPath).href);
+  const snapPath = join(modeRoot, 'core', 'audit-snapshot.mjs');
+  if (existsSync(snapPath)) auditSnapshotMod = await import(pathToFileURL(snapPath).href);
 } catch {}
 const NORMALIZED_THIS_DIR = THIS_DIR.replace(/\\/g, '/').toLowerCase();
 const IS_GEMINI_TOOLS_DIR = NORMALIZED_THIS_DIR.endsWith('/.gemini/config/tools');
@@ -1224,9 +1227,14 @@ ${(mergedSensitiveBoundaries.length ? mergedSensitiveBoundaries : ['不泄露密
             shouldArchive = true;
           }
           if (shouldArchive) {
-            const archDir = join(root, '.audit', 'archive', `legacy-receipt-upgrade-${Date.now()}`);
-            mkdirSync(archDir, { recursive: true });
-            renameSync(legacyReceiptPath, join(archDir, 'runtime-verify-full-accept.json'));
+            const subDir = `legacy-receipt-upgrade-${Date.now()}`;
+            if (typeof auditSnapshotMod?.archiveProtectedAuditFile === 'function') {
+              auditSnapshotMod.archiveProtectedAuditFile(root, legacyReceiptPath, subDir);
+            } else {
+              const archDir = join(root, '.audit', 'archive', subDir);
+              mkdirSync(archDir, { recursive: true });
+              renameSync(legacyReceiptPath, join(archDir, 'runtime-verify-full-accept.json'));
+            }
             actions.push('archived_legacy:.audit/runtime-verify-full-accept.json');
           }
         }

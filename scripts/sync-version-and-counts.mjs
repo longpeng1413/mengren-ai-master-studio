@@ -84,6 +84,32 @@ export function syncCorePluginVersion({ kitRoot = KIT_ROOT_DIR, version, prevVer
     });
   }
 
+  const coreVersionedMds = [
+    'README.md',
+    'agents/pstack-qa-monkey.md',
+    'skills/pstack-handoff/SKILL.md',
+    'skills/pstack-mode/SKILL.md',
+    'skills/pstack-verify-builder/SKILL.md',
+  ];
+  for (const subRel of coreVersionedMds) {
+    const abs = join(pluginDir, ...subRel.split('/'));
+    const raw = readTextIfExists(abs);
+    if (raw === null) continue;
+    let next = raw
+      .replace(/(^description:[^\n]*[（(])v\d+\.\d+\.\d+/m, `$1v${version}`)
+      .replace(/(^#[^\n]*·\s*)v\d+\.\d+\.\d+/m, `$1v${version}`)
+      .replace(/(演进为\s*\*\*)v\d+\.\d+\.\d+/g, `$1v${version}`)
+      .replace(/(^##\s*)v\d+\.\d+\.\d+(\s+核心机制)/m, `$1v${version}$2`);
+    if (prevVersion && prevVersion !== version) {
+      next = next.replace(new RegExp(`(?<![0-9.])v${escapeRegExp(prevVersion)}(?![0-9.])`, 'g'), `v${version}`);
+    }
+    applyIfChanged(abs, next, {
+      forceLf: true,
+      updated,
+      rel: `${PLUGIN_DIR_NAME}/mengren-master-studio/${subRel}`,
+    });
+  }
+
   return { ok: true, version, updated };
 }
 
@@ -255,6 +281,14 @@ export function syncOuterVersionAndCounts({
   if (batTxt !== null) {
     const nextBat = batTxt.replace(/(跨电脑一键安装向导\s*\()v\d+\.\d+\.\d+(\))/, `$1v${effVersion}$2`);
     applyIfChanged(batAbs, nextBat, { forceLf: false, updated, rel: batRel });
+  }
+
+  const syncMultiBatRel = '一键同步全部AI软件.bat';
+  const syncMultiBatAbs = join(root, syncMultiBatRel);
+  const syncMultiBatTxt = readTextIfExists(syncMultiBatAbs);
+  if (syncMultiBatTxt !== null) {
+    const nextMultiBat = syncMultiBatTxt.replace(/(全平台多\s*AI\s*软件一键同步向导\s*\()v\d+\.\d+\.\d+(\))/, `$1v${effVersion}$2`);
+    applyIfChanged(syncMultiBatAbs, nextMultiBat, { forceLf: false, updated, rel: syncMultiBatRel });
   }
 
   const managedDocs = [

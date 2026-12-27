@@ -9,9 +9,8 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import {
   atomicWriteJson,
   BUILT_IN_PRIVATE_DIR_NAMES,
@@ -25,7 +24,7 @@ import {
   scrubText,
   sha256File,
 } from './fs-safety.mjs';
-import { recordTrustedProtectedSnapshot } from './audit-snapshot.mjs';
+import { patchTrustedProtectedSnapshot, writeProtectedAuditFile } from './audit-snapshot.mjs';
 import { detectPlatformsFromPath, detectProjectRealPlatforms } from './surface.mjs';
 import {
   collectProjectSourceHashes,
@@ -882,11 +881,18 @@ function buildExamples(route, platforms, reqs) {
   return { positive: pos, negative: neg };
 }
 
+function resolveSnapRootFromAuditDir(auditDir) {
+  if (!auditDir) return '';
+  const abs = resolve(auditDir);
+  return basename(abs).toLowerCase() === '.audit' ? dirname(abs) : '';
+}
+
 function persistContract(auditDir, taskId, contract) {
   mkdirSync(auditDir, { recursive: true });
+  const snapRoot = resolveSnapRootFromAuditDir(auditDir);
   const jsonPath = join(auditDir, `contract-${taskId}.json`);
   const mdPath = join(auditDir, `contract-${taskId}.md`);
-  atomicWriteJson(jsonPath, contract);
+  writeProtectedAuditFile(snapRoot, jsonPath, contract, { isJson: true });
   const md = [
     `# 一页验收单：${contract.taskId} (rev ${contract.revision || 1})`,
     `- **原始需求**：${contract.plainRequest}`,
@@ -900,10 +906,7 @@ function persistContract(auditDir, taskId, contract) {
     '## 禁止行为',
     ...(contract.forbiddenActions || []).map((x) => `- ${x}`),
   ].join('\n');
-  writeFileSync(mdPath, `${md}\n`, 'utf8');
-  try {
-    recordTrustedProtectedSnapshot(dirname(auditDir));
-  } catch {}
+  writeProtectedAuditFile(snapRoot, mdPath, `${md}\n`, { isJson: false });
   return { jsonPath, mdPath };
 }
 
@@ -915,7 +918,7 @@ function supersedeVerifyPasses(dirs, taskId, nextRev, nowIso, prevHashes = []) {
     const sha = sha256File(vp);
     if (sha && !hashes.includes(sha)) hashes.push(sha);
     try {
-      atomicWriteJson(vp, {
+      writeProtectedAuditFile(resolveSnapRootFromAuditDir(d), vp, {
         ...JSON.parse(readFileSync(vp, 'utf8')),
         supersededByContractRevision: nextRev,
         supersededAt: nowIso,
@@ -1609,7 +1612,7 @@ export function saveStudioCheckpoint({
   atomicWriteJson(lc.abs, record);
   appendFileSync(hc.abs, `${JSON.stringify(record)}\n`, 'utf8');
   try {
-    recordTrustedProtectedSnapshot(root);
+    patchTrustedProtectedSnapshot(root, [lc.abs, hc.abs]);
   } catch {}
   return { latestPath: lc.abs, record };
 }

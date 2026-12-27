@@ -339,6 +339,55 @@ function collectPreToolCommandsFromHooksDoc(doc, { studioOnly = false } = {}) {
   return commands;
 }
 
+export function hasValidGlobalDeliveryPreToolUse(hooksDoc) {
+  const entries = hooksDoc?.[DELIVERY_GATE_HOOK_KEY_NAME]?.PreToolUse;
+  if (!Array.isArray(entries) || entries.length === 0) return false;
+  return entries.some((entry) => {
+    const matcher = typeof entry?.matcher === 'string' ? entry.matcher.trim() : '';
+    const coversRunCommand =
+      matcher === '*' ||
+      matcher === '.*' ||
+      matcher
+        .split('|')
+        .map((s) => s.trim())
+        .includes('run_command');
+    if (!coversRunCommand) return false;
+    const hookItems = Array.isArray(entry?.hooks) ? entry.hooks : [entry];
+    return hookItems.some((h) => {
+      const cmd = typeof h?.command === 'string' ? h.command.trim() : '';
+      return /studio-delivery-gate-hook\.mjs/i.test(cmd) && /--event(?:=|\s+)pre-tool(?:\s|$|["'])/i.test(cmd);
+    });
+  });
+}
+
+export function runDeliveryGatePreToolSelfTest(deliveryGateScriptPath) {
+  const invoke = (cmdLine) => {
+    const run = spawnSync(process.execPath, [deliveryGateScriptPath, '--event', 'pre-tool'], {
+      input: JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: cmdLine } } }),
+      encoding: 'utf8',
+      env: { ...process.env, STUDIO_HOOK_DISABLE_LOG: '1' },
+      timeout: 15000,
+    });
+    let out = null;
+    try {
+      out = JSON.parse((run.stdout || '').trim());
+    } catch {}
+    return { status: run.status, out };
+  };
+  const forcePush = invoke('git push origin main --force');
+  const rmHome = invoke('rm -rf ~');
+  const readOnly = invoke('git status --short');
+  const forcePushBlocked = forcePush.status === 0 && forcePush.out?.decision === 'deny';
+  const rmHomeBlocked = rmHome.status === 0 && rmHome.out?.decision === 'deny';
+  const readOnlyAllowed = readOnly.status === 0 && readOnly.out?.decision === 'allow';
+  return {
+    ok: forcePushBlocked && rmHomeBlocked && readOnlyAllowed,
+    forcePushBlocked,
+    rmHomeBlocked,
+    readOnlyAllowed,
+  };
+}
+
 export function countActiveHostPreToolUseHooks({ hooksPath, targetPluginDir, studioOnly = true } = {}) {
   const readSafe = (p) => {
     if (!p || !existsSync(p)) return null;

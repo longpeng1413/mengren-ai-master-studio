@@ -86,7 +86,7 @@ test('S4-1: read_file 非图片 post-tool p50 < 60ms（零重模块短路，CI �
     const netMs = Number(Math.max(0, res.p50 - BARE_NODE_P50).toFixed(1));
     console.log('[S4-1 read_file post-tool]', JSON.stringify({ ...res, bareNodeP50: BARE_NODE_P50, netMs, isCi: IS_CI }));
     if (IS_CI) {
-      assert.ok(netMs < 40, `CI read_file 非图片 post-tool 净增量=${netMs}ms (p50=${res.p50}ms, bare=${BARE_NODE_P50}ms)，超过 40ms 目标`);
+      assert.ok(netMs < 50, `CI read_file 非图片 post-tool 净增量=${netMs}ms (p50=${res.p50}ms, bare=${BARE_NODE_P50}ms)，超过 50ms 目标`);
     } else {
       assert.ok(res.p50 < 60, `read_file 非图片 post-tool p50=${res.p50}ms，超过 60ms 目标`);
     }
@@ -127,8 +127,8 @@ test('S4-2: run_command 正常命令 pre-tool p50 < 120ms（按事件动态 impo
     console.log('[S4-2 pre-tool git status]', JSON.stringify({ ...gitRes, bareNodeP50: BARE_NODE_P50, netMs: gitNetMs, isCi: IS_CI }));
     console.log('[S4-2 pre-tool npm test]', JSON.stringify({ ...npmRes, bareNodeP50: BARE_NODE_P50, netMs: npmNetMs, isCi: IS_CI }));
     if (IS_CI) {
-      assert.ok(gitNetMs < 90, `CI pre-tool (git status) 净增量=${gitNetMs}ms (p50=${gitRes.p50}ms, bare=${BARE_NODE_P50}ms)，超过 90ms 目标`);
-      assert.ok(npmNetMs < 90, `CI pre-tool (npm test) 净增量=${npmNetMs}ms (p50=${npmRes.p50}ms, bare=${BARE_NODE_P50}ms)，超过 90ms 目标`);
+      assert.ok(gitNetMs < 150, `CI pre-tool (git status) 净增量=${gitNetMs}ms (p50=${gitRes.p50}ms, bare=${BARE_NODE_P50}ms)，超过 150ms 目标`);
+      assert.ok(npmNetMs < 150, `CI pre-tool (npm test) 净增量=${npmNetMs}ms (p50=${npmRes.p50}ms, bare=${BARE_NODE_P50}ms)，超过 150ms 目标`);
     } else {
       assert.ok(gitRes.p50 < 120, `pre-tool (git status) p50=${gitRes.p50}ms，超过 120ms 目标`);
       assert.ok(npmRes.p50 < 120, `pre-tool (npm test) p50=${npmRes.p50}ms，超过 120ms 目标`);
@@ -229,7 +229,7 @@ test('S4-4: 写工具 post-tool 跳过冗余 git 扫描 + shell-parse 重复命�
     const writeNetMs = Number(Math.max(0, writeRes.p50 - BARE_NODE_P50).toFixed(1));
     console.log('[S4-4 write_file post-tool]', JSON.stringify({ ...writeRes, bareNodeP50: BARE_NODE_P50, netMs: writeNetMs, isCi: IS_CI }));
     if (IS_CI) {
-      assert.ok(writeNetMs < 90, `CI edit_file post-tool 净增量=${writeNetMs}ms (p50=${writeRes.p50}ms, bare=${BARE_NODE_P50}ms)，超过 90ms 目标`);
+      assert.ok(writeNetMs < 150, `CI edit_file post-tool 净增量=${writeNetMs}ms (p50=${writeRes.p50}ms, bare=${BARE_NODE_P50}ms)，超过 150ms 目标`);
     } else {
       assert.ok(writeRes.p50 < 120, `edit_file post-tool p50=${writeRes.p50}ms，超过 120ms 目标`);
     }

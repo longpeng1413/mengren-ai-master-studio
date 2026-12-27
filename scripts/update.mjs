@@ -56,16 +56,20 @@ async function main() {
   process.stderr.write('[update 2/2] 正在自动备份当前环境并重新部署与自检...\n');
   const resolvedHome = targetHome || flags['target-home'];
   let withRecommendedRules = false;
+  let coreOnly = false;
   if (flags['with-recommended-rules']) {
     withRecommendedRules = true;
+    coreOnly = false;
   } else if (flags['core-only']) {
     withRecommendedRules = false;
+    coreOnly = true;
   } else {
     const paths = resolveKitPaths({ kitRoot: KIT_ROOT, targetHome: resolvedHome });
     if (existsSync(paths.installStatePath)) {
       try {
         const prev = JSON.parse(readFileSync(paths.installStatePath, 'utf8'));
         withRecommendedRules = Boolean(prev?.withRecommendedRules);
+        coreOnly = prev?.coreOnly !== undefined ? Boolean(prev.coreOnly) : !withRecommendedRules;
       } catch {}
     }
   }
@@ -73,6 +77,7 @@ async function main() {
     kitRoot: KIT_ROOT,
     targetHome: resolvedHome,
     withRecommendedRules,
+    coreOnly,
     syncMultiAi: Boolean(flags['sync-multi-ai']),
     dryRun: Boolean(flags['dry-run']),
     skipTests: Boolean(flags['skip-tests']),

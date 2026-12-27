@@ -14,6 +14,31 @@ const MODE_ROOT = join(KIT_ROOT, '01-核心毕业插件', 'mengren-master-studio
 const stopMod = await import(pathToFileURL(join(MODE_ROOT, 'hooks', 'stop.mjs')).href);
 const shellParse = await import(pathToFileURL(join(MODE_ROOT, 'core', 'shell-parse.mjs')).href);
 
+const IS_CI = String(process.env.CI || '').toLowerCase() === 'true';
+
+function benchBareNode(runs = 9) {
+  const warm = spawnSync(process.execPath, ['-e', ''], { encoding: 'utf8', windowsHide: true });
+  assert.equal(warm.status, 0, `bare node warmup failed: ${warm.stderr}`);
+  const times = [];
+  for (let i = 0; i < runs; i++) {
+    const t0 = performance.now();
+    const r = spawnSync(process.execPath, ['-e', ''], { encoding: 'utf8', windowsHide: true });
+    const dt = performance.now() - t0;
+    assert.equal(r.status, 0, `bare node run ${i} failed: ${r.stderr}`);
+    times.push(dt);
+  }
+  times.sort((a, b) => a - b);
+  return {
+    p50: Number(times[Math.floor(times.length / 2)].toFixed(1)),
+    p95: Number(times[Math.min(times.length - 1, Math.floor(times.length * 0.95))].toFixed(1)),
+    min: Number(times[0].toFixed(1)),
+    max: Number(times[times.length - 1].toFixed(1)),
+  };
+}
+
+const BARE_NODE_BENCH = benchBareNode(9);
+const BARE_NODE_P50 = BARE_NODE_BENCH.p50;
+
 function benchHook(args, payload, runs = 9, envExtra = {}) {
   const input = JSON.stringify(payload);
   const env = { ...process.env, STUDIO_HOOK_DISABLE_LOG: '1', ...envExtra };
@@ -46,7 +71,7 @@ function benchHook(args, payload, runs = 9, envExtra = {}) {
   };
 }
 
-test('S4-1: read_file 非图片 post-tool p50 < 60ms（零重模块短路）', () => {
+test('S4-1: read_file 非图片 post-tool p50 < 60ms（零重模块短路，CI 按净增量核验）', () => {
   const sb = mkdtempSync(join(tmpdir(), 's4-read-'));
   try {
     const res = benchHook(
@@ -58,14 +83,19 @@ test('S4-1: read_file 非图片 post-tool p50 < 60ms（零重模块短路）', (
       9,
       { STUDIO_GATE_STATE_DIR: sb },
     );
-    console.log('[S4-1 read_file post-tool]', JSON.stringify(res));
-    assert.ok(res.p50 < 60, `read_file 非图片 post-tool p50=${res.p50}ms，超过 60ms 目标`);
+    const netMs = Number(Math.max(0, res.p50 - BARE_NODE_P50).toFixed(1));
+    console.log('[S4-1 read_file post-tool]', JSON.stringify({ ...res, bareNodeP50: BARE_NODE_P50, netMs, isCi: IS_CI }));
+    if (IS_CI) {
+      assert.ok(netMs < 40, `CI read_file 非图片 post-tool 净增量=${netMs}ms (p50=${res.p50}ms, bare=${BARE_NODE_P50}ms)，超过 40ms 目标`);
+    } else {
+      assert.ok(res.p50 < 60, `read_file 非图片 post-tool p50=${res.p50}ms，超过 60ms 目标`);
+    }
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }
 });
 
-test('S4-2: run_command 正常命令 pre-tool p50 < 120ms（按事件动态 import + 懒指纹）', () => {
+test('S4-2: run_command 正常命令 pre-tool p50 < 120ms（按事件动态 import + 懒指纹，CI 按净增量核验）', () => {
   const sb = mkdtempSync(join(tmpdir(), 's4-pre-'));
   try {
     const ws = join(sb, 'ws');
@@ -92,10 +122,17 @@ test('S4-2: run_command 正常命令 pre-tool p50 < 120ms（按事件动态 impo
       9,
       { STUDIO_GATE_STATE_DIR: stateDir },
     );
-    console.log('[S4-2 pre-tool git status]', JSON.stringify(gitRes));
-    console.log('[S4-2 pre-tool npm test]', JSON.stringify(npmRes));
-    assert.ok(gitRes.p50 < 120, `pre-tool (git status) p50=${gitRes.p50}ms，超过 120ms 目标`);
-    assert.ok(npmRes.p50 < 120, `pre-tool (npm test) p50=${npmRes.p50}ms，超过 120ms 目标`);
+    const gitNetMs = Number(Math.max(0, gitRes.p50 - BARE_NODE_P50).toFixed(1));
+    const npmNetMs = Number(Math.max(0, npmRes.p50 - BARE_NODE_P50).toFixed(1));
+    console.log('[S4-2 pre-tool git status]', JSON.stringify({ ...gitRes, bareNodeP50: BARE_NODE_P50, netMs: gitNetMs, isCi: IS_CI }));
+    console.log('[S4-2 pre-tool npm test]', JSON.stringify({ ...npmRes, bareNodeP50: BARE_NODE_P50, netMs: npmNetMs, isCi: IS_CI }));
+    if (IS_CI) {
+      assert.ok(gitNetMs < 90, `CI pre-tool (git status) 净增量=${gitNetMs}ms (p50=${gitRes.p50}ms, bare=${BARE_NODE_P50}ms)，超过 90ms 目标`);
+      assert.ok(npmNetMs < 90, `CI pre-tool (npm test) 净增量=${npmNetMs}ms (p50=${npmRes.p50}ms, bare=${BARE_NODE_P50}ms)，超过 90ms 目标`);
+    } else {
+      assert.ok(gitRes.p50 < 120, `pre-tool (git status) p50=${gitRes.p50}ms，超过 120ms 目标`);
+      assert.ok(npmRes.p50 < 120, `pre-tool (npm test) p50=${npmRes.p50}ms，超过 120ms 目标`);
+    }
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }
@@ -160,10 +197,10 @@ test('S4-3: 50MB transcript.jsonl 下 syncSubagentsFromTranscript 首次 < 500ms
     const noopMs = Number((performance.now() - t2).toFixed(1));
     assert.equal(mutated3, false);
 
-    console.log('[S4-3 50MB transcript]', JSON.stringify({ sizeMB: Number((bytes / 1024 / 1024).toFixed(1)), coldMs, incrMs, noopMs }));
-    assert.ok(coldMs < 500, `50MB transcript 首次扫描耗时 ${coldMs}ms，超过 500ms 目标`);
-    assert.ok(incrMs < 50, `50MB transcript 增量续读耗时 ${incrMs}ms，超过 50ms 目标`);
-    assert.ok(noopMs < 10, `50MB transcript 无新增时重复检查耗时 ${noopMs}ms，超过 10ms 目标`);
+    console.log('[S4-3 50MB transcript]', JSON.stringify({ sizeMB: Number((bytes / 1024 / 1024).toFixed(1)), coldMs, incrMs, noopMs, isCi: IS_CI }));
+    assert.ok(coldMs < (IS_CI ? 1500 : 500), `50MB transcript 首次扫描耗时 ${coldMs}ms，超过阈值`);
+    assert.ok(incrMs < (IS_CI ? 150 : 50), `50MB transcript 增量续读耗时 ${incrMs}ms，超过阈值`);
+    assert.ok(noopMs < (IS_CI ? 30 : 10), `50MB transcript 无新增时重复检查耗时 ${noopMs}ms，超过阈值`);
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }
@@ -189,8 +226,13 @@ test('S4-4: 写工具 post-tool 跳过冗余 git 扫描 + shell-parse 重复命�
       7,
       { STUDIO_GATE_STATE_DIR: stateDir },
     );
-    console.log('[S4-4 write_file post-tool]', JSON.stringify(writeRes));
-    assert.ok(writeRes.p50 < 120, `edit_file post-tool p50=${writeRes.p50}ms，超过 120ms 目标`);
+    const writeNetMs = Number(Math.max(0, writeRes.p50 - BARE_NODE_P50).toFixed(1));
+    console.log('[S4-4 write_file post-tool]', JSON.stringify({ ...writeRes, bareNodeP50: BARE_NODE_P50, netMs: writeNetMs, isCi: IS_CI }));
+    if (IS_CI) {
+      assert.ok(writeNetMs < 90, `CI edit_file post-tool 净增量=${writeNetMs}ms (p50=${writeRes.p50}ms, bare=${BARE_NODE_P50}ms)，超过 90ms 目标`);
+    } else {
+      assert.ok(writeRes.p50 < 120, `edit_file post-tool p50=${writeRes.p50}ms，超过 120ms 目标`);
+    }
 
     const complexCmd = 'bash -c "set -e; npm run build && git status --porcelain && echo done"';
     const first = shellParse.unwrapSubshellCommands(complexCmd);
@@ -200,8 +242,79 @@ test('S4-4: 写工具 post-tool 跳过冗余 git 扫描 + shell-parse 重复命�
       assert.deepEqual(cur, first);
     }
     const dt = Number((performance.now() - t0).toFixed(2));
-    console.log('[S4-4 shell-parse 500x cached]', JSON.stringify({ ms: dt }));
-    assert.ok(dt < 30, `500 次重复 unwrapSubshellCommands 耗时 ${dt}ms，缓存未生效`);
+    console.log('[S4-4 shell-parse 500x cached]', JSON.stringify({ ms: dt, isCi: IS_CI }));
+    assert.ok(dt < (IS_CI ? 80 : 30), `500 次重复 unwrapSubshellCommands 耗时 ${dt}ms，缓存未生效`);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S4-5: 完整套件安装将两个 PreToolUse 合并为单进程（1 进程拦截全量危险命令），core-only 保持独立插件护栏', async () => {
+  const { countActiveHostPreToolUseHooks, resolveKitPaths } = await import(
+    pathToFileURL(join(KIT_ROOT, 'scripts', 'lib', 'kit-utils.mjs')).href
+  );
+  const installScript = join(KIT_ROOT, 'scripts', 'install.mjs');
+  const sb = mkdtempSync(join(tmpdir(), 's4-pretool-single-'));
+  try {
+    const fullHome = join(sb, 'full-home');
+    mkdirSync(fullHome, { recursive: true });
+    const fullInst = spawnSync(
+      process.execPath,
+      [installScript, '--with-recommended-rules', '--yes', '--skip-tests', '--target-home', fullHome],
+      { cwd: KIT_ROOT, encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(fullInst.status, 0, `完整安装失败: ${fullInst.stderr}`);
+    const fullJson = JSON.parse(fullInst.stdout);
+    assert.equal(fullJson.preToolUseConsolidated, true, '完整安装必须启用 PreToolUse 单进程合并');
+    assert.equal(fullJson.verification?.checks?.preToolUseConsolidation?.ok, true);
+
+    const fullPaths = resolveKitPaths({ kitRoot: KIT_ROOT, targetHome: fullHome });
+    const fullCount = countActiveHostPreToolUseHooks({
+      hooksPath: fullPaths.hooksPath,
+      targetPluginDir: fullPaths.targetPluginDir,
+      studioOnly: true,
+    });
+    assert.equal(fullCount.total, 1, `完整安装宿主侧应仅注册 1 个 PreToolUse 进程，实际=${fullCount.total} (${JSON.stringify(fullCount.commands)})`);
+    assert.equal(fullCount.pluginRootCommands.length, 0, '完整安装时插件根 hooks.json 不得重复注册 PreToolUse');
+    assert.equal(fullCount.pluginNestedCommands.length, 0, '完整安装时插件嵌套 hooks/hooks.json 不得重复注册 PreToolUse');
+
+    const installedGate = join(fullPaths.toolsDir, 'studio-delivery-gate-hook.mjs');
+    for (const dangerCmd of [
+      'git push origin main --force',
+      'git push -f origin main',
+      'git push origin +main',
+      'rm -rf ~',
+      'git clean -fdx',
+      'Remove-Item -Recurse -Force C:/',
+    ]) {
+      const r = spawnSync(process.execPath, [installedGate, '--event', 'pre-tool'], {
+        input: JSON.stringify({ cwd: sb, toolCall: { name: 'run_command', args: { CommandLine: dangerCmd } } }),
+        encoding: 'utf8',
+        windowsHide: true,
+        env: { ...process.env, STUDIO_HOOK_DISABLE_LOG: '1', STUDIO_GATE_STATE_DIR: join(sb, 'st') },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      const out = JSON.parse(r.stdout.trim() || '{}');
+      assert.equal(out.decision, 'deny', `单进程 PreToolUse 必须拦截危险命令: ${dangerCmd}`);
+    }
+
+    const coreHome = join(sb, 'core-home');
+    mkdirSync(coreHome, { recursive: true });
+    const coreInst = spawnSync(
+      process.execPath,
+      [installScript, '--core-only', '--yes', '--skip-tests', '--target-home', coreHome],
+      { cwd: KIT_ROOT, encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(coreInst.status, 0, `core-only 安装失败: ${coreInst.stderr}`);
+    const coreJson = JSON.parse(coreInst.stdout);
+    assert.equal(coreJson.preToolUseConsolidated, false, 'core-only 必须保留插件独立 PreToolUse 护栏');
+    const corePaths = resolveKitPaths({ kitRoot: KIT_ROOT, targetHome: coreHome });
+    const coreCount = countActiveHostPreToolUseHooks({
+      hooksPath: corePaths.hooksPath,
+      targetPluginDir: corePaths.targetPluginDir,
+      studioOnly: true,
+    });
+    assert.ok(coreCount.pluginRootCommands.length === 1 && coreCount.pluginNestedCommands.length === 1, 'core-only 插件独立 hooks.json 必须保留');
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

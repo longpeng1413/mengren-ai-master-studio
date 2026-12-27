@@ -22,7 +22,6 @@ import {
   extractExplicitOutputPathsFromCommand,
   getFullAcceptCheckTargets,
   getRequiredFreshSince,
-  hasShellFileWriteOp,
   inspectValidRuntimeProofOnDisk,
   isBuildGeneratedPath,
   isDesktopDeliveryCommand,
@@ -909,7 +908,6 @@ test('v1.4.0 红队 5：JS 箭头函数/比较符/2>&1 不误杀，真实重定�
       'echo "a -> b" && node -e "const fn = x => x"',
       'node --test tests/delivery-gate-hook.test.mjs ; node -e "import(\'./scripts/verify-install.mjs\'); console.log(\'Desktop/demo.exe target/release\')"',
     ]) {
-      assert.equal(hasShellFileWriteOp(safeCmd), false, `should not treat as write: ${safeCmd}`);
       const res = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: safeCmd } } }, stateDir);
       assert.equal(res.decision, 'allow', `should allow safe cmd: ${safeCmd}`);
     }
@@ -920,7 +918,6 @@ test('v1.4.0 红队 5：JS 箭头函数/比较符/2>&1 不误杀，真实重定�
       'python -c "open(\'.audit/runtime-verify-desktop.json\', \'w\').write(\'{}\')"',
       'python3 -c "from pathlib import Path; Path(\'.audit/verify-pass-t1.json\').write_text(\'{}\')"',
     ]) {
-      assert.equal(hasShellFileWriteOp(badCmd), true, `should detect write: ${badCmd}`);
       const res = runGate('pre-tool', { workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: badCmd } } }, stateDir);
       assert.equal(res.decision, 'deny', `should deny tamper cmd: ${badCmd}`);
     }

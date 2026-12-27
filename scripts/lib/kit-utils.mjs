@@ -45,6 +45,32 @@ export const MANAGED_HOOK_KEYS = [HOOK_KEY_NAME, DELIVERY_GATE_HOOK_KEY_NAME];
 export const PATH_ADAPTABLE_FILES = new Set([
   'skills/pstack-audit-log/SKILL.md',
 ]);
+export const DELEGATED_PLUGIN_ROOT_HOOKS_CONTENT =
+  JSON.stringify(
+    {
+      'mengren-studio-pre-tool-guard': {
+        _delegatedTo: 'global:mengren-studio-delivery-gate',
+        PreToolUse: [],
+      },
+    },
+    null,
+    2,
+  ) + '\n';
+export const DELEGATED_PLUGIN_NESTED_HOOKS_CONTENT =
+  JSON.stringify(
+    {
+      _delegatedTo: 'global:mengren-studio-delivery-gate',
+      hooks: {
+        PreToolUse: [],
+      },
+    },
+    null,
+    2,
+  ) + '\n';
+export const DELEGATABLE_PLUGIN_HOOK_FILES = Object.freeze({
+  'hooks.json': DELEGATED_PLUGIN_ROOT_HOOKS_CONTENT,
+  'hooks/hooks.json': DELEGATED_PLUGIN_NESTED_HOOKS_CONTENT,
+});
 const PRIVATE_TERM_SALT = 'studio-privacy-v1|';
 export const PRIVATE_TERM_HASHES = Object.freeze(new Set([
   '6501d1bd09e71581d8b15350',
@@ -278,9 +304,80 @@ export function adaptInstalledPluginPaths(targetPluginDir) {
   return { adapted: adaptedFiles.length > 0, adaptedFiles };
 }
 
-export function hashInstalledPluginFile(absPath, rel, targetPluginDir) {
-  if (!PATH_ADAPTABLE_FILES.has(rel)) return sha256File(absPath);
-  return sha256Buf(Buffer.from(unadaptPluginText(readFileSync(absPath, 'utf8'), targetPluginDir), 'utf8'));
+export function consolidateInstalledPluginPreToolHooks(targetPluginDir) {
+  const consolidatedFiles = [];
+  for (const [rel, content] of Object.entries(DELEGATABLE_PLUGIN_HOOK_FILES)) {
+    const abs = join(targetPluginDir, ...rel.split('/'));
+    if (!existsSync(abs)) continue;
+    writeFileSync(abs, content, 'utf8');
+    consolidatedFiles.push(rel);
+  }
+  return { consolidated: consolidatedFiles.length > 0, consolidatedFiles };
+}
+
+function collectPreToolCommandsFromHooksDoc(doc, { studioOnly = false } = {}) {
+  const commands = [];
+  if (!doc || typeof doc !== 'object') return commands;
+  const extractList = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (Array.isArray(item?.hooks)) {
+        for (const h of item.hooks) {
+          if (typeof h?.command === 'string' && h.command.trim()) commands.push(h.command.trim());
+        }
+      } else if (typeof item?.command === 'string' && item.command.trim()) {
+        commands.push(item.command.trim());
+      }
+    }
+  };
+  for (const [key, val] of Object.entries(doc)) {
+    if (studioOnly && !key.startsWith('mengren-studio-') && key !== 'hooks') continue;
+    if (val && typeof val === 'object') {
+      extractList(val.PreToolUse);
+    }
+  }
+  return commands;
+}
+
+export function countActiveHostPreToolUseHooks({ hooksPath, targetPluginDir, studioOnly = true } = {}) {
+  const readSafe = (p) => {
+    if (!p || !existsSync(p)) return null;
+    try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; }
+  };
+  const globalCommands = collectPreToolCommandsFromHooksDoc(readSafe(hooksPath), { studioOnly });
+  const pluginRootCommands = collectPreToolCommandsFromHooksDoc(
+    readSafe(targetPluginDir ? join(targetPluginDir, 'hooks.json') : ''),
+    { studioOnly },
+  );
+  const pluginNestedCommands = collectPreToolCommandsFromHooksDoc(
+    readSafe(targetPluginDir ? join(targetPluginDir, 'hooks', 'hooks.json') : ''),
+    { studioOnly },
+  );
+  const commands = [...globalCommands, ...pluginRootCommands, ...pluginNestedCommands];
+  return {
+    total: commands.length,
+    globalCommands,
+    pluginRootCommands,
+    pluginNestedCommands,
+    commands,
+  };
+}
+
+export function hashInstalledPluginFile(absPath, rel, targetPluginDir, options = {}) {
+  if (PATH_ADAPTABLE_FILES.has(rel)) {
+    return sha256Buf(Buffer.from(unadaptPluginText(readFileSync(absPath, 'utf8'), targetPluginDir), 'utf8'));
+  }
+  if (
+    options?.preToolUseConsolidated === true &&
+    options?.srcPluginDir &&
+    Object.prototype.hasOwnProperty.call(DELEGATABLE_PLUGIN_HOOK_FILES, rel)
+  ) {
+    const actual = readFileSync(absPath, 'utf8');
+    if (actual === DELEGATABLE_PLUGIN_HOOK_FILES[rel]) {
+      return sha256File(join(options.srcPluginDir, ...rel.split('/')));
+    }
+  }
+  return sha256File(absPath);
 }
 
 export function mergeHooksJson(hooksPath, fragmentObj) {

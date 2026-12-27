@@ -66,14 +66,14 @@ node scripts/verify-install.mjs
 - `.agents/rules/studio-governance.md`（项目级承接规则与边界）
 - `.agents/skills/verify-<项目名>/SKILL.md` 与 `features/README.md`（专属验证入口与功能地图）
 - `.audit/lessons-regression-index.json`（本项目独立的历史错误经验库）
-- `.audit/agent_collab_log.md` 与 `.audit/decisions.tsv`（微信群聊剧本对话体实时监工台与 6 列常驻决策审计账本，右侧分屏实时看五岗真实对话、派单原话与门禁交锋，升级时 100% 保留既有记录）
+- `.audit/agent_collab_log.md` 与 `.audit/decisions.tsv`（微信群聊剧本对话体实时监工台与 6 列常驻决策审计账本，右侧分屏实时看五岗真实对话、派单原话与门禁交锋，升级时完整保留既有记录）
 - `.git/info/exclude` 写入 `.audit/`（防止本地审计账本污染 Git 仓库，且不改动原 `.gitignore`）
 - 若项目原本无 `AGENTS.md`，自动生成兼容 Antigravity / Codex / Claude Code 的通用 `AGENTS.md`。
 
 > **零侵入保证**：以上过程不修改项目一行原有业务代码、不改版本号、不碰 `private/` / `private-signing/` / `secrets/` 等敏感目录。
 
 ### 2. 全盘项目一键体检与深度无损升级（v1.7.0 新增）
-如果电脑上已有多个旧项目需要盘点基线是否滞后、是否缺少全功能检测机器人、是否存在旧版可疑回执，或需要批量无损升级至最新基线（100% 保留手写规则与私密边界、零触碰 `private/` 与链接），可以运行：
+如果电脑上已有多个旧项目需要盘点基线是否滞后、是否缺少全功能检测机器人、是否存在旧版可疑回执，或需要批量无损升级至最新基线（完整保留手写规则与私密边界、零触碰 `private/` 与链接），可以运行：
 
 ```bash
 # 1. 只读全盘体检（不写盘，区分活跃源码仓 / 纯文档仓 / 快照外壳）
@@ -104,7 +104,7 @@ node scripts/bootstrap-batch.mjs "D:\Projects"
 
 ## 四、一键同步到 Claude Code / Codex / Cursor / DeepSeek / Kimi / Trae / WorkBuddy / Copilot（v1.2.0 新增）
 
-从 `v1.2.0` 起，本套件自带**一份源码、多软件一键安装器**（`scripts/install-universal.mjs` 与 `一键同步全部AI软件.bat`），在**绝对不覆盖用户原有规则、技能和 Hooks** 的前提下，按各软件原生规范精准增量挂载：
+从 `v1.2.0` 起，本套件自带**一份源码、多软件一键安装器**（`scripts/install-universal.mjs` 与 `一键同步全部AI软件.bat`），在**不覆盖用户原有规则、技能和 Hooks** 的前提下，按各软件原生规范精准增量挂载：
 
 | 工具 | 接入方式 | 实际共享的能力 | 安全保障 |
 | :--- | :--- | :--- | :--- |

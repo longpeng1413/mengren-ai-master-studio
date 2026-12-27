@@ -285,10 +285,11 @@ function trimLogFileIfOversized(filePath, maxBytes, keepHeader, dryRun) {
 export function runAuditGarbageCollection({
   workspaceDir,
   retentionDays = 7,
-  keepRecentTasks = 8,
-  maxArchives = 3,
-  maxLogBytes = 256 * 1024,
-  maxTotalBytes = 1024 * 1024,
+  keepRecentTasks = 4,
+  keepOrphanReceiptReports = 1,
+  maxArchives = 2,
+  maxLogBytes = 128 * 1024,
+  maxTotalBytes = 768 * 1024,
   includeRework = false,
   dryRun = false,
 } = {}) {
@@ -314,7 +315,7 @@ export function runAuditGarbageCollection({
   };
 
   const TASK_ARTIFACT_RE =
-    /^(?:contract|verify-pass|verify-latest|verify-unexecuted|debug-verify|first-failure|first-requirement-failure|first-entrypoint-failure|entrypoint-evidence|requirement-evidence|delivery-qualified|interaction-ledger|frozen-candidate|premise-check|gap-report|rework-feedback)-(.+?)\.(?:json|jsonl|md)$/i;
+    /^(?:contract|verify-pass|verify-latest|verify-unexecuted|debug-verify|first-failure|first-requirement-failure|first-entrypoint-failure|entrypoint-evidence|requirement-evidence|requirement-bindings|qa-report|delivery-qualified|interaction-ledger|frozen-candidate|premise-check|gap-report|rework-feedback)-(.+?)\.(?:json|jsonl|md)$/i;
 
   const taskBuckets = new Map();
   let topEntries = [];
@@ -344,8 +345,11 @@ export function runAuditGarbageCollection({
     }
   }
 
+  const isReferencedReport = (fileName, relLower) =>
+    [...referencedReportPaths].some((rp) => rp === relLower || rp.endsWith(`/${fileName.toLowerCase()}`) || rp === fileName.toLowerCase());
+
   const sortedTasks = [...taskBuckets.values()].sort((a, b) => b.newestMtime - a.newestMtime);
-  const keepCount = Math.max(1, Number(keepRecentTasks) || 8);
+  const keepCount = Math.max(1, Number(keepRecentTasks) || 4);
   for (let i = keepCount; i < sortedTasks.length; i++) {
     for (const f of sortedTasks[i].files) removeEntry(f.full, `.audit/${f.name}`);
   }
@@ -356,6 +360,7 @@ export function runAuditGarbageCollection({
   }
 
   const rrDir = join(auditDir, 'receipt-reports');
+  const remainingOrphanRr = [];
   if (existsSync(rrDir)) {
     try {
       const rrFiles = readdirSync(rrDir, { withFileTypes: true })
@@ -365,11 +370,33 @@ export function runAuditGarbageCollection({
           return { name: e.name, full, rel: `.audit/receipt-reports/${e.name}`.toLowerCase(), mtimeMs: statSync(full).mtimeMs };
         })
         .sort((a, b) => b.mtimeMs - a.mtimeMs);
-      for (let i = 0; i < rrFiles.length; i++) {
-        const f = rrFiles[i];
-        const isRef = [...referencedReportPaths].some((rp) => rp.endsWith(f.name.toLowerCase()) || rp === f.rel);
-        if (!isRef && (i >= 10 || f.mtimeMs < cutoffMs)) {
+      let orphanSeen = 0;
+      const keepOrphans = Math.max(0, Number(keepOrphanReceiptReports) || 0);
+      for (const f of rrFiles) {
+        if (isReferencedReport(f.name, f.rel)) continue;
+        orphanSeen += 1;
+        if (orphanSeen > keepOrphans || f.mtimeMs < cutoffMs) {
           removeEntry(f.full, `.audit/receipt-reports/${f.name}`);
+        } else {
+          remainingOrphanRr.push(f);
+        }
+      }
+    } catch {}
+  }
+
+  const evDir = join(auditDir, 'evidence');
+  if (existsSync(evDir)) {
+    try {
+      const evFiles = readdirSync(evDir, { withFileTypes: true })
+        .filter((e) => e.isFile())
+        .map((e) => {
+          const full = join(evDir, e.name);
+          return { name: e.name, full, rel: `.audit/evidence/${e.name}`.toLowerCase(), mtimeMs: statSync(full).mtimeMs };
+        });
+      for (const f of evFiles) {
+        if (isReferencedReport(f.name, f.rel)) continue;
+        if (/^(?:tmp[-_]|temp[-_])|partial/i.test(f.name) || f.mtimeMs < cutoffMs) {
+          removeEntry(f.full, `.audit/evidence/${f.name}`);
         }
       }
     } catch {}
@@ -384,7 +411,7 @@ export function runAuditGarbageCollection({
           return { name: e.name, full, mtimeMs: statSync(full).mtimeMs };
         })
         .sort((a, b) => b.mtimeMs - a.mtimeMs);
-      for (let i = Math.max(1, Number(maxArchives) || 3); i < archEnts.length; i++) {
+      for (let i = Math.max(1, Number(maxArchives) || 2); i < archEnts.length; i++) {
         removeEntry(archEnts[i].full, `.audit/archive/${archEnts[i].name}`);
       }
     } catch {}
@@ -407,6 +434,10 @@ export function runAuditGarbageCollection({
 
   const budgetBytes = Number(maxTotalBytes);
   if (!dryRun && Number.isFinite(budgetBytes) && budgetBytes > 0 && measureDirBytes(auditDir) > budgetBytes) {
+    for (const f of remainingOrphanRr) {
+      if (measureDirBytes(auditDir) <= budgetBytes) break;
+      if (existsSync(f.full)) removeEntry(f.full, `.audit/receipt-reports/${f.name}`);
+    }
     const keptLimit = Math.min(keepCount, sortedTasks.length);
     for (let i = keptLimit - 1; i >= 1; i--) {
       if (measureDirBytes(auditDir) <= budgetBytes) break;
@@ -414,6 +445,54 @@ export function runAuditGarbageCollection({
         if (existsSync(f.full)) removeEntry(f.full, `.audit/${f.name}`);
       }
     }
+    if (measureDirBytes(auditDir) > budgetBytes) {
+      const tightLogCap = Math.min(maxLogBytes, 64 * 1024);
+      for (const [relName, keepHeader] of [
+        ['agent_collab_log.md', false],
+        ['decisions.tsv', true],
+      ]) {
+        if (measureDirBytes(auditDir) <= budgetBytes) break;
+        const t = trimLogFileIfOversized(join(auditDir, relName), tightLogCap, keepHeader, false);
+        if (t) trimmed.push({ file: `.audit/${relName}`, beforeBytes: t.beforeBytes, afterBytes: t.afterBytes });
+      }
+    }
+    if (measureDirBytes(auditDir) > budgetBytes) {
+      const KEEP_CORE_TOP_FILES = new Set([
+        'decisions.tsv',
+        'agent_collab_log.md',
+        'lessons.jsonl',
+        'lessons-regression-index.json',
+        'handoff-latest.md',
+        'gate-circuit-breaker.json',
+        'circuit-breaker.json',
+        'blocker-report.json',
+        'frozen-candidate.json',
+      ]);
+      const expendable = [];
+      for (const ent of topEntries) {
+        if (!ent.isFile()) continue;
+        const lower = ent.name.toLowerCase();
+        if (KEEP_CORE_TOP_FILES.has(lower)) continue;
+        if (/^runtime-verify-.+\.json$/i.test(ent.name)) continue;
+        if (TASK_ARTIFACT_RE.test(ent.name)) continue;
+        const full = join(auditDir, ent.name);
+        if (!existsSync(full)) continue;
+        if (PROTECTED_GATE_FILE_RE.test(`.audit/${ent.name}`)) continue;
+        try {
+          const st = statSync(full);
+          expendable.push({ name: ent.name, full, mtimeMs: st.mtimeMs });
+        } catch {}
+      }
+      expendable.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      for (const f of expendable) {
+        if (measureDirBytes(auditDir) <= budgetBytes) break;
+        removeEntry(f.full, `.audit/${f.name}`);
+      }
+    }
+  }
+
+  if (!dryRun && (removed.length > 0 || trimmed.length > 0)) {
+    try { recordTrustedProtectedSnapshot(root); } catch {}
   }
 
   const afterBytes = dryRun ? beforeBytes : measureDirBytes(auditDir);

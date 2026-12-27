@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   APPROVED_MANIFEST_NAME,
@@ -12,21 +12,13 @@ import {
   sha256File,
   walkOfficialFiles,
 } from './lib/kit-utils.mjs';
+import { syncCorePluginVersion, syncOuterVersionAndCounts } from './sync-version-and-counts.mjs';
 
 const PACKAGE_SUMS_NAME = 'PACKAGE-SHA256SUMS.txt';
 const ENGINE_REL = 'skills/pstack-mode/scripts/studio-engine.mjs';
 
 function writeLf(path, text) {
   writeFileSync(path, text.replace(/\r\n/g, '\n'), 'utf8');
-}
-
-function stampPluginVersion(pluginDir, version) {
-  const p = join(pluginDir, 'plugin.json');
-  const doc = JSON.parse(readFileSync(p, 'utf8'));
-  if (doc.version === version) return false;
-  doc.version = version;
-  writeLf(p, JSON.stringify(doc, null, 2) + '\n');
-  return true;
 }
 
 function countOfficialTests(pluginDir) {
@@ -47,46 +39,67 @@ function countOfficialTests(pluginDir) {
   return tests;
 }
 
-function listPackageFiles() {
+function walkTrackableFallback(dir, base = dir, out = []) {
+  for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (ent.name === '.git' || ent.name === '.audit' || ent.name === '.agents' || ent.name === 'node_modules') continue;
+    if (ent.isSymbolicLink()) continue;
+    const full = join(dir, ent.name);
+    if (ent.isDirectory()) walkTrackableFallback(full, base, out);
+    else if (ent.isFile()) out.push(relative(base, full).replace(/\\/g, '/'));
+  }
+  return out;
+}
+
+function listPackageFiles(kitRoot = KIT_ROOT_DIR) {
+  const root = resolve(kitRoot);
   const run = spawnSync('git', ['-c', 'core.quotepath=false', 'ls-files', '-co', '--exclude-standard'], {
-    cwd: KIT_ROOT_DIR,
+    cwd: root,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   });
-  if (run.status !== 0) throw new Error(`GIT_LS_FILES_FAILED:${run.stderr}`);
-  return run.stdout
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .filter((rel) => rel !== `${MANIFEST_DIR_NAME}/${PACKAGE_SUMS_NAME}` && existsSync(join(KIT_ROOT_DIR, rel)))
+  const rawList =
+    run.status === 0
+      ? run.stdout
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : walkTrackableFallback(root);
+  return rawList
+    .filter((rel) => rel !== `${MANIFEST_DIR_NAME}/${PACKAGE_SUMS_NAME}` && existsSync(join(root, rel)))
     .sort();
 }
 
-export function writePackageSums(baseline) {
-  const files = listPackageFiles();
+export function writePackageSums(baseline, kitRoot = KIT_ROOT_DIR) {
+  const root = resolve(kitRoot);
+  const files = listPackageFiles(root);
   const lines = [
     `# mengren-ai-master-studio package SHA-256 (v${baseline.version} / core ${baseline.shortId})`,
     `# Core Plugin Tree SHA-256: ${baseline.pluginTreeSha256}`,
     `# Core Engine SHA-256: ${baseline.engineSha256}`,
     `# Total Tracked Files (excluding self): ${files.length}`,
     '',
-    ...files.map((rel) => `${sha256File(join(KIT_ROOT_DIR, rel))}  ${rel}`),
+    ...files.map((rel) => `${sha256File(join(root, rel))}  ${rel}`),
     '',
   ];
-  writeLf(join(KIT_ROOT_DIR, MANIFEST_DIR_NAME, PACKAGE_SUMS_NAME), lines.join('\n'));
+  writeLf(join(root, MANIFEST_DIR_NAME, PACKAGE_SUMS_NAME), lines.join('\n'));
   return files.length;
 }
 
-export function rebaseline({ countTests = true, packageOnly = false } = {}) {
-  const manifestDir = join(KIT_ROOT_DIR, MANIFEST_DIR_NAME);
+export function rebaseline({ kitRoot = KIT_ROOT_DIR, countTests = true, packageOnly = false, syncRefs = true } = {}) {
+  const root = resolve(kitRoot);
+  const manifestDir = join(root, MANIFEST_DIR_NAME);
   const manifestPath = join(manifestDir, APPROVED_MANIFEST_NAME);
-  const pkg = JSON.parse(readFileSync(join(KIT_ROOT_DIR, 'package.json'), 'utf8'));
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const prev = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : {};
   if (packageOnly) {
-    return { baseline: prev, packageFiles: writePackageSums(prev) };
+    return { baseline: prev, packageFiles: writePackageSums(prev, root) };
   }
-  const pluginDir = join(KIT_ROOT_DIR, PLUGIN_DIR_NAME, 'mengren-master-studio');
-  stampPluginVersion(pluginDir, pkg.version);
+  const pluginDir = join(root, PLUGIN_DIR_NAME, 'mengren-master-studio');
+  const coreSync = syncCorePluginVersion({
+    kitRoot: root,
+    version: pkg.version,
+    prevVersion: prev.version || '',
+  });
   const files = walkOfficialFiles(pluginDir, pluginDir, {}, true);
   const pluginTreeSha256 = computeTreeSha(files);
   const baseline = {
@@ -116,12 +129,43 @@ export function rebaseline({ countTests = true, packageOnly = false } = {}) {
       rmSync(join(manifestDir, name), { force: true });
     }
   }
-  return { baseline, packageFiles: writePackageSums(baseline) };
+  let syncedRefs = null;
+  if (syncRefs) {
+    syncedRefs = syncOuterVersionAndCounts({
+      kitRoot: root,
+      version: baseline.version,
+      prevVersion: prev.version || '',
+      shortId: baseline.shortId,
+      prevShortId: prev.shortId || '',
+      pluginTreeSha256: baseline.pluginTreeSha256,
+      prevTreeSha: prev.pluginTreeSha256 || '',
+      engineSha256: baseline.engineSha256,
+      prevEngineSha: prev.engineSha256 || '',
+      fileCount: baseline.fileCount,
+      officialTestCount: baseline.officialTestCount,
+    });
+  }
+  return { baseline, coreSync, syncedRefs, packageFiles: writePackageSums(baseline, root) };
 }
 
 if (isMainEntry(import.meta.url)) {
   const argv = process.argv.slice(2);
-  const res = rebaseline({ countTests: !argv.includes('--skip-test-count'), packageOnly: argv.includes('--package-only') });
+  const res = rebaseline({
+    countTests: !argv.includes('--skip-test-count'),
+    packageOnly: argv.includes('--package-only'),
+    syncRefs: !argv.includes('--no-sync-refs'),
+  });
   const { files, ...summary } = res.baseline;
-  process.stdout.write(JSON.stringify({ ...summary, packageFiles: res.packageFiles }, null, 2) + '\n');
+  process.stdout.write(
+    JSON.stringify(
+      {
+        ...summary,
+        packageFiles: res.packageFiles,
+        coreSynced: res.coreSync?.updated || [],
+        refsSynced: res.syncedRefs?.updated || [],
+      },
+      null,
+      2,
+    ) + '\n',
+  );
 }

@@ -403,6 +403,7 @@ function snapshotCustomFields(profile) {
     releaseBoundaries: Array.isArray(profile?.releaseBoundaries) ? [...profile.releaseBoundaries] : [],
     excludedSensitivePaths: Array.isArray(profile?.excludedSensitivePaths) ? [...profile.excludedSensitivePaths] : [],
     allowedIgnoredTests: Array.isArray(profile?.allowedIgnoredTests) ? [...profile.allowedIgnoredTests] : [],
+    profiles: Array.isArray(profile?.profiles) ? [...profile.profiles] : [],
   };
 }
 
@@ -413,7 +414,7 @@ function serializePreservedItem(item) {
 
 function verifyCustomFieldPreservation(before, afterProfile) {
   const missing = [];
-  for (const field of ['sensitiveBoundaries', 'releaseBoundaries', 'excludedSensitivePaths', 'allowedIgnoredTests']) {
+  for (const field of ['sensitiveBoundaries', 'releaseBoundaries', 'excludedSensitivePaths', 'allowedIgnoredTests', 'profiles']) {
     const beforeArr = Array.isArray(before[field]) ? before[field] : [];
     const afterArr = Array.isArray(afterProfile?.[field]) ? afterProfile[field] : [];
     const beforeKeys = new Set(beforeArr.map(serializePreservedItem));
@@ -619,6 +620,7 @@ export async function auditAndUpgradeProjects({
           excludedSensitivePaths: 0,
           allowedIgnoredTests: 0,
         },
+        profiles: [],
         suspiciousReceipts: [],
         upgraded: false,
         upgradeResult: null,
@@ -645,6 +647,7 @@ export async function auditAndUpgradeProjects({
       techStack: mergeUniqueStrings(beforeProfile?.techStack, info.techStack),
       platforms: mergeUniqueStrings(beforeProfile?.platforms, info.platforms),
       robotReadiness: summarizeRobotReadiness(rawReadiness),
+      profiles: Array.isArray(beforeProfile?.profiles) ? [...beforeProfile.profiles] : [],
       preservedCustomFields: countPreservedCustomFields(beforeProfile),
       suspiciousReceipts,
       upgraded: false,
@@ -665,6 +668,7 @@ export async function auditAndUpgradeProjects({
         record.techStack = Array.isArray(afterProfile?.techStack) ? afterProfile.techStack : record.techStack;
         record.platforms = Array.isArray(afterProfile?.platforms) ? afterProfile.platforms : record.platforms;
         record.robotReadiness = summarizeRobotReadiness(verifyRes.robotReadiness);
+        record.profiles = Array.isArray(afterProfile?.profiles) ? [...afterProfile.profiles] : [];
         record.preservedCustomFields = countPreservedCustomFields(afterProfile);
         record.upgraded = upgradeOk;
         record.upgradeResult = {

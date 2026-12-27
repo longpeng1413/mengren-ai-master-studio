@@ -996,7 +996,7 @@ function stripFrontmatter(md) {
   return md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, '').trim();
 }
 
-function buildWebPromptMarkdown({ coreRules, agents, skillSections, title, introLines }) {
+function buildWebPromptMarkdown({ coreRules, agents, skillSections, title, introLines, version = PLUGIN_VERSION }) {
   return [
     `# ${title}`,
     '',
@@ -1008,10 +1008,10 @@ function buildWebPromptMarkdown({ coreRules, agents, skillSections, title, intro
     '',
     '---',
     '',
-    `## 六位一体实名播报、v${PLUGIN_VERSION} 信任根架构与异常即红灯铁律`,
+    `## 六位一体实名播报、v${version} 信任根架构与异常即红灯铁律`,
     '',
     '- 每次跨岗执行须实名标注「总管统筹 / 架构·研发·洁癖·质检专家回报 / 确定性引擎落盘」。',
-    `- 遵循 v${PLUGIN_VERSION} 信任根架构（本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审）与 Quick/Release 双轨制：通用内核零垂类词、按项目能力自适应、三层指纹隔离、连败早停与合法阻塞直通车（\`studio-engine.mjs report-blocker\`），严禁打补丁式修复。`,
+    `- 遵循 v${version} 信任根架构（本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审）与 Quick/Release 双轨制：通用内核零垂类词、按项目能力自适应、三层指纹隔离、连败早停与合法阻塞直通车（\`studio-engine.mjs report-blocker\`），严禁打补丁式修复。`,
     '- 任何报错、强杀、超时、探针失败或校验缺失立即判定红灯，严禁瞒报或把未验证当通过。',
     '- 质检报告优先接入内置 `studio-probes`，并强制附带反假绿自证四栏（探针活性 + 最差 Top 3 极值 + 前置命中率 + GUI 真窗像素截图/零乱码文本审计），经 `studio-engine.mjs audit-qa-report` / `audit-verify-skill` 机械拦截假绿并签发 `schema: 5` 视觉防伪回执；总管转报 PASS 前须完成门禁 9 `read_file` 视觉目检与二次独立核验，放水事故一律双单连坐硬化。',
     '',
@@ -1026,8 +1026,9 @@ function buildWebPromptMarkdown({ coreRules, agents, skillSections, title, intro
   ].join('\n');
 }
 
-export function exportWebPromptBundle({ sourceRoot = BUNDLED_PLUGIN_SOURCE, outPath, outDir } = {}) {
+export function exportWebPromptBundle({ sourceRoot = BUNDLED_PLUGIN_SOURCE, outPath, outDir, version } = {}) {
   const pkgMeta = readJsonOrEmpty(join(sourceRoot, 'plugin.json'));
+  const resolvedVersion = String(version || pkgMeta.version || PLUGIN_VERSION);
   const coreRules = readFileSync(join(sourceRoot, 'rules', 'AGENTS.md'), 'utf8').trim();
   const agents = listSourceAgents(sourceRoot).map((file) =>
     stripFrontmatter(readFileSync(join(sourceRoot, 'agents', file), 'utf8')),
@@ -1048,6 +1049,7 @@ export function exportWebPromptBundle({ sourceRoot = BUNDLED_PLUGIN_SOURCE, outP
     coreRules,
     agents,
     skillSections,
+    version: resolvedVersion,
     title: `${pkgMeta.displayName || '猛人大师研发工坊'} · 通用网页/桌面版系统指令`,
     introLines: [
       '适用平台：ChatGPT（Projects / Custom GPT）、Claude.ai（Projects）、DeepSeek、Kimi、豆包等网页版或桌面聊天 AI。',
@@ -1060,6 +1062,7 @@ export function exportWebPromptBundle({ sourceRoot = BUNDLED_PLUGIN_SOURCE, outP
     coreRules,
     agents,
     skillSections: skillSections.slice(0, 4),
+    version: resolvedVersion,
     title: '猛人大师研发工坊 · DeepSeek 专属系统指令',
     introLines: [
       '适用平台：DeepSeek 网页版 / DeepSeek App / DeepSeek Harness 对话预设。',
@@ -1071,6 +1074,7 @@ export function exportWebPromptBundle({ sourceRoot = BUNDLED_PLUGIN_SOURCE, outP
     coreRules,
     agents,
     skillSections,
+    version: resolvedVersion,
     title: '猛人大师研发工坊 · Kimi 专属系统指令',
     introLines: [
       '适用平台：Kimi 网页版 / Kimi Desktop（Kimi Work）/ Kimi+ 自定义助手。',

@@ -112,7 +112,7 @@ export const {
   evaluatePostToolGate, evaluatePreToolGate, evaluateSeparationOfPowers, evaluateSeparationOfPowersCore,
   evaluateStopGate, evaluateStructuredBlockerPassThrough, extractEarlyStopIdentity,
   extractExplicitOutputPathsFromCommand, formatCollabBody, formatCollabMessageBlock, formatHostOutput, formatRoleDisplay,
-  getFullAcceptCheckTargets, getRequiredFreshSince, hasShellFileWriteOp, inspectValidRuntimeProofOnDisk,
+  getFullAcceptCheckTargets, getRequiredFreshSince, inspectValidRuntimeProofOnDisk,
   isBuildGeneratedPath, isDesktopDeliveryCommand, isExcludedOrPrivatePath, isLiveInstallOrDeployCommand,
   isParentSessionFromTranscript, isSubagentFromTranscript, isZeroDiffVerifiedReleaseEligible, loadGateState,
   normalizeSubagentRole, parseGateArgs, readCircuitBreakerStatus, reconcileCircuitBreaker, reconcileCrossSessionState,

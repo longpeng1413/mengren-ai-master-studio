@@ -6,6 +6,8 @@ import { deflateSync } from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   computeTreeSha,
+  countActiveHostPreToolUseHooks,
+  DELEGATABLE_PLUGIN_HOOK_FILES,
   DELIVERY_GATE_HOOK_KEY_NAME,
   EXPECTED_ENGINE_SHA,
   EXPECTED_OFFICIAL_TEST_COUNT,
@@ -109,11 +111,23 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     };
   }
 
+  let installState = null;
+  if (existsSync(paths.installStatePath)) {
+    try { installState = JSON.parse(readFileSync(paths.installStatePath, 'utf8')); } catch {}
+  }
+  const preToolUseConsolidated = Boolean(installState?.preToolUseConsolidated);
+
   const approved = loadApprovedManifest(paths.srcManifestPath);
   const installedFiles = walkOfficialFiles(paths.targetPluginDir, paths.targetPluginDir, {}, true);
-  for (const rel of PATH_ADAPTABLE_FILES) {
+  const hashOpts = { srcPluginDir: paths.srcPluginDir, preToolUseConsolidated };
+  for (const rel of [...PATH_ADAPTABLE_FILES, ...Object.keys(DELEGATABLE_PLUGIN_HOOK_FILES)]) {
     if (installedFiles[rel]) {
-      installedFiles[rel] = hashInstalledPluginFile(join(paths.targetPluginDir, ...rel.split('/')), rel, paths.targetPluginDir);
+      installedFiles[rel] = hashInstalledPluginFile(
+        join(paths.targetPluginDir, ...rel.split('/')),
+        rel,
+        paths.targetPluginDir,
+        hashOpts,
+      );
     }
   }
   const fileCount = Object.keys(installedFiles).length;
@@ -144,11 +158,28 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   let nestedHookPortable = false;
   try {
     const nestedObj = JSON.parse(readFileSync(nestedHooksPath, 'utf8'));
-    const cmd = nestedObj?.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command || '';
-    nestedHookPortable = cmd.includes('${CLAUDE_PLUGIN_ROOT}') && cmd.includes('studio-pre-tool-guard.mjs');
+    if (preToolUseConsolidated) {
+      nestedHookPortable =
+        nestedObj?._delegatedTo === 'global:mengren-studio-delivery-gate' &&
+        Array.isArray(nestedObj?.hooks?.PreToolUse) &&
+        nestedObj.hooks.PreToolUse.length === 0;
+    } else {
+      const cmd = nestedObj?.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command || '';
+      nestedHookPortable = cmd.includes('${CLAUDE_PLUGIN_ROOT}') && cmd.includes('studio-pre-tool-guard.mjs');
+    }
   } catch {}
   if (!nestedHookPortable) {
     errors.push('NESTED_HOOKS_JSON_NOT_PORTABLE');
+  }
+
+  const preToolCountInfo = countActiveHostPreToolUseHooks({
+    hooksPath: paths.hooksPath,
+    targetPluginDir: paths.targetPluginDir,
+    studioOnly: true,
+  });
+  const preToolConsolidationOk = preToolUseConsolidated ? preToolCountInfo.total === 1 : preToolCountInfo.total >= 1;
+  if (!preToolConsolidationOk) {
+    errors.push(`PRE_TOOL_USE_CONSOLIDATION_MISMATCH:expected=${preToolUseConsolidated ? 1 : '>=1'},actual=${preToolCountInfo.total}`);
   }
 
   checks.pluginIntegrity = {
@@ -158,6 +189,16 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     engineSha256: engineSha,
     matchedCoreFiles,
     nestedHookPortable,
+    preToolUseConsolidated,
+    activeStudioPreToolUseCount: preToolCountInfo.total,
+  };
+  checks.preToolUseConsolidation = {
+    ok: preToolConsolidationOk,
+    consolidated: preToolUseConsolidated,
+    studioPreToolCount: preToolCountInfo.total,
+    globalCommands: preToolCountInfo.globalCommands,
+    pluginRootCommands: preToolCountInfo.pluginRootCommands,
+    pluginNestedCommands: preToolCountInfo.pluginNestedCommands,
   };
 
   const guardRes = runGuardSelfTest(guardPath);

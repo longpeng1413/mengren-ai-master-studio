@@ -26,6 +26,8 @@
     "upgrade:projects": "node scripts/audit-projects.mjs --upgrade",
     "sync:docs": "node scripts/sync-docs-manual.mjs",
     "check:docs": "node scripts/sync-docs-manual.mjs --check",
+    "sync:version": "node scripts/sync-version-and-counts.mjs",
+    "rebaseline": "node scripts/rebaseline.mjs",
     "test": "node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs tests/delivery-gate-hook.test.mjs tests/bootstrap-native-workspace.test.mjs tests/audit-projects.test.mjs tests/collab-audit-ledger.test.mjs tests/anti-fake-green-v4.test.mjs tests/stage1-p0-security.test.mjs tests/stage2-trust-root.test.mjs tests/stage3-low-false-positive-and-profiles.test.mjs tests/stage5-simplification-and-gc.test.mjs && node --test --test-reporter=tap tests/stage4-performance.test.mjs"
   },
   "repository": {

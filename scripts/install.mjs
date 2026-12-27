@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
 import {
   adaptInstalledPluginPaths,
+  consolidateInstalledPluginPreToolHooks,
   EXPECTED_PLUGIN_FILE_COUNT,
   HOOK_KEY_NAME,
   isCliArgError,
@@ -163,6 +164,7 @@ export async function runInstall(options = {}) {
     kitRoot = KIT_ROOT,
     targetHome,
     withRecommendedRules = false,
+    coreOnly = false,
     syncMultiAi = false,
     dryRun = false,
     skipTests = false,
@@ -251,6 +253,11 @@ export async function runInstall(options = {}) {
     const hookFragment = JSON.parse(readFileSync(join(paths.srcGlobalDir, 'hooks.fragment.json'), 'utf8'));
     const hooksMergeRes = mergeHooksJson(paths.hooksPath, hookFragment);
 
+    let preToolUseConsolidation = { consolidated: false, consolidatedFiles: [] };
+    if (!coreOnly && hookFragment?.['mengren-studio-delivery-gate']?.PreToolUse?.length) {
+      preToolUseConsolidation = consolidateInstalledPluginPreToolHooks(paths.targetPluginDir);
+    }
+
     const sealKeyPath = join(paths.geminiConfigDir, '.studio-seal.key');
     if (!existsSync(sealKeyPath)) {
       const { randomBytes } = await import('node:crypto');
@@ -305,6 +312,8 @@ export async function runInstall(options = {}) {
       pristineBackupDir,
       hookKey: HOOK_KEY_NAME,
       managedHookKeys: MANAGED_HOOK_KEYS,
+      coreOnly: Boolean(coreOnly),
+      preToolUseConsolidated: Boolean(preToolUseConsolidation.consolidated),
       withRecommendedRules,
       installedOptionalRules: mergedOptionalRules,
       geminiMdAction: effectiveGeminiMdAction,
@@ -342,6 +351,9 @@ export async function runInstall(options = {}) {
       pathAdapted: adaptRes.adapted,
       adaptedFiles: adaptRes.adaptedFiles,
       hooksMerge: hooksMergeRes,
+      coreOnly: Boolean(coreOnly),
+      preToolUseConsolidated: Boolean(preToolUseConsolidation.consolidated),
+      preToolUseConsolidatedFiles: preToolUseConsolidation.consolidatedFiles,
       withRecommendedRules,
       installedOptionalRules,
       geminiMdAction,
@@ -416,6 +428,7 @@ async function main() {
     kitRoot: KIT_ROOT,
     targetHome: targetHome || flags['target-home'],
     withRecommendedRules,
+    coreOnly: Boolean(flags['core-only']),
     syncMultiAi: Boolean(flags['sync-multi-ai']),
     dryRun: Boolean(flags['dry-run']),
     skipTests: Boolean(flags['skip-tests']),

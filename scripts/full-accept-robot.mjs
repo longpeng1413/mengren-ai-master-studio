@@ -230,90 +230,15 @@ function verifyPackageSha256Sums(kitRoot) {
   };
 }
 
-export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds = null } = {}) {
-  const startedAt = new Date().toISOString();
-  const suiteStartMs = performance.now();
-  const absOut = outPath
-    ? isAbsolute(outPath)
-      ? resolve(outPath)
-      : resolve(kitRoot, outPath)
-    : join(kitRoot, DEFAULT_OUT_REL);
-
-  const selectedSet = Array.isArray(caseIds) && caseIds.length > 0 ? new Set(caseIds) : new Set(ALL_CASE_IDS);
-  const shouldRun = (id) => selectedSet.has(id);
-
-  let totalSubprocessCalls = 0;
-  let realSubprocessesExecuted = 0;
-  const cases = [];
-  const anomalies = [];
-
-  const execSubprocess = (bin, args, opts = {}) => {
-    totalSubprocessCalls++;
-    const command = formatSubprocessCommand(bin, args, kitRoot);
-    const t0 = performance.now();
-    const cleanEnv = { ...(opts.env || process.env) };
-    delete cleanEnv.NODE_TEST_CONTEXT;
-    const res = spawnSync(bin, args, {
-      cwd: opts.cwd || kitRoot,
-      input: opts.input,
-      encoding: 'utf8',
-      env: cleanEnv,
-      timeout: opts.timeout || 120000,
-      windowsHide: true,
-    });
-    const durationMs = Math.round(performance.now() - t0);
-    const spawned = !res.error && typeof res.pid === 'number' && res.pid > 0;
-    if (spawned) realSubprocessesExecuted++;
-    const exitCode = typeof res.status === 'number' ? res.status : 1;
-    const record = {
-      pid: typeof res.pid === 'number' ? res.pid : null,
-      command,
-      exitCode,
-      durationMs,
-      spawned,
-    };
-    if (Array.isArray(opts.collector)) {
-      opts.collector.push(record);
-    }
-    return {
-      pid: record.pid,
-      spawned,
-      command,
-      status: exitCode,
-      stdout: res.stdout || '',
-      stderr: res.stderr || '',
-      error: res.error ? String(res.error.message || res.error) : null,
-      durationMs,
-    };
-  };
-
-  let pluginMeta = null;
-  let pluginRootError = null;
-  try {
-    pluginMeta = findDynamicPluginRoot(kitRoot);
-  } catch (err) {
-    pluginRootError = err instanceof Error ? err.message : String(err);
-  }
-  const engineScript = pluginMeta
-    ? join(pluginMeta.pluginDir, 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs')
-    : '';
-  const relEngineScript = engineScript ? relative(kitRoot, engineScript).replace(/\\/g, '/') : 'studio-engine.mjs';
-
-  const recordCase = ({ id, command, exitCode, durationMs, assertions, subprocesses = [], failureMessage = null }) => {
-    const allPass = exitCode === 0 && assertions.every((a) => a.ok === true);
-    const status = allPass ? 'PASS' : 'FAIL';
-    cases.push({ id, command, exitCode, durationMs, subprocesses, assertions, status });
-    if (!allPass) {
-      const failedNames = assertions.filter((a) => !a.ok).map((a) => a.name);
-      anomalies.push({
-        caseId: id,
-        severity: 'ERROR',
-        message: failureMessage || `Failed assertions: ${failedNames.join(', ') || `exitCode=${exitCode}`}`,
-      });
-    }
-  };
-
-  if (shouldRun('C1_source_plugin_integrity')) {
+export function runCaseC1SourcePluginIntegrity({
+  kitRoot,
+  pluginMeta,
+  pluginRootError,
+  engineScript,
+  relEngineScript,
+  execSubprocess,
+  recordCase,
+}) {
     const t0 = performance.now();
     const assertions = [];
     const subprocesses = [];
@@ -450,9 +375,9 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
       subprocesses,
       assertions,
     });
-  }
+}
 
-  if (shouldRun('C2_docs_manual_single_source')) {
+export function runCaseC2DocsManualSingleSource({ kitRoot, execSubprocess, recordCase }) {
     const subprocesses = [];
     const run = execSubprocess(process.execPath, [join(kitRoot, 'scripts', 'sync-docs-manual.mjs'), '--check'], {
       collector: subprocesses,
@@ -470,9 +395,9 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
       subprocesses,
       assertions,
     });
-  }
+}
 
-  if (shouldRun('C3_isolated_install_verify_rollback')) {
+export function runCaseC3IsolatedInstallVerifyRollback({ kitRoot, execSubprocess, recordCase }) {
     process.stderr.write(`[robot] C3 isolated install + ${EXPECTED_OFFICIAL_TEST_COUNT}+ official tests running...\n`);
     const t0 = performance.now();
     const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c3-'));
@@ -497,7 +422,9 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
       const installAndFullVerifyOk =
         installRun.status === 0 &&
         Boolean(installJson?.ok === true) &&
+        Boolean(installJson?.preToolUseConsolidated === true) &&
         Boolean(installJson?.verification?.ok === true) &&
+        Boolean(installJson?.verification?.checks?.preToolUseConsolidation?.ok === true) &&
         Boolean(installJson?.verification?.checks?.deliveryGateHooks?.ok === true) &&
         Boolean(installJson?.verification?.checks?.officialRegressionTests?.ok === true);
       assertions.push({
@@ -541,9 +468,9 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
       subprocesses,
       assertions,
     });
-  }
+}
 
-  if (shouldRun('C4_delivery_gate_redteam_probe')) {
+export function runCaseC4DeliveryGateRedteamProbe({ kitRoot, execSubprocess, recordCase }) {
     const t0 = performance.now();
     const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c4-'));
     const gateScript = join(kitRoot, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs');
@@ -1066,9 +993,9 @@ console.log('STUDIO_QA_REPORT=' + outRel);
       subprocesses,
       assertions,
     });
-  }
+}
 
-  if (shouldRun('C5_engine_anti_fake_green_probe')) {
+export function runCaseC5EngineAntiFakeGreenProbe({ engineScript, execSubprocess, recordCase }) {
     const t0 = performance.now();
     const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c5-'));
     const assertions = [];
@@ -1275,9 +1202,9 @@ console.log('STUDIO_QA_REPORT=' + outRel);
       subprocesses,
       assertions,
     });
-  }
+}
 
-  if (shouldRun('C6_audit_projects_upgrade_probe')) {
+export function runCaseC6AuditProjectsUpgradeProbe({ kitRoot, execSubprocess, recordCase }) {
     const t0 = performance.now();
     const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c6-'));
     const auditScript = join(kitRoot, 'scripts', 'audit-projects.mjs');
@@ -1308,6 +1235,7 @@ console.log('STUDIO_QA_REPORT=' + outRel);
             releaseBoundaries: ['正式发版前必须审批'],
             excludedSensitivePaths: ['custom-secret'],
             allowedIgnoredTests: [{ name: 'heavy_soak', reason: 'nightly' }],
+            profiles: ['chart-kline'],
           },
           null,
           2,
@@ -1390,6 +1318,8 @@ console.log('STUDIO_QA_REPORT=' + outRel);
           uLegacy?.upgradeResult?.preservationVerified === true &&
           uLegacy?.preservedCustomFields?.excludedSensitivePaths >= 1 &&
           uLegacy?.preservedCustomFields?.allowedIgnoredTests >= 1 &&
+          Array.isArray(uLegacy?.profiles) &&
+          uLegacy.profiles.includes('chart-kline') &&
           uNested?.upgraded === true &&
           privUntouched &&
           skippedUntouched,
@@ -1410,9 +1340,9 @@ console.log('STUDIO_QA_REPORT=' + outRel);
       subprocesses,
       assertions,
     });
-  }
+}
 
-  if (shouldRun('C7_collab_ledger_and_bootstrap_probe')) {
+export function runCaseC7CollabLedgerAndBootstrapProbe({ kitRoot, pluginMeta, execSubprocess, recordCase }) {
     const t0 = performance.now();
     const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c7-'));
     const proj = join(sb, 'demo-collab-app');
@@ -1585,9 +1515,9 @@ console.log('STUDIO_QA_REPORT=' + outRel);
       subprocesses,
       assertions,
     });
-  }
+}
 
-  if (shouldRun('C8_v2_autonomy_probes_and_bloat_guard')) {
+export function runCaseC8AutonomyProbesAndBloatGuard({ kitRoot, pluginMeta, engineScript, execSubprocess, recordCase }) {
     const t0 = performance.now();
     const sb = mkdtempSync(join(tmpdir(), 'studio-robot-c8-'));
     const gateScript = join(kitRoot, '02-全局自动化配套层', 'tools', 'studio-delivery-gate-hook.mjs');
@@ -2284,6 +2214,114 @@ console.log('STUDIO_QA_REPORT=' + outRel);
       subprocesses,
       assertions,
     });
+}
+
+export const CASE_RUNNERS = Object.freeze({
+  C1_source_plugin_integrity: runCaseC1SourcePluginIntegrity,
+  C2_docs_manual_single_source: runCaseC2DocsManualSingleSource,
+  C3_isolated_install_verify_rollback: runCaseC3IsolatedInstallVerifyRollback,
+  C4_delivery_gate_redteam_probe: runCaseC4DeliveryGateRedteamProbe,
+  C5_engine_anti_fake_green_probe: runCaseC5EngineAntiFakeGreenProbe,
+  C6_audit_projects_upgrade_probe: runCaseC6AuditProjectsUpgradeProbe,
+  C7_collab_ledger_and_bootstrap_probe: runCaseC7CollabLedgerAndBootstrapProbe,
+  C8_v2_autonomy_probes_and_bloat_guard: runCaseC8AutonomyProbesAndBloatGuard,
+});
+
+export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds = null } = {}) {
+  const startedAt = new Date().toISOString();
+  const suiteStartMs = performance.now();
+  const absOut = outPath
+    ? isAbsolute(outPath)
+      ? resolve(outPath)
+      : resolve(kitRoot, outPath)
+    : join(kitRoot, DEFAULT_OUT_REL);
+
+  const selectedSet = Array.isArray(caseIds) && caseIds.length > 0 ? new Set(caseIds) : new Set(ALL_CASE_IDS);
+
+  let totalSubprocessCalls = 0;
+  let realSubprocessesExecuted = 0;
+  const cases = [];
+  const anomalies = [];
+
+  const execSubprocess = (bin, args, opts = {}) => {
+    totalSubprocessCalls++;
+    const command = formatSubprocessCommand(bin, args, kitRoot);
+    const t0 = performance.now();
+    const cleanEnv = { ...(opts.env || process.env) };
+    delete cleanEnv.NODE_TEST_CONTEXT;
+    const res = spawnSync(bin, args, {
+      cwd: opts.cwd || kitRoot,
+      input: opts.input,
+      encoding: 'utf8',
+      env: cleanEnv,
+      timeout: opts.timeout || 120000,
+      windowsHide: true,
+    });
+    const durationMs = Math.round(performance.now() - t0);
+    const spawned = !res.error && typeof res.pid === 'number' && res.pid > 0;
+    if (spawned) realSubprocessesExecuted++;
+    const exitCode = typeof res.status === 'number' ? res.status : 1;
+    const record = {
+      pid: typeof res.pid === 'number' ? res.pid : null,
+      command,
+      exitCode,
+      durationMs,
+      spawned,
+    };
+    if (Array.isArray(opts.collector)) {
+      opts.collector.push(record);
+    }
+    return {
+      pid: record.pid,
+      spawned,
+      command,
+      status: exitCode,
+      stdout: res.stdout || '',
+      stderr: res.stderr || '',
+      error: res.error ? String(res.error.message || res.error) : null,
+      durationMs,
+    };
+  };
+
+  let pluginMeta = null;
+  let pluginRootError = null;
+  try {
+    pluginMeta = findDynamicPluginRoot(kitRoot);
+  } catch (err) {
+    pluginRootError = err instanceof Error ? err.message : String(err);
+  }
+  const engineScript = pluginMeta
+    ? join(pluginMeta.pluginDir, 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs')
+    : '';
+  const relEngineScript = engineScript ? relative(kitRoot, engineScript).replace(/\\/g, '/') : 'studio-engine.mjs';
+
+  const recordCase = ({ id, command, exitCode, durationMs, assertions, subprocesses = [], failureMessage = null }) => {
+    const allPass = exitCode === 0 && assertions.every((a) => a.ok === true);
+    const status = allPass ? 'PASS' : 'FAIL';
+    cases.push({ id, command, exitCode, durationMs, subprocesses, assertions, status });
+    if (!allPass) {
+      const failedNames = assertions.filter((a) => !a.ok).map((a) => a.name);
+      anomalies.push({
+        caseId: id,
+        severity: 'ERROR',
+        message: failureMessage || `Failed assertions: ${failedNames.join(', ') || `exitCode=${exitCode}`}`,
+      });
+    }
+  };
+
+  const ctx = {
+    kitRoot,
+    pluginMeta,
+    pluginRootError,
+    engineScript,
+    relEngineScript,
+    execSubprocess,
+    recordCase,
+  };
+  for (const id of ALL_CASE_IDS) {
+    if (selectedSet.has(id) && typeof CASE_RUNNERS[id] === 'function') {
+      CASE_RUNNERS[id](ctx);
+    }
   }
 
   const finishedAt = new Date().toISOString();

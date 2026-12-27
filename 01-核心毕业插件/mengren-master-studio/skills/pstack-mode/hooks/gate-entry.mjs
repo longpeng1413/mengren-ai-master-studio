@@ -9,7 +9,7 @@ import {
   canWriteAuditLedgers, formatCollabBody, formatCollabMessageBlock, formatRoleDisplay, sanitizeTsvCell, scrubCollabText,
 } from '../core/collab-ledger.mjs';
 import {
-  SHELL_EXPLICIT_WRITE_RE, detectShellProtectedWriteTamper, extractEarlyStopIdentity, hasShellFileWriteOp,
+  SHELL_EXPLICIT_WRITE_RE, detectShellProtectedWriteTamper, extractEarlyStopIdentity,
   stripQuotedText, unwrapSubshellCommands,
 } from '../core/shell-parse.mjs';
 import {
@@ -57,7 +57,7 @@ export {
   evaluatePostToolGate, evaluatePreToolGate, evaluateSeparationOfPowers, evaluateSeparationOfPowersCore,
   evaluateStopGate, evaluateStructuredBlockerPassThrough, extractEarlyStopIdentity,
   extractExplicitOutputPathsFromCommand, formatCollabBody, formatCollabMessageBlock, formatRoleDisplay,
-  getFullAcceptCheckTargets, getRequiredFreshSince, hasShellFileWriteOp, inspectValidRuntimeProofOnDisk,
+  getFullAcceptCheckTargets, getRequiredFreshSince, inspectValidRuntimeProofOnDisk,
   isBuildGeneratedPath, isDesktopDeliveryCommand, isExcludedOrPrivatePath, isLiveInstallOrDeployCommand,
   isParentSessionFromTranscript, isSubagentFromTranscript, isZeroDiffVerifiedReleaseEligible, loadGateState,
   normalizeSubagentRole, readCircuitBreakerStatus, reconcileCircuitBreaker, reconcileCrossSessionState,

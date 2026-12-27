@@ -1146,19 +1146,6 @@ export function isReadOnlyQueryCommand(cmdStr) {
   return true;
 }
 
-export function hasShellFileWriteOp(cmdStr) {
-  const raw = String(cmdStr || '');
-  if (!raw.trim()) return false;
-  for (const seg of unwrapSubshellCommands(raw)) {
-    if (SHELL_EXPLICIT_WRITE_RE.test(seg) || EXTRA_WRITE_VERB_RE.test(seg)) return true;
-    const targets = extractShellRedirectionTargets(seg);
-    for (const target of targets) {
-      if (!isSafeTempRedirectionTarget(target)) return true;
-    }
-  }
-  return false;
-}
-
 function extractBalancedCallArgs(text, openParenIdx) {
   let depth = 1;
   let quote = null;

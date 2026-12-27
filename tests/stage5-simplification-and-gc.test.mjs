@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -20,12 +20,48 @@ const lessonsMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'lessons.m
 const fsSafetyMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'fs-safety.mjs')).href);
 const scriptLintMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'script-lint.mjs')).href);
 const shellParseMod = await import(pathToFileURL(join(MODE_ROOT, 'core', 'shell-parse.mjs')).href);
+const gateEntryMod = await import(pathToFileURL(join(MODE_ROOT, 'hooks', 'gate-entry.mjs')).href);
+const engineMod = await import(pathToFileURL(ENGINE_CLI).href);
 const stopMod = await import(pathToFileURL(join(MODE_ROOT, 'hooks', 'stop.mjs')).href);
 
-test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻规则瘦身 >=50% 且去绝对化', () => {
+test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻规则瘦身 >=50%、机器人 C1~C8 拆分且正文去绝对化', async () => {
   assert.equal('DEFAULT_SENSITIVE_PATTERNS' in fsSafetyMod, false, '死代码 DEFAULT_SENSITIVE_PATTERNS 应已删除');
   assert.equal('scanSingleScriptForFakeGreen' in scriptLintMod, false, '死代码 scanSingleScriptForFakeGreen 应已删除');
   assert.equal('extractSubshells' in shellParseMod, false, '冗余别名 extractSubshells 应已删除');
+  assert.equal('hasShellFileWriteOp' in shellParseMod, false, '死代码 hasShellFileWriteOp 应已从 shell-parse 删除');
+  assert.equal('hasShellFileWriteOp' in gateEntryMod, false, '死代码 hasShellFileWriteOp 应已从 gate-entry 删除');
+  for (const deadReExport of [
+    'appendManualLessonCard',
+    'buildBossDeliveryReport',
+    'detectReadOnlyConstraint',
+    'extractDeclaredEntrypoints',
+    'extractDeclaredOutputTargets',
+    'readTaskInteractionMetrics',
+    'RUNTIME_PROBE_CMD_RE',
+    'sanitizeForExternalReport',
+    'STATIC_OR_UNIT_CMD_RE',
+    'verifyDeclaredEntrypoints',
+  ]) {
+    assert.equal(deadReExport in engineMod, false, `未用再导出 ${deadReExport} 应已从 studio-engine.mjs 清理`);
+  }
+
+  const robotMod = await import(pathToFileURL(join(KIT_ROOT, 'scripts', 'full-accept-robot.mjs')).href);
+  assert.equal(Object.keys(robotMod.CASE_RUNNERS || {}).length, 8, 'full-accept-robot 必须拆分为 C1~C8 共 8 个独立 case 函数');
+  for (const fnName of [
+    'runCaseC1SourcePluginIntegrity',
+    'runCaseC2DocsManualSingleSource',
+    'runCaseC3IsolatedInstallVerifyRollback',
+    'runCaseC4DeliveryGateRedteamProbe',
+    'runCaseC5EngineAntiFakeGreenProbe',
+    'runCaseC6AuditProjectsUpgradeProbe',
+    'runCaseC7CollabLedgerAndBootstrapProbe',
+    'runCaseC8AutonomyProbesAndBloatGuard',
+  ]) {
+    assert.equal(typeof robotMod[fnName], 'function', `缺少拆分后的 case 函数 ${fnName}`);
+  }
+  const robotSrc = readFileSync(join(KIT_ROOT, 'scripts', 'full-accept-robot.mjs'), 'utf8');
+  const mainFnMatch = robotSrc.match(/export function runFullAcceptRobot\([\s\S]*?\n\}/);
+  assert.ok(mainFnMatch && mainFnMatch[0].split('\n').length <= 160, 'runFullAcceptRobot 应为精简调度函数（<=160 行）');
 
   let totalGzip = 0;
   const walls = [];
@@ -54,9 +90,22 @@ test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻�
   const lifecycleMd = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'rules', 'studio-lifecycle-and-bootstrap.md'), 'utf8');
   assert.ok(agentsMd.length <= 1300, `常驻 AGENTS.md 应瘦身至 <=1300 字，当前=${agentsMd.length}`);
   assert.ok(lifecycleMd.length <= 1300, `常驻 studio-lifecycle-and-bootstrap.md 应瘦身至 <=1300 字，当前=${lifecycleMd.length}`);
-  const forbiddenAbsRe = /(?:零绕过|永久不复发|物理锁死|100%\s*不可绕过)/;
+  const forbiddenAbsRe = /(?:零绕过|永久不复发|永不复发|物理锁死|100%\s*(?:不可绕过|保留|覆盖|确定|保护|拦截|强拦)|架构物理消灭|缺机器人(?:发版)?锁死|彻底杜绝)/;
   assert.equal(forbiddenAbsRe.test(agentsMd), false, 'AGENTS.md 不得包含绝对化宣传用语');
   assert.equal(forbiddenAbsRe.test(lifecycleMd), false, 'studio-lifecycle-and-bootstrap.md 不得包含绝对化宣传用语');
+  for (const docRel of [
+    '00-先读我-快速开始与目录导览.md',
+    'README.md',
+    '01-核心毕业插件/mengren-master-studio/skills/pstack-correct/SKILL.md',
+    '01-核心毕业插件/mengren-master-studio/skills/pstack-no-prose/SKILL.md',
+    '04-安装指南与方法论传授手册/核心方法论与设计原理-分享讲义.md',
+    '04-安装指南与方法论传授手册/跨电脑与跨AI工具部署教程.md',
+    '04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html',
+  ]) {
+    const docTxt = readFileSync(join(KIT_ROOT, docRel), 'utf8');
+    const hit = docTxt.match(forbiddenAbsRe);
+    assert.equal(hit, null, `${docRel} 不得残留门禁绝对化宣传措辞: ${hit?.[0]}`);
+  }
 });
 
 test('S5-2: P1-5 指纹分类（src/automation、src/build、src/dist 归产品码、规则/技能 .md 不跳过验证）+ P1-8 Stop 分类计数', () => {
@@ -122,8 +171,16 @@ test('S5-3: P1-16 studio-engine.mjs gc 清理过期任务产物、孤儿 receipt
     for (let i = 1; i <= 12; i++) {
       const p = join(auditDir, `contract-old-${i}.json`);
       writeFileSync(p, JSON.stringify({ taskId: `old-${i}`, pad: 'a'.repeat(4096) }));
-      if (i <= 10) utimesSync(p, oldTime, oldTime);
+      const rb = join(auditDir, `requirement-bindings-old-${i}.json`);
+      writeFileSync(rb, JSON.stringify({ taskId: `old-${i}`, bindings: [] }));
+      if (i <= 10) {
+        utimesSync(p, oldTime, oldTime);
+        utimesSync(rb, oldTime, oldTime);
+      }
     }
+    mkdirSync(join(auditDir, 'evidence'), { recursive: true });
+    const tmpEv = join(auditDir, 'evidence', 'tmp-partial-debug.json');
+    writeFileSync(tmpEv, '{"tmp":true}\n');
 
     const activeRr = join(auditDir, 'receipt-reports', 'active-rep.json');
     const orphanRr = join(auditDir, 'receipt-reports', 'orphan-rep.json');
@@ -143,9 +200,12 @@ test('S5-3: P1-16 studio-engine.mjs gc 清理过期任务产物、孤儿 receipt
     writeFileSync(bigLog, rows.join('\n') + '\n');
     writeFileSync(join(auditDir, 'rework', 'tmp.log'), 'temp\n');
 
+    const snapDir = join(sb, 'snap-states');
+    const gcEnv = { ...process.env, STUDIO_GATE_STATE_DIR: snapDir };
     const dryRes = spawnSync(process.execPath, [ENGINE_CLI, 'gc', '--project', ws, '--dry-run', '--include-rework'], {
       encoding: 'utf8',
       windowsHide: true,
+      env: gcEnv,
     });
     assert.equal(dryRes.status, 0, dryRes.stderr);
     const dryJson = JSON.parse(dryRes.stdout);
@@ -155,6 +215,7 @@ test('S5-3: P1-16 studio-engine.mjs gc 清理过期任务产物、孤儿 receipt
     const runRes = spawnSync(process.execPath, [ENGINE_CLI, 'gc', '--project', ws, '--max-log-bytes', '32768', '--include-rework'], {
       encoding: 'utf8',
       windowsHide: true,
+      env: gcEnv,
     });
     assert.equal(runRes.status, 0, runRes.stderr);
     const gcJson = JSON.parse(runRes.stdout);
@@ -162,8 +223,11 @@ test('S5-3: P1-16 studio-engine.mjs gc 清理过期任务产物、孤儿 receipt
     assert.ok(gcJson.reclaimedBytes > 0, 'gc 必须实际释放磁盘空间');
     assert.equal(existsSync(activeRr), true, '被有效回执引用的 receipt-report 必须保留');
     assert.equal(existsSync(orphanRr), false, '过期孤儿 receipt-report 必须被清理');
+    assert.equal(existsSync(tmpEv), false, '临时 evidence 文件必须被清理');
+    assert.equal(existsSync(join(auditDir, 'requirement-bindings-old-1.json')), false, '过期 requirement-bindings 必须被清理');
     assert.equal(existsSync(join(auditDir, 'rework')), false, '--include-rework 必须清理 rework 目录');
     assert.ok(readFileSync(bigLog, 'utf8').startsWith('timestamp\tagent\t'), '裁剪日志必须保留表头');
+    assert.ok(gcJson.afterBytes < 1000 * 1024, `gc 后 .audit 体积必须 < 1MB，实际=${gcJson.afterBytes}`);
     assert.ok(gcJson.afterBytes < gcJson.beforeBytes);
   } finally {
     rmSync(sb, { recursive: true, force: true });
@@ -351,6 +415,86 @@ test('S5-5: P1-14 安装器「装 → 更新 → 更新 → 回滚」回到原�
     });
     assert.equal(r6.status, 0, `卸载失败: ${r6.stderr}`);
     assert.equal(existsSync(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs')), false, 'uninstall 必须级联清理 Claude 多平台钩子');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});
+
+test('S5-6: 单源版本号同步——仅改 package.json 一处后运行 rebaseline 全仓零漂移且不篡改 CHANGELOG', async () => {
+  const { rebaseline } = await import(pathToFileURL(join(KIT_ROOT, 'scripts', 'rebaseline.mjs')).href);
+  const sb = mkdtempSync(join(tmpdir(), 's5-single-version-'));
+  try {
+    const copyItems = [
+      'package.json',
+      'README.md',
+      'CHANGELOG.md',
+      '一键安装.bat',
+      '00-先读我-快速开始与目录导览.md',
+      '01-核心毕业插件',
+      '02-全局自动化配套层',
+      '04-安装指南与方法论传授手册',
+      '05-校验清单与安全声明',
+      'docs',
+      'exports',
+      '.agents',
+    ];
+    for (const rel of copyItems) {
+      const src = join(KIT_ROOT, rel);
+      if (existsSync(src)) cpSync(src, join(sb, rel), { recursive: true });
+    }
+
+    const oldPkg = JSON.parse(readFileSync(join(sb, 'package.json'), 'utf8'));
+    const oldVer = oldPkg.version;
+    const changelogBefore = readFileSync(join(sb, 'CHANGELOG.md'), 'utf8');
+
+    oldPkg.version = '3.9.9';
+    writeFileSync(join(sb, 'package.json'), JSON.stringify(oldPkg, null, 2) + '\n', 'utf8');
+
+    const res = rebaseline({ kitRoot: sb, countTests: false, syncRefs: true });
+    assert.equal(res.baseline.version, '3.9.9');
+    const newShortId = res.baseline.shortId;
+
+    assert.equal(readFileSync(join(sb, 'CHANGELOG.md'), 'utf8'), changelogBefore, '单源同步绝不得修改历史 CHANGELOG.md');
+    assert.equal(
+      JSON.parse(readFileSync(join(sb, '01-核心毕业插件', 'mengren-master-studio', 'plugin.json'), 'utf8')).version,
+      '3.9.9',
+    );
+    assert.ok(
+      readFileSync(join(sb, '01-核心毕业插件', 'mengren-master-studio', 'rules', 'AGENTS.md'), 'utf8').includes('v3.9.9'),
+    );
+
+    const checkFiles = [
+      'package.json',
+      '一键安装.bat',
+      '00-先读我-快速开始与目录导览.md',
+      'README.md',
+      '02-全局自动化配套层/tools/studio-resolve-root.mjs',
+      '02-全局自动化配套层/rules/studio-lifecycle-and-bootstrap.md',
+      '04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html',
+      '04-安装指南与方法论传授手册/核心方法论与设计原理-分享讲义.md',
+      '04-安装指南与方法论传授手册/跨电脑与跨AI工具部署教程.md',
+      '05-校验清单与安全声明/隐私脱敏与已知边界声明.md',
+      'docs/index.html',
+      'exports/deepseek-master-studio.md',
+      'exports/kimi-master-studio.md',
+      'exports/mengren-master-studio-web-prompt.md',
+      '.agents/rules/studio-governance.md',
+      '.agents/skills/verify-mengren-ai-master-studio/SKILL.md',
+    ];
+    for (const rel of checkFiles) {
+      const txt = readFileSync(join(sb, rel), 'utf8');
+      assert.ok(txt.includes('3.9.9'), `${rel} 应同步至新版本 3.9.9`);
+      assert.equal(txt.includes(`v${oldVer}`), false, `${rel} 不得残留旧当前版本 v${oldVer}`);
+    }
+    const htmlA = readFileSync(join(sb, '04-安装指南与方法论传授手册', '一图看懂-AI大师独立接管体系实战手册.html'));
+    const htmlB = readFileSync(join(sb, 'docs', 'index.html'));
+    assert.equal(htmlA.equals(htmlB), true, 'docs/index.html 必须与离线 HTML 逐字节一致');
+    assert.ok(htmlA.toString('utf8').includes(newShortId), '离线 HTML 必须自动刷新至新基线短指纹');
+    assert.equal(
+      JSON.parse(readFileSync(join(sb, '.agents', 'studio-project.json'), 'utf8')).studioVersion,
+      newShortId,
+      '.agents/studio-project.json studioVersion 必须同步至新基线',
+    );
   } finally {
     rmSync(sb, { recursive: true, force: true });
   }

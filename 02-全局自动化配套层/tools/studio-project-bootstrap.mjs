@@ -931,6 +931,7 @@ export function bootstrapProject(projectDir, overrides = {}) {
       : Array.isArray(prevProfile?.allowedIgnoredTests)
         ? prevProfile.allowedIgnoredTests
         : [];
+  const mergedProfiles = mergeUniqueStrings(prevProfile?.profiles, overrides.profiles);
 
   const prevSkillRel = prevProfile?.verifySkill?.skillMdRel;
   const prevSkillExists = Boolean(prevSkillRel && isSafeSubFile(root, prevSkillRel, mergedExcludedSensitivePaths));
@@ -1147,6 +1148,7 @@ ${(mergedSensitiveBoundaries.length ? mergedSensitiveBoundaries : ['不泄露密
     workspaceMembers: info.workspaceMembers.length > 0 ? info.workspaceMembers : (Array.isArray(prevProfile?.workspaceMembers) ? prevProfile.workspaceMembers : []),
     allowedIgnoredTests: mergedAllowedIgnoredTests,
     excludedSensitivePaths: mergedExcludedSensitivePaths,
+    ...(mergedProfiles.length > 0 ? { profiles: mergedProfiles } : {}),
     moduleMap: info.moduleMap,
     entrypoints: mergeUniqueStrings(prevProfile?.entrypoints, info.entrypoints),
     commands: mergedCommands,
@@ -1287,6 +1289,12 @@ export function verifyProjectSetup(projectDir) {
       }
       if (profile.allowedIgnoredTests !== undefined && !Array.isArray(profile.allowedIgnoredTests)) {
         issues.push('INVALID_ALLOWED_IGNORED_TESTS_FORMAT');
+      }
+      if (
+        profile.profiles !== undefined &&
+        (!Array.isArray(profile.profiles) || profile.profiles.some((p) => typeof p !== 'string' || !p.trim()))
+      ) {
+        issues.push('INVALID_PROFILES_FORMAT');
       }
     } catch {
       issues.push('INVALID_STUDIO_PROJECT_JSON');

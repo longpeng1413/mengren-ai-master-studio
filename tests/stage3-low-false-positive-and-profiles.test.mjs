@@ -570,3 +570,45 @@ test('S3-6: 多技术栈样例开箱接入（Android/Gradle、Tauri、纯 Web、
     rmSync(sb, { recursive: true, force: true });
   }
 });
+
+test('S3-7: studio-project-bootstrap --upgrade 与 audit-projects --upgrade 必须无损保留 profiles 字段', () => {
+  const sb = mkdtempSync(join(tmpdir(), 's3-profiles-upgrade-'));
+  const bootstrapScript = join(KIT_ROOT, '02-全局自动化配套层', 'tools', 'studio-project-bootstrap.mjs');
+  const auditScript = join(KIT_ROOT, 'scripts', 'audit-projects.mjs');
+  try {
+    const proj = join(sb, 'chart-profile-demo');
+    mkdirSync(join(proj, 'src'), { recursive: true });
+    writeFileSync(join(proj, 'package.json'), JSON.stringify({ name: 'chart-profile-demo', scripts: { test: 'node -e "0"' } }) + '\n');
+    writeFileSync(join(proj, 'src', 'index.js'), 'export const ok = true;\n');
+
+    const initRun = spawnSync(process.execPath, [bootstrapScript, '--init', proj], { cwd: KIT_ROOT, encoding: 'utf8', windowsHide: true });
+    assert.equal(initRun.status, 0, initRun.stderr);
+
+    const profilePath = join(proj, '.agents', 'studio-project.json');
+    const profBefore = JSON.parse(readFileSync(profilePath, 'utf8'));
+    profBefore.studioVersion = 'legacy000000';
+    profBefore.profiles = ['chart-kline'];
+    writeFileSync(profilePath, JSON.stringify(profBefore, null, 2) + '\n', 'utf8');
+
+    const upgRun = spawnSync(process.execPath, [bootstrapScript, '--upgrade', proj], { cwd: KIT_ROOT, encoding: 'utf8', windowsHide: true });
+    assert.equal(upgRun.status, 0, upgRun.stderr);
+    const profAfterBoot = JSON.parse(readFileSync(profilePath, 'utf8'));
+    assert.deepEqual(profAfterBoot.profiles, ['chart-kline'], 'bootstrap --upgrade 必须无损保留 profiles');
+
+    const verRun = spawnSync(process.execPath, [bootstrapScript, '--verify', proj], { cwd: KIT_ROOT, encoding: 'utf8', windowsHide: true });
+    assert.equal(verRun.status, 0, verRun.stderr);
+
+    profAfterBoot.studioVersion = 'legacy111111';
+    writeFileSync(profilePath, JSON.stringify(profAfterBoot, null, 2) + '\n', 'utf8');
+    const auditUpg = spawnSync(process.execPath, [auditScript, '--upgrade', '--json', sb], { cwd: KIT_ROOT, encoding: 'utf8', windowsHide: true });
+    assert.equal(auditUpg.status, 0, auditUpg.stderr);
+    const auditJson = JSON.parse(auditUpg.stdout);
+    const entry = auditJson.projects.find((p) => p.projectDir.endsWith('chart-profile-demo'));
+    assert.equal(entry?.upgraded, true);
+    assert.deepEqual(entry?.profiles, ['chart-kline']);
+    assert.equal(entry?.upgradeResult?.preservationVerified, true);
+    assert.deepEqual(JSON.parse(readFileSync(profilePath, 'utf8')).profiles, ['chart-kline']);
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});

@@ -762,7 +762,7 @@ test('14. 语音脑暴对齐 + 全自动群聊直播/常驻决策账本 + 宿主
   }
 });
 
-test('13. 跨平台行尾锁定：.gitattributes 兜底 * text=auto eol=lf + *.bat crlf，确保全新 Windows/Linux 克隆 SHA-256 零漂移', () => {
+test('15. 跨平台行尾锁定：.gitattributes 兜底 * text=auto eol=lf + *.bat crlf，确保全新 Windows/Linux 克隆 SHA-256 零漂移', () => {
   const gitattrs = readFileSync(join(KIT_ROOT, '.gitattributes'), 'utf8');
   assert.match(gitattrs, /^\*\s+text=auto\s+eol=lf\s*$/m, '.gitattributes 必须以 * text=auto eol=lf 兜底全部非批处理文本文件');
   assert.match(gitattrs, /^\*\.bat\s+text\s+eol=crlf\s*$/m, '.gitattributes 必须锁定 *.bat 为 CRLF');
@@ -784,7 +784,7 @@ test('13. 跨平台行尾锁定：.gitattributes 兜底 * text=auto eol=lf + *.b
   assert.deepEqual(badCrlf, [], `非 .bat 受跟踪文件不得包含 CRLF（否则跨机 autocrlf 克隆必炸 PACKAGE-SHA256SUMS）: ${badCrlf.join(', ')}`);
 });
 
-test('14. verify-install TAP 失败摘要提取与 C3 尾部报错保真（防止 260 字进度条掩盖真实根因）', async () => {
+test('16. verify-install TAP 失败摘要提取与 C3 尾部报错保真（防止 260 字进度条掩盖真实根因）', async () => {
   const { extractTapFailureDetails, parseNodeTestSummary } = await import('../scripts/verify-install.mjs');
   const { runCaseC3IsolatedInstallVerifyRollback } = await import('../scripts/full-accept-robot.mjs');
 
@@ -793,22 +793,38 @@ test('14. verify-install TAP 失败摘要提取与 C3 尾部报错保真（防�
     '# nested log snippet: # tests 1',
     '# tests 1',
     '# pass 1',
-    'not ok 1 - Fix 2: checkpoint contract',
+    '# Subtest: Outer Suite',
+    '    not ok 1 - Fix 2: checkpoint contract',
+    '      ---',
+    '      duration_ms: 12.3',
+    '      failureType: \'testCodeFailure\'',
+    '      error: |-',
+    '        hook exited 9: C:\\node.exe: bad option: --permission',
+    '        code: FAKE_IN_BODY',
+    '      code: \'ERR_TEST_FAILURE\'',
+    '      ...',
+    '    not ok 2 - deep equal blank line & |2- indicator',
+    '      ---',
+    '      failureType: \'testCodeFailure\'',
+    '      error: |2-',
+    '        Expected values to be strictly deep-equal:',
+    '        ',
+    '        + a: 1',
+    '        - a: 2',
+    '      code: \'ERR_ASSERTION\'',
+    '      ...',
+    '    1..2',
+    'not ok 1 - Outer Suite',
     '  ---',
-    '  duration_ms: 12.3',
-    '  failureType: \'testCodeFailure\'',
-    '  error: |-',
-    '    hook exited 9: C:\\node.exe: bad option: --permission',
-    '  code: \'ERR_ASSERTION\'',
+    '  type: \'suite\'',
+    '  failureType: \'subtestsFailed\'',
+    '  error: \'2 subtests failed\'',
+    '  code: \'ERR_TEST_FAILURE\'',
     '  ...',
-    'not ok 2 - Case B',
-    '  ---',
-    '  error: "boom B"',
-    '  ...',
-    'not ok 3 - Case C',
-    'not ok 4 - Case D',
-    'not ok 5 - Case E',
-    'not ok 6 - Case F (should be capped beyond 5)',
+    'not ok 2 - Case C',
+    'not ok 3 - Case D',
+    'not ok 4 - Case E',
+    'not ok 5 - Case F (should be capped beyond 5)',
     '# tests 88',
     '# pass 82',
     '# fail 6',
@@ -824,9 +840,19 @@ test('14. verify-install TAP 失败摘要提取与 C3 尾部报错保真（防�
   assert.equal(details.length, 5);
   assert.match(details[0], /Fix 2: checkpoint contract/);
   assert.match(details[0], /bad option: --permission/);
-  assert.match(details[0], /code=ERR_ASSERTION/);
-  assert.match(details[1], /Case B => boom B/);
+  assert.match(details[0], /code=ERR_TEST_FAILURE/);
+  assert.ok(!details[0].includes('code=FAKE_IN_BODY'), `正文内 code 不得覆盖真实 YAML code: ${details[0]}`);
+  assert.match(details[1], /Expected values to be strictly deep-equal:/);
+  assert.match(details[1], /code=ERR_ASSERTION/, `含空白行的多行 error 不得提前打断 YAML: ${details[1]}`);
+  assert.ok(!details.some((d) => d.includes('Outer Suite')), `subtestsFailed 外壳不得挤占叶子失败配额: ${JSON.stringify(details)}`);
   assert.ok(!details.some((d) => d.includes('Case F')));
+
+  const suiteOnlyDetails = extractTapFailureDetails(
+    ['not ok 1 - Only Suite', '  ---', "  failureType: 'subtestsFailed'", "  error: '1 subtest failed'", '  ...'].join('\n'),
+    { maxItems: 5 },
+  );
+  assert.equal(suiteOnlyDetails.length, 1);
+  assert.match(suiteOnlyDetails[0], /Only Suite => 1 subtest failed/);
 
   const crashDetails = extractTapFailureDetails('', {
     maxItems: 5,
@@ -844,7 +870,8 @@ test('14. verify-install TAP 失败摘要提取与 C3 尾部报错保真（防�
   const bannerPrefix = `${'[install 1/5] progress banner line '.repeat(20)}\n`;
   const fakeErrJson = JSON.stringify({
     ok: false,
-    error: 'INSTALL_FAILED_AND_ROLLED_BACK: POST_INSTALL_VERIFICATION_FAILED:["OFFICIAL_TESTS_FAILED:REAL_TAIL_CAUSE"]',
+    error: `INSTALL_FAILED_AND_ROLLED_BACK: POST_INSTALL_VERIFICATION_FAILED:["OFFICIAL_TESTS_FAILED:REAL_TAIL_CAUSE"] | rollback=${'x'.repeat(2200)}`,
+    verificationErrors: ['OFFICIAL_TESTS_FAILED:REAL_TAIL_CAUSE'],
   });
   const recorded = [];
   runCaseC3IsolatedInstallVerifyRollback({
@@ -866,5 +893,6 @@ test('14. verify-install TAP 失败摘要提取与 C3 尾部报错保真（防�
   assert.equal(installAssertion.ok, false);
   assert.match(String(installAssertion.error || ''), /REAL_TAIL_CAUSE/);
   assert.match(String(installAssertion.installError || ''), /REAL_TAIL_CAUSE/);
-  assert.match(String(installAssertion.stderrTail || ''), /REAL_TAIL_CAUSE/);
+  assert.deepEqual(installAssertion.verificationErrors, ['OFFICIAL_TESTS_FAILED:REAL_TAIL_CAUSE']);
+  assert.ok(installAssertion.stderrTail && installAssertion.stderrTail.length <= 1800);
 });

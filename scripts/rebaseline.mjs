@@ -31,8 +31,13 @@ function countOfficialTests(pluginDir) {
     timeout: 600_000,
   });
   const out = `${run.stdout || ''}\n${run.stderr || ''}`;
-  const tests = Number((out.match(/^# tests (\d+)/m) || [])[1] || 0);
-  const pass = Number((out.match(/^# pass (\d+)/m) || [])[1] || 0);
+  const lastNum = (key) => {
+    let val = 0;
+    for (const m of out.matchAll(new RegExp(`^# ${key} (\\d+)`, 'gm'))) val = Number(m[1]);
+    return val;
+  };
+  const tests = lastNum('tests');
+  const pass = lastNum('pass');
   if (run.status !== 0 || tests === 0 || tests !== pass) {
     throw new Error(`OFFICIAL_TESTS_NOT_GREEN:status=${run.status},tests=${tests},pass=${pass}`);
   }

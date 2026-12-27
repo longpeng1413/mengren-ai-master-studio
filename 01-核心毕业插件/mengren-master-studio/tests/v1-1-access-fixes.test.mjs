@@ -1420,6 +1420,39 @@ test('Fix 7 (v3.0.0): cross-Node permission & read-only --test-isolation compati
     normalizeReadOnlyNodeVerifyArgs(['-e', 'process.exit(0)'], { isoNoneFlag: '' }),
     ['-e', 'process.exit(0)'],
   );
+  // 严禁篡改入口脚本之后的参数、-- 分隔后的脚本参数或有值标志的值
+  assert.deepEqual(
+    normalizeReadOnlyNodeVerifyArgs(['my-runner.mjs', '--test'], { isoNoneFlag: '--test-isolation=none' }),
+    ['my-runner.mjs', '--test'],
+  );
+  assert.deepEqual(
+    normalizeReadOnlyNodeVerifyArgs(['my-runner.mjs', '--test'], { isoNoneFlag: '' }),
+    ['my-runner.mjs', '--test'],
+  );
+  assert.deepEqual(
+    normalizeReadOnlyNodeVerifyArgs(['my-runner.mjs', '--', '--test-isolation=none'], {
+      isoNoneFlag: '--test-isolation=none',
+    }),
+    ['my-runner.mjs', '--', '--test-isolation=none'],
+  );
+  assert.deepEqual(
+    normalizeReadOnlyNodeVerifyArgs(['-e', '--test'], { isoNoneFlag: '' }),
+    ['-e', '--test'],
+  );
+  assert.deepEqual(
+    normalizeReadOnlyNodeVerifyArgs(['--test', '--test-isolation=process', 'tests/clean.test.mjs'], {
+      isoNoneFlag: '',
+    }),
+    ['--test', '--test-isolation=process', 'tests/clean.test.mjs'],
+  );
+  const multiArgs = normalizeReadOnlyNodeVerifyArgs(
+    ['--test', '--test-isolation=none', '--test-reporter=tap', 'tests/a.test.mjs', 'tests/b.test.cjs'],
+    { isoNoneFlag: '' },
+  );
+  assert.equal(multiArgs[0], '--test-reporter=tap');
+  assert.equal(multiArgs[1], '--input-type=module');
+  assert.equal(multiArgs[2], '-e');
+  assert.ok(multiArgs[3].includes('tests/a.test.mjs') && multiArgs[3].includes('tests/b.test.cjs'));
 
   const base = makeTempDir('studio-fix7-node20-ro-');
   try {
@@ -1427,6 +1460,11 @@ test('Fix 7 (v3.0.0): cross-Node permission & read-only --test-isolation compati
       base,
       'tests/direct.test.mjs',
       "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('direct in-process node:test', () => assert.equal(2 + 2, 4));\n",
+    );
+    writeText(
+      base,
+      'tests/second.test.cjs',
+      "const test = require('node:test');\nconst assert = require('node:assert/strict');\ntest('second cjs in-process', () => assert.equal(3 + 3, 6));\n",
     );
     const directArgs = normalizeReadOnlyNodeVerifyArgs(['--test', '--test-isolation=none', 'tests/direct.test.mjs'], {
       isoNoneFlag: '',
@@ -1448,6 +1486,43 @@ test('Fix 7 (v3.0.0): cross-Node permission & read-only --test-isolation compati
     });
     assert.equal(parsed.realPassedCount, 1, JSON.stringify(parsed));
     assert.equal(parsed.failCount, 0);
+
+    // 多文件 .mjs + .cjs 在无 --test-isolation=none 的降级模式下也必须零子进程实跑通过
+    const multiDirectArgs = normalizeReadOnlyNodeVerifyArgs(
+      ['--test', '--test-isolation=none', '--test-reporter=tap', 'tests/direct.test.mjs', 'tests/second.test.cjs'],
+      { isoNoneFlag: '' },
+    );
+    const multiRun = spawnSync(
+      process.execPath,
+      [NODE_PERMISSION_FLAG, '--allow-fs-read=*', `--allow-fs-write=${base}`, ...multiDirectArgs],
+      { cwd: base, env: cleanEnv, encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(multiRun.status, 0, `multi-file in-process run failed: ${multiRun.stderr}`);
+    const multiParsed = parseTestRunnerOutput({
+      cmd: process.execPath,
+      args: ['--test', 'tests/direct.test.mjs', 'tests/second.test.cjs'],
+      stdout: multiRun.stdout,
+      stderr: multiRun.stderr,
+      exitCode: multiRun.status,
+    });
+    assert.equal(multiParsed.realPassedCount, 2, JSON.stringify(multiParsed));
+    assert.equal(multiParsed.failCount, 0);
+
+    // 端到端通过 freezeAndVerifyCandidate(readOnly: true) 跑多文件只读测试（跨 Node 20/24 均 0 误杀）
+    generateOnePageContract({
+      projectDir: base,
+      taskId: 'fix7-ro-multi',
+      plainRequest: '只读核查多文件测试，禁止改动项目原件',
+    });
+    const roMulti = freezeAndVerifyCandidate({
+      projectDir: base,
+      taskId: 'fix7-ro-multi',
+      verifyCmd: process.execPath,
+      verifyArgs: ['--test', '--test-isolation=none', 'tests/direct.test.mjs', 'tests/second.test.cjs'],
+      readOnly: true,
+    });
+    assert.equal(roMulti.ok, true, JSON.stringify(roMulti));
+    assert.equal(roMulti.testSummary.realPassedCount, 2);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

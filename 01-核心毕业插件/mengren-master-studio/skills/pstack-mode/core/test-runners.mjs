@@ -1246,6 +1246,7 @@ export function resolveNodePermissionFlag(probeFn = null) {
       : (flag) =>
           spawnSync(process.execPath, [flag, '--allow-fs-read=*', '-e', 'process.exit(0)'], {
             encoding: 'utf8',
+            timeout: 15000,
             windowsHide: true,
           }).status === 0;
   if (!probeFn && cachedNodePermFlag !== null) return cachedNodePermFlag;
@@ -1268,6 +1269,7 @@ export function resolveNodeTestIsolationNoneFlag(probeFn = null) {
       : (flag) =>
           spawnSync(process.execPath, [flag, '-e', 'process.exit(0)'], {
             encoding: 'utf8',
+            timeout: 15000,
             windowsHide: true,
           }).status === 0;
   if (!probeFn && cachedNodeTestIsoNoneFlag !== null) return cachedNodeTestIsoNoneFlag;
@@ -1298,6 +1300,10 @@ const NODE_VALUED_FLAGS_RO = new Set([
   '--conditions',
   '-C',
   '--env-file',
+  '--input-type',
+  '--redirect-warnings',
+  '--title',
+  '--diagnostic-dir',
   '-e',
   '--eval',
   '-p',
@@ -1309,15 +1315,39 @@ export function normalizeReadOnlyNodeVerifyArgs(
   { isoNoneFlag = resolveNodeTestIsolationNoneFlag() } = {},
 ) {
   const raw = (Array.isArray(verifyArgs) ? verifyArgs : []).map((a) => String(a ?? ''));
-  const stripped = [];
+  const nodeFlags = [];
+  const restAfterScript = [];
+  const testPositionals = [];
   let hasTestFlag = false;
   let requestedIsoNone = false;
   let hasExplicitIsoOther = false;
+  let hasIncompatibleTestFlag = false;
+  let sawInputTypeFlag = false;
+  let sawDashDash = false;
+  let testInsertPos = -1;
+
   for (let i = 0; i < raw.length; i++) {
     const a = raw[i];
+    if (a === '--') {
+      if (!hasTestFlag) {
+        restAfterScript.push(...raw.slice(i));
+        break;
+      }
+      sawDashDash = true;
+      testPositionals.push(...raw.slice(i + 1));
+      break;
+    }
+    if (!a.startsWith('-') || a === '-') {
+      if (!hasTestFlag) {
+        restAfterScript.push(...raw.slice(i));
+        break;
+      }
+      testPositionals.push(a);
+      continue;
+    }
     if (a === '--test') {
+      if (!hasTestFlag) testInsertPos = nodeFlags.length;
       hasTestFlag = true;
-      stripped.push(a);
       continue;
     }
     if (a === '--test-isolation=none' || a === '--experimental-test-isolation=none') {
@@ -1335,51 +1365,56 @@ export function normalizeReadOnlyNodeVerifyArgs(
     }
     if (a.startsWith('--test-isolation=') || a.startsWith('--experimental-test-isolation=')) {
       hasExplicitIsoOther = true;
-      stripped.push(a);
+      hasIncompatibleTestFlag = true;
+      nodeFlags.push(a);
       continue;
     }
     if (a === '--test-isolation' || a === '--experimental-test-isolation') {
       hasExplicitIsoOther = true;
-      stripped.push(a);
-      if (i + 1 < raw.length) stripped.push(raw[++i]);
+      hasIncompatibleTestFlag = true;
+      nodeFlags.push(a);
+      if (i + 1 < raw.length) nodeFlags.push(raw[++i]);
       continue;
     }
-    stripped.push(a);
+    if (a === '--input-type' || a.startsWith('--input-type=')) {
+      sawInputTypeFlag = true;
+    }
+    if (
+      a.startsWith('--test-') &&
+      !/^--test-(?:reporter|reporter-destination|name-pattern)(?:=|$)/.test(a)
+    ) {
+      hasIncompatibleTestFlag = true;
+    }
+    nodeFlags.push(a);
+    if (NODE_VALUED_FLAGS_RO.has(a) && i + 1 < raw.length) {
+      nodeFlags.push(raw[++i]);
+    }
   }
+
+  if (!hasTestFlag) {
+    if (!requestedIsoNone) return raw;
+    return isoNoneFlag ? [isoNoneFlag, ...nodeFlags, ...restAfterScript] : [...nodeFlags, ...restAfterScript];
+  }
+
+  const tailPos = sawDashDash ? ['--', ...testPositionals] : testPositionals;
+  const idx = testInsertPos >= 0 ? testInsertPos : 0;
   if (isoNoneFlag) {
-    if (requestedIsoNone || (hasTestFlag && !hasExplicitIsoOther)) {
-      const idx = stripped.indexOf('--test');
-      if (idx >= 0) return [...stripped.slice(0, idx + 1), isoNoneFlag, ...stripped.slice(idx + 1)];
-      return [isoNoneFlag, ...stripped];
-    }
-    return stripped;
+    const inject = requestedIsoNone || !hasExplicitIsoOther ? ['--test', isoNoneFlag] : ['--test'];
+    return [...nodeFlags.slice(0, idx), ...inject, ...nodeFlags.slice(idx), ...tailPos];
   }
-  if (!hasTestFlag) return stripped;
-  const positionals = [];
-  let hasIncompatibleTestFlag = false;
-  for (let i = 0; i < stripped.length; i++) {
-    const a = stripped[i];
-    if (a === '--test') continue;
-    if (a === '--') {
-      positionals.push(...stripped.slice(i + 1));
-      break;
+
+  const allJsFiles = testPositionals.length >= 1 && testPositionals.every((p) => /\.(?:mjs|cjs|js)$/i.test(p));
+  if (!hasIncompatibleTestFlag && !hasExplicitIsoOther && allJsFiles) {
+    if (testPositionals.length === 1) {
+      const single = testPositionals[0];
+      return [...nodeFlags, ...(single.startsWith('-') ? ['--'] : []), single];
     }
-    if (a.startsWith('-')) {
-      if (
-        a.startsWith('--test-') &&
-        !/^--test-(?:reporter|reporter-destination|name-pattern)(?:=|$)/.test(a)
-      ) {
-        hasIncompatibleTestFlag = true;
-      }
-      if (NODE_VALUED_FLAGS_RO.has(a) && i + 1 < stripped.length) i++;
-      continue;
+    if (!sawInputTypeFlag) {
+      const loader = `import{pathToFileURL}from'node:url';import{resolve}from'node:path';for(const f of ${JSON.stringify(testPositionals)})await import(pathToFileURL(resolve(f)).href);`;
+      return [...nodeFlags, '--input-type=module', '-e', loader];
     }
-    positionals.push(a);
   }
-  if (!hasIncompatibleTestFlag && positionals.length === 1 && /\.(?:mjs|cjs|js)$/i.test(positionals[0])) {
-    return stripped.filter((a) => a !== '--test');
-  }
-  return stripped;
+  return [...nodeFlags.slice(0, idx), '--test', ...nodeFlags.slice(idx), ...tailPos];
 }
 
 function assessReadOnlySafety(root, verifyCmd, verifyArgs, relList = []) {

@@ -330,7 +330,9 @@ export async function runInstall(options = {}) {
       skipOfficialTests: skipTests,
     });
     if (!verifyRes.ok) {
-      throw new Error(`POST_INSTALL_VERIFICATION_FAILED:${JSON.stringify(verifyRes.errors)}`);
+      const verifyErr = new Error(`POST_INSTALL_VERIFICATION_FAILED:${JSON.stringify(verifyRes.errors)}`);
+      verifyErr.verificationErrors = verifyRes.errors;
+      throw verifyErr;
     }
 
     let multiAiSync = null;
@@ -377,6 +379,9 @@ export async function runInstall(options = {}) {
       `INSTALL_FAILED_AND_ROLLED_BACK: ${err instanceof Error ? err.message : String(err)} | rollback=${JSON.stringify(rollbackResult)}`,
     );
     wrapped.rollbackResult = rollbackResult;
+    if (Array.isArray(err?.verificationErrors)) {
+      wrapped.verificationErrors = err.verificationErrors;
+    }
     throw wrapped;
   }
 
@@ -442,7 +447,18 @@ async function main() {
 if (isMainEntry(import.meta.url)) {
   main().catch((err) => {
     const code = isCliArgError(err) ? err.code : undefined;
-    console.error(JSON.stringify({ ok: false, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) }, null, 2));
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          ...(code ? { code } : {}),
+          error: err instanceof Error ? err.message : String(err),
+          ...(Array.isArray(err?.verificationErrors) ? { verificationErrors: err.verificationErrors } : {}),
+        },
+        null,
+        2,
+      ),
+    );
     process.exit(isCliArgError(err) ? 2 : 1);
   });
 }

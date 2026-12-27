@@ -86,11 +86,15 @@ export function parseNodeTestSummary(output) {
   };
 }
 
+const YAML_BLOCK_SCALAR_RE = /^[|>](?:\d+[+-]?|[+-]\d*)?$/;
+
 export function extractTapFailureDetails(output, { maxItems = 5, spawnError = null, signal = null, stderr = '' } = {}) {
   const lines = String(output || '').split(/\r?\n/);
-  const details = [];
-  const seen = new Set();
-  for (let i = 0; i < lines.length && details.length < maxItems; i++) {
+  const leafDetails = [];
+  const suiteDetails = [];
+  const seenLeaf = new Set();
+  const seenSuite = new Set();
+  for (let i = 0; i < lines.length; i++) {
     const m = /^\s*not ok\s+\d+\s*-\s*(.+)$/.exec(lines[i]);
     if (!m) continue;
     const caseName = m[1].trim();
@@ -98,57 +102,66 @@ export function extractTapFailureDetails(output, { maxItems = 5, spawnError = nu
     let codeText = '';
     let failType = '';
     let inYaml = false;
-    let yamlIndent = 0;
-    for (let j = i + 1; j < Math.min(lines.length, i + 45); j++) {
+    let yamlIndent = -1;
+    for (let j = i + 1; j < Math.min(lines.length, i + 120); j++) {
       const line = lines[j];
       const trimmed = line.trim();
-      if (/^(?:ok|not ok)\s+\d+\b/.test(trimmed) || /^1\.\.\d+/.test(trimmed) || /^#\s*tests\s+\d+/.test(trimmed)) {
-        break;
-      }
       if (!inYaml) {
+        if (/^(?:ok|not ok)\s+\d+\b/.test(trimmed) || /^1\.\.\d+/.test(trimmed) || /^#\s*tests\s+\d+/.test(trimmed)) {
+          break;
+        }
         if (trimmed === '---') {
           inYaml = true;
           yamlIndent = line.search(/\S/);
         }
         continue;
       }
-      if (trimmed === '...') break;
-      const errM = /^\s*error:\s*(.*)$/.exec(line);
+      if (!trimmed) continue;
+      const lineIndent = line.search(/\S/);
+      if (trimmed === '...' && lineIndent <= yamlIndent) break;
+      if (lineIndent < yamlIndent) break;
+      if (lineIndent > yamlIndent) continue;
+      const errM = /^error:\s*(.*)$/.exec(trimmed);
       if (errM) {
         const val = errM[1].trim();
-        if (val === '|-' || val === '|' || val === '>-' || val === '>') {
-          const baseIndent = line.search(/\S/);
+        if (YAML_BLOCK_SCALAR_RE.test(val)) {
           const parts = [];
-          for (let k = j + 1; k < Math.min(lines.length, j + 12); k++) {
+          let k = j + 1;
+          for (; k < Math.min(lines.length, j + 40); k++) {
             const sub = lines[k];
             const subTrim = sub.trim();
             if (!subTrim) continue;
             const subIndent = sub.search(/\S/);
-            if (subIndent <= baseIndent) break;
-            parts.push(subTrim);
-            if (parts.join(' ').length >= 220) break;
+            if (subIndent <= yamlIndent) break;
+            if (parts.join(' ').length < 220) parts.push(subTrim);
           }
           errText = parts.join(' ').slice(0, 220);
+          j = k - 1;
         } else {
           errText = val.replace(/^['"]|['"]$/g, '').slice(0, 220);
         }
         continue;
       }
-      const codeM = /^\s*code:\s*['"]?([^'"]+)['"]?\s*$/.exec(line);
+      const codeM = /^code:\s*['"]?([^'"]+)['"]?\s*$/.exec(trimmed);
       if (codeM && !codeText) codeText = codeM[1].trim();
-      const ftM = /^\s*failureType:\s*['"]?([^'"]+)['"]?\s*$/.exec(line);
+      const ftM = /^failureType:\s*['"]?([^'"]+)['"]?\s*$/.exec(trimmed);
       if (ftM && !failType) failType = ftM[1].trim();
-      if (yamlIndent >= 0 && line.length > 0 && line.search(/\S/) < yamlIndent) break;
     }
     const meta = [errText, codeText ? `code=${codeText}` : '', !errText && failType ? `type=${failType}` : '']
       .filter(Boolean)
       .join(' | ');
-    const entry = meta ? `${caseName} => ${meta}` : caseName;
-    if (!seen.has(entry)) {
-      seen.add(entry);
-      details.push(entry.slice(0, 320));
+    const entry = (meta ? `${caseName} => ${meta}` : caseName).slice(0, 320);
+    if (failType === 'subtestsFailed') {
+      if (!seenSuite.has(entry) && suiteDetails.length < maxItems) {
+        seenSuite.add(entry);
+        suiteDetails.push(entry);
+      }
+    } else if (!seenLeaf.has(entry) && leafDetails.length < maxItems) {
+      seenLeaf.add(entry);
+      leafDetails.push(entry);
     }
   }
+  const details = leafDetails.length > 0 ? [...leafDetails] : [...suiteDetails];
   if (spawnError && details.length < maxItems) {
     details.push(`spawnError=${String(spawnError.message || spawnError).slice(0, 240)}`);
   }

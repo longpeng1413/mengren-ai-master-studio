@@ -450,7 +450,11 @@ export function runCaseC3IsolatedInstallVerifyRollback({ kitRoot, execSubprocess
         Boolean(installJson?.verification?.checks?.deliveryGateHooks?.ok === true) &&
         Boolean(installJson?.verification?.checks?.officialRegressionTests?.ok === true);
       const installError = installJson?.error || installErrJson?.error || null;
-      const verificationErrors = installJson?.verification?.errors || null;
+      const verificationErrors =
+        installJson?.verification?.errors ||
+        installErrJson?.verificationErrors ||
+        installErrJson?.verification?.errors ||
+        null;
       const stderrTail = tailText(installRun.stderr, 1800);
       const stdoutTail = tailText(installRun.stdout, 1800);
       assertions.push({
@@ -459,8 +463,8 @@ export function runCaseC3IsolatedInstallVerifyRollback({ kitRoot, execSubprocess
         exitCode: installRun.status,
         error: installAndFullVerifyOk
           ? null
-          : installError ||
-            (Array.isArray(verificationErrors) && verificationErrors.length > 0 ? verificationErrors.join('; ') : null) ||
+          : (Array.isArray(verificationErrors) && verificationErrors.length > 0 ? verificationErrors.join('; ') : null) ||
+            installError ||
             stderrTail ||
             stdoutTail,
         ...(installAndFullVerifyOk

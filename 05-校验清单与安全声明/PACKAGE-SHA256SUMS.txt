@@ -71,7 +71,7 @@ e17fb42753512cf198e792c623f38ad276c92c6daadd4c30d12e26987545e1f8  01-核心毕�
 61d1112aba82814bfaf81d5e1405c002be47fa2510ccdcb752a2a402ad303b81  01-核心毕业插件/mengren-master-studio/tests/v2-autonomy-and-probes.test.mjs
 8f85c2946e7a4d86c88607923462304f0bb0a2c9a1d9e3d8f43c3b7dfdcf0e99  02-全局自动化配套层/hooks.fragment.json
 9dfc1c94227ae080422210d4bbeda76c72fb9ef474516f9d000b414613cdbbc8  02-全局自动化配套层/rules/studio-lifecycle-and-bootstrap.md
-608f6d76c83a820111b0c53897a55d2e691072b472dad4e1cbed8d4e2230dc46  02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs
+40dec8d8a5caefff1ac4aa0aae81ed9b90c5682afdff46c13cf8707d8c9a61f8  02-全局自动化配套层/tools/studio-delivery-gate-hook.mjs
 ce3e6ba9f21415515f56456ff1070c12c4562638cc0745f266f993ee31157a81  02-全局自动化配套层/tools/studio-probes.mjs
 7f9fb8111bea843bd12fa69f4370053b29abdc6f5a436185477efe1e693f341e  02-全局自动化配套层/tools/studio-project-bootstrap.mjs
 ecac3f9263ebb8dac325235f9b5d7d56ad78852e6c90373b8a94e0ca8d01921d  02-全局自动化配套层/tools/studio-resolve-root.mjs

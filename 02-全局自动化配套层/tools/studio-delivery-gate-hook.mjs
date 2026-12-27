@@ -69,7 +69,7 @@ if (
           }
         } else if (evt0 === 'pre-tool' && FAST_EXEC_TOOLS.has(name0)) {
           const cmd0 = String(args0?.CommandLine ?? args0?.command ?? args0?.cmd ?? '').trim();
-          const ws0 = String(p0?.cwd || (Array.isArray(p0?.workspacePaths) ? p0.workspacePaths[0] : '') || '').trim();
+          const ws0 = String((Array.isArray(p0?.workspacePaths) ? p0.workspacePaths[0] : '') || p0?.cwd || '').trim();
           if (cmd0 && cmd0.length <= 120 && ws0 && !FAST_UNSAFE_CMD_RE.test(cmd0)) {
             const isRoGit = FAST_RO_GIT_RE.test(cmd0);
             const isPlainTest = !isRoGit && FAST_PLAIN_TEST_RE.test(cmd0);
@@ -88,7 +88,7 @@ if (
                   ]);
                   const absW = resP(ws0);
                   const wKey = process.platform === 'win32' ? absW.toLowerCase() : absW;
-                  const sFile = `${sd0}/studio-gate-state-${createHash('sha256').update(wKey).digest('hex').slice(0, 16)}.json`;
+                  const sFile = `${sd0}/ws-${createHash('sha256').update(wKey).digest('hex').slice(0, 16)}.json`;
                   if (!existsSync(sFile)) {
                     fastAllow = true;
                   } else {

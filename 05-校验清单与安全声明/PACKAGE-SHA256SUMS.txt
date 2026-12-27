@@ -1,5 +1,5 @@
-# mengren-ai-master-studio package SHA-256 (v3.0.0 / core b84119333f28)
-# Core Plugin Tree SHA-256: b84119333f28bcd844bcd31a1fe55c555dff806e61f2b82d0143b97ad6bd13d0
+# mengren-ai-master-studio package SHA-256 (v3.0.0 / core e753ba774efd)
+# Core Plugin Tree SHA-256: e753ba774efdc740ec74e9d64b2ff6418652bcc967bffdb935b030393cd5a058
 # Core Engine SHA-256: 5473d592b46a9adfd9b3657325785a41581d0adc245e0361a153bc86e1607a44
 # Total Tracked Files (excluding self): 124
 
@@ -7,7 +7,7 @@
 b60ee02a4c9edc93259d334642b60a90aaf417115a678cd4c524a21286a9b6c5  .github/workflows/studio-verify.yml
 9c5fd4ea3061c5a51dcf9964d6ae58b27f6cb454a3045adea3c6cbeac89242db  .gitignore
 dcd2b0602bf5f580d81984dea99b4672a6a65775a77a78a09fd437262ba603ae  .prettierrc.json
-942ddba1141da034fa9a74df06bbd2e522aa13cd312546b67a3aa3e1a96caec2  00-先读我-快速开始与目录导览.md
+edaabf88ae4fa679a7086d7d252d48b46b20790a6e4f1d8d9dc2512602b02a27  00-先读我-快速开始与目录导览.md
 be3fa4dbd5eb371a46d8b229fd3a107405a4169a6eed29e426930e55128883cd  01-核心毕业插件/mengren-master-studio/README.md
 40710097d9dafba3db583e848682d1e259f07520033296deb3f19b4c0fcbd1ee  01-核心毕业插件/mengren-master-studio/agents/pstack-architect.md
 b324c1bafa059b7cd59124fff9e2ee3c40dd8ca21caef0b0901cc2a0e4010a08  01-核心毕业插件/mengren-master-studio/agents/pstack-builder.md
@@ -41,9 +41,9 @@ e3f8a8c71f83ff7abd88cc3c6ae0801fe33f1d24734549800a990e297384b1d2  01-核心毕�
 3a25433feead06915008194f8fa4c06dd8c573484bfe4caae395a01d19fba7ec  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/qa-auditor.mjs
 b60bbcc9054cad5683b65d4a7123e02addfe5d9035182b30b34e39e22996c806  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/receipt.mjs
 f46ca980943a6d23912418ac6761ca6ab3a42499e013775c85c7f6b935125168  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/remote-trust.mjs
-be1d1ca602804b8a0517874e18a5f12ca8580f53b1852a3b64f7d5cb902c2d6b  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/robot-registry.mjs
+5e21f72bccf2f7257662658b8bf2a73992263d6fbc8347f174771ed1bc11e94c  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/robot-registry.mjs
 aeb26fdd95fbaf85af581e85114d5626724366f49ad00a92f1d06bf3c70164af  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/script-lint.mjs
-23c1e219e649d9ea96fde26ec964323f8734c66d89046dd8ba61b2a996da9f60  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/shell-parse.mjs
+596799f1a77c58874b2fac81cde22049b9c976016080729384200684d8da1e04  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/shell-parse.mjs
 b2acfdc6cc72fef5feea116d7a072e7b0a492b6e3e161ca6490f02c2444c2eb9  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/surface.mjs
 c54354817d62889c2c0e4b65f9f0f497b0dfaf14909e60b0aeaf724da0854fc8  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/test-runners.mjs
 d9226314c049afde42c2f368eecc0fa07c6ab811fe80d8b8d87c948b539348bd  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/visual-audit.mjs
@@ -52,7 +52,7 @@ e2f5ba697c84bb4121cab172a3074df6ca5e4318b0b8e8cf874d6d53d9cac06d  01-核心毕�
 e0c49384ef9cc4b381cc3d260df016adcf71dd59de29d335223f3a567fea6817  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/hooks/hook-utils.mjs
 743bb8d16c8f810236f4d70605ff2e48a4fc586e81d64d8424b83fc0ef0a190b  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/hooks/post-tool.mjs
 1622c3fea0892659acd9e6b504c130fd58b975077bf4a4e3bc3692a32529ecaa  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/hooks/pre-tool.mjs
-84b261afe2b744dba9a121a039506eea364db94b1ccd38d31b941c63aea96fdd  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/hooks/run-verified.mjs
+4e20d37ad4ea0928f01fa8276b945b98a3eaeecd9976f907b9487a01759f8350  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/hooks/run-verified.mjs
 58d536996242e6d3a223b0201c440a598ac9d9d9a45db47ca20b1c5d4cf6296e  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/hooks/stop.mjs
 8d8383614243f67a1158b2114cd475f7c7a34e97d80723408c09dee25fd1101b  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/probes/gui-evidence.mjs
 6ae14b4c5ade9190e386ad96e696e716e11a912abaeb56acf7a049922d80e312  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/profiles/chart-kline.mjs
@@ -82,18 +82,18 @@ b4a753ec7ba7c9e134af0dcbcb437dd6ce8b247e16393820585a0d31f2273c67  02-全局自�
 74cc8c040d29b995fc616f8a748725f3a5f13a47107305ab0352717c0f3b9735  03-可选推荐全局体验规则/rules/model-effort-advisor.md
 4f1e9e014241f645aa745d3415d2abafed79d04f7952538575028b94db2e5dc7  03-可选推荐全局体验规则/rules/open-artifact-location.md
 63c52fa4f0259d33d84ce4ed81ac3ab57244e10081775815ee44b846c246c591  03-可选推荐全局体验规则/rules/slash-command-advisor.md
-fc59ac31e2e68f2faaafdf67a1f11f72e78c70169fe6147082828ce018dc5f4a  04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html
+e7329470a8085c3ac765e751d7732255a33f9ab0f7a4dd2ccb368a32d2602a60  04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html
 1a5b5e5bf1fcf399ddec5c48e2276abaa54fd84862d00ecb624a4d721a6e3e6a  04-安装指南与方法论传授手册/核心方法论与设计原理-分享讲义.md
 6c0b5128a2ea8d48c8975935e7ec36acbe176fd9264034ada7ee8909cb3b1c7e  04-安装指南与方法论传授手册/跨电脑与跨AI工具部署教程.md
-07ff8f8c28c5580d305db8a44e871956aca6a0d4e73c07cd28a2edba8a212806  05-校验清单与安全声明/PLUGIN-BASELINE-SHA256SUMS.txt
-b7f9ee2d287dc248560787a4cab7214da5241b069b99740d4d774b4544e26af6  05-校验清单与安全声明/approved-plugin-files-sha256.json
-36a43fdc0336dc57e45366490904860c83eafaae63eab543c94a232ba3f52fca  05-校验清单与安全声明/隐私脱敏与已知边界声明.md
+716dee92bd3411dbd1102ae212aa7fa5d24f640449033bf210da624eb660cca3  05-校验清单与安全声明/PLUGIN-BASELINE-SHA256SUMS.txt
+2b2cae2e2543b84a72abb7c82e32d5d4b09d36dc3d71eb4d003a0b4c270486e0  05-校验清单与安全声明/approved-plugin-files-sha256.json
+b916beb7eed5339bebd99e2d077b2cfb3f9b851f6388c3fd0050f1b2e08e9329  05-校验清单与安全声明/隐私脱敏与已知边界声明.md
 c5c40ce1aa1c6c20755477eb33d0baf04abeb39aa6b4303fef23e7a587d1f220  AGENTS.md
 d0e7eb274de6318b962461639608d30f546b28ea9cc00e6c56012af332c785c7  CHANGELOG.md
 dd81185b63f1196babb4d671f7b40dddbbbe90ba8de48d54e6a2a9911a41a284  LICENSE
-21a2e719aa6dbd80e5e7b44363abe3321a8376b6a9f80ebf3c8402ada25279ef  README.md
+cfa67ed722144ab4ce292b059d066938943b9d463d83c01b3aaf8c365fac74be  README.md
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  docs/.nojekyll
-fc59ac31e2e68f2faaafdf67a1f11f72e78c70169fe6147082828ce018dc5f4a  docs/index.html
+e7329470a8085c3ac765e751d7732255a33f9ab0f7a4dd2ccb368a32d2602a60  docs/index.html
 d54b4a9dc29c050956b9a044169a6c24ebb218d5d7bd9206947d1ce2b778e331  exports/deepseek-master-studio.md
 1b23f8b0afac8c5cf0233af90b66f93819e4a7d36a392fd8fa3d82f35322037d  exports/kimi-master-studio.md
 918297002ef361fd96d35dc76942b062025b839b22d66760dd57f8dfa3160796  exports/mengren-master-studio-web-prompt.md
@@ -113,14 +113,14 @@ c563d9a7286b32024d1c611bdad781419d573d00e71133904b36b476708caeb0  scripts/update
 19f4cb2263bd5fc18d9932a02754714951273805cd85d724503b8d757c8eadf1  tests/anti-fake-green-v4.test.mjs
 862e3ef9effe0713d1c4ae8d7e036e31e3aca5b74a10a44feb46dc861041e2ca  tests/audit-projects.test.mjs
 839c8cea05463ca254bafe22b721689b3101d4a87072bcb9eac8ac100cafe0e9  tests/bootstrap-native-workspace.test.mjs
-c0479a64dc587f95de6ad84793adf3141752f34176e296bba2e0d7b15779f462  tests/collab-audit-ledger.test.mjs
-b1d42636372c703fdca95621c361f35584b349500238055b28cfe670609868ad  tests/delivery-gate-hook.test.mjs
+3c3a8c1a95d42e068bda9816f7c39ddbf62c8f53471ff9317341587b2883ba89  tests/collab-audit-ledger.test.mjs
+5fe0876c550187c003887f9a843e5c271d1bf5cedc83971e8c2a9f556539982a  tests/delivery-gate-hook.test.mjs
 6ab71f02dfbc17dc74d9c2a62a4be84a4fb7c273eb48b270b680739dc615321e  tests/portable-kit.test.mjs
 9402394aee286e095575f6e22f2dbe1697c56804b8bae033670244c256822ae9  tests/stage1-p0-security.test.mjs
 2a122fa1d244c24f465f8a29c2662e3046da31f2f6172166174ecb32c64061e3  tests/stage2-trust-root.test.mjs
 439206887ae3ad1d836e847a5e8e812a095c7acc477fe9315ba7d526c88e8211  tests/stage3-low-false-positive-and-profiles.test.mjs
 ff0a6b660dfbaf871dcebb127c37ae924da8c921687b5105607adb851c81d4c0  tests/stage4-performance.test.mjs
-fec7ced2bfa458719384ef13c6a34db78bcd07f70098d398e5a189f6104709cb  tests/stage5-simplification-and-gc.test.mjs
+d9f2ec95228eb309dd6b9d2cc3fde5d558f280eacc67efb5c3455236eeff6c02  tests/stage5-simplification-and-gc.test.mjs
 1ab5b13e458e04a756490ffde94586664d260ba4701761184a9ed842f4ca4832  tests/universal-installer.test.mjs
 d9c09172112ee63767195adf1a94995ce07b6f4bf103e64af86212094eb76616  一键卸载与回滚.bat
 bc5ddf6dd718c70acf466560a35b88004428a4f99ab2f9c15872f9cc6a4229e5  一键同步全部AI软件.bat

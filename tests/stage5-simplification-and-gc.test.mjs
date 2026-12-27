@@ -526,6 +526,58 @@ test('S5-6: 单源版本号同步——仅改 package.json 一处后运行 rebas
 
     const oldPkg = JSON.parse(readFileSync(join(sb, 'package.json'), 'utf8'));
     const oldVer = oldPkg.version;
+    const oldManifest = JSON.parse(
+      readFileSync(join(sb, '05-校验清单与安全声明', 'approved-plugin-files-sha256.json'), 'utf8'),
+    );
+    const oldShortId = String(oldManifest.shortId || String(oldManifest.pluginTreeSha256 || '').slice(0, 12));
+    const seedSyntheticDotAgents = (targetRoot) => {
+      const projJson = join(targetRoot, '.agents', 'studio-project.json');
+      const govMd = join(targetRoot, '.agents', 'rules', 'studio-governance.md');
+      const skillMd = join(targetRoot, '.agents', 'skills', 'verify-mengren-ai-master-studio', 'SKILL.md');
+      if (!existsSync(projJson)) {
+        mkdirSync(join(targetRoot, '.agents'), { recursive: true });
+        writeFileSync(
+          projJson,
+          JSON.stringify({ schema: 1, studioVersion: oldShortId, projectName: 'mengren-ai-master-studio' }, null, 2) + '\n',
+          'utf8',
+        );
+      }
+      if (!existsSync(govMd)) {
+        mkdirSync(join(targetRoot, '.agents', 'rules'), { recursive: true });
+        writeFileSync(
+          govMd,
+          [
+            '# mengren-ai-master-studio · 大师研发体系项目承接规则',
+            '',
+            `1. 继承全局 \`mengren-master-studio\`（v${oldVer}）全自动研发治理引擎。`,
+            '',
+            '<!-- STUDIO_MANAGED_SECTION:START -->',
+            `## 受管标准治理条款（v${oldVer} / ${oldShortId}）`,
+            `- v${oldVer} 三道硬底线 + 分层信任根。`,
+            '<!-- STUDIO_MANAGED_SECTION:END -->',
+            '',
+          ].join('\n'),
+          'utf8',
+        );
+      }
+      if (!existsSync(skillMd)) {
+        mkdirSync(join(targetRoot, '.agents', 'skills', 'verify-mengren-ai-master-studio'), { recursive: true });
+        writeFileSync(
+          skillMd,
+          [
+            '# mengren-ai-master-studio · 项目专属验证技能',
+            '',
+            '<!-- STUDIO_MANAGED_SECTION:START -->',
+            `### 全功能检测机器人三层架构与标准 JSON 证据契约（v${oldVer} / ${oldShortId}）`,
+            `### v${oldVer} 三道硬底线、分层信任根与反假绿 4.0`,
+            '<!-- STUDIO_MANAGED_SECTION:END -->',
+            '',
+          ].join('\n'),
+          'utf8',
+        );
+      }
+    };
+    seedSyntheticDotAgents(sb);
     const changelogBefore = readFileSync(join(sb, 'CHANGELOG.md'), 'utf8');
 
     oldPkg.version = '3.8.0';
@@ -595,6 +647,33 @@ test('S5-6: 单源版本号同步——仅改 package.json 一处后运行 rebas
     ]) {
       const t = readFileSync(join(sb, coreMd), 'utf8');
       assert.ok(t.includes('v3.9.9'), `${coreMd} 必须纳入单源版本同步至 v3.9.9`);
+    }
+
+    // 显式验证干净克隆机（无 .agents/ 拷贝）的合成 .agents/ 分支也能 100% 同步版本号与基线短指纹
+    const cleanSb = join(sb, 'clean-clone-dot-agents');
+    mkdirSync(cleanSb, { recursive: true });
+    seedSyntheticDotAgents(cleanSb);
+    const { syncOuterVersionAndCounts } = await import(
+      pathToFileURL(join(KIT_ROOT, 'scripts', 'sync-version-and-counts.mjs')).href
+    );
+    syncOuterVersionAndCounts({
+      kitRoot: cleanSb,
+      version: '3.9.9',
+      prevVersion: oldVer,
+      shortId: newShortId,
+      prevShortId: oldShortId,
+      syncExports: false,
+      syncDocs: false,
+    });
+    assert.equal(
+      JSON.parse(readFileSync(join(cleanSb, '.agents', 'studio-project.json'), 'utf8')).studioVersion,
+      newShortId,
+      '干净克隆机合成 .agents/studio-project.json 必须同步至新基线',
+    );
+    for (const rel of ['.agents/rules/studio-governance.md', '.agents/skills/verify-mengren-ai-master-studio/SKILL.md']) {
+      const t = readFileSync(join(cleanSb, rel), 'utf8');
+      assert.ok(t.includes('3.9.9') && t.includes(newShortId), `干净克隆机合成 ${rel} 必须同步版本与基线`);
+      assert.equal(t.includes(`v${oldVer}`), false, `干净克隆机合成 ${rel} 不得残留旧版本 v${oldVer}`);
     }
   } finally {
     rmSync(sb, { recursive: true, force: true });

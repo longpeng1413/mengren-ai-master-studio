@@ -13,6 +13,7 @@ import {
 import {
   extractEarlyStopIdentity,
   extractSegmentHead,
+  quoteCommandArgs,
   tokenizeShellWords,
   unwrapSubshellCommands,
 } from '../core/shell-parse.mjs';
@@ -405,12 +406,10 @@ export function runVerifiedRuntimeCommand({
   const root = resolve(projectDir);
   const normScope = String(scope || 'platform').toLowerCase();
   const cmdStr = commandArgs.join(' ');
-  const cmdStrQuoted = commandArgs
-    .map((a) => (/\s/.test(String(a)) && !/^["'].*["']$/.test(String(a)) ? `"${a}"` : String(a)))
-    .join(' ');
+  const cmdStrQuoted = quoteCommandArgs(commandArgs);
   const cmdStrForMatch = normalizeCommandPathsForProject(cmdStrQuoted, root);
   const profile = loadProjectProfile(root);
-  const cmdCls = classifyVerifyCommand(cmdStr, commandArgs, root, profile);
+  const cmdCls = classifyVerifyCommand(cmdStrQuoted, commandArgs, root, profile);
   if (!cmdCls.ok)
     return { ok: false, exitCode: 2, error: cmdCls.code, subcode: cmdCls.subcode || null, reason: cmdCls.reason };
 
@@ -702,7 +701,7 @@ export function runVerifiedRuntimeCommand({
       garbledCount: 0,
     },
     visualInspection: qaAudit?.visualInspectionSummary || { declared: false, ok: false, inspectedSha256s: [] },
-    command: cmdStr,
+    command: cmdStrQuoted,
     scenarios,
     ok: passed,
     exitCode,
@@ -724,11 +723,11 @@ export function runVerifiedRuntimeCommand({
 
   state.activeVerifyRun = null;
   const esOpts = { profile, workspaceDir: root, platformHint: platformExplicit ? normPlat : '', scopeHint: normScope };
-  const ident = extractEarlyStopIdentity(cmdStr, profile, root, esOpts);
+  const ident = extractEarlyStopIdentity(cmdStrQuoted, profile, root, esOpts);
   state.lastRunVerifiedEvent = { sig: ident.key, finishedAt, ok: passed };
   let cbAutoClearedMode = '';
   if (passed) {
-    const cl = clearCommandFailureOnSuccess(state, cmdStr, esOpts);
+    const cl = clearCommandFailureOnSuccess(state, cmdStrQuoted, esOpts);
     const prevFail =
       state.lastRuntimeVerifyFailed || cl.previousRecord
         ? cl.previousRecord?.lastErrorTail || state.lastRuntimeVerifyFailure || ''
@@ -773,7 +772,7 @@ export function runVerifiedRuntimeCommand({
         recordAutoLessonOnRecovery({
           workspaceDir: root,
           platform: coveredPlatforms[0] || normPlat,
-          failureRecord: { symptom: prevFail, cmdStr },
+          failureRecord: { symptom: prevFail, cmdStr: cmdStrQuoted },
           mutatedFiles: [...state.mutatedFiles, ...(fp.codeChangedFiles || [])],
         });
       } catch {}
@@ -794,7 +793,7 @@ export function runVerifiedRuntimeCommand({
   } else if (abortedSignal || timedOut) {
     invalidateByKill(state, finishedAt);
     state.lastRuntimeVerifyFailure = timedOut ? 'VERIFY_TIMED_OUT' : `VERIFY_ABORTED_${abortedSignal}`;
-    recordCommandFailure(state, { cmdStr, exitCode, errorTail: state.lastRuntimeVerifyFailure, fp, ...esOpts });
+    recordCommandFailure(state, { cmdStr: cmdStrQuoted, exitCode, errorTail: state.lastRuntimeVerifyFailure, fp, ...esOpts });
   } else {
     state.lastRuntimeVerifyFailed = true;
     state.lastRuntimeVerifyFailure =
@@ -802,7 +801,7 @@ export function runVerifiedRuntimeCommand({
     delete state.runtimeVerifyPlatforms[receiptKey];
     for (const cp of coveredPlatforms) delete state.runtimeVerifyPlatforms[cp];
     recordCommandFailure(state, {
-      cmdStr,
+      cmdStr: cmdStrQuoted,
       exitCode,
       errorTail: rejectReason || state.lastRuntimeVerifyFailure,
       fp,

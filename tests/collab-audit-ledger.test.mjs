@@ -291,11 +291,28 @@ test('5. log-decision.mjs invocations and --run-verified commands do not double-
     assert.equal(existsSync(join(root, '.audit', 'agent_collab_log.md')), false);
     assert.equal(existsSync(join(root, '.audit', 'decisions.tsv')), false);
 
-    const runRes = withGateEnv(stateDir, {}, () =>
+    // 内联 node -e 必须被前置拦截（无论 process.execPath 是否含 Windows 空格路径），不写决策账本
+    const inlineBlocked = withGateEnv(stateDir, {}, () =>
       runVerifiedRuntimeCommand({
         projectDir: root,
         platform: 'desktop',
         commandArgs: [process.execPath, '-e', 'process.exit(1)'],
+      }),
+    );
+    assert.equal(inlineBlocked.ok, false);
+    assert.equal(inlineBlocked.exitCode, 2);
+    assert.equal(inlineBlocked.error, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
+    assert.equal(existsSync(join(root, '.audit', 'decisions.tsv')), false);
+
+    // 真实脚本文件（非内联 -e）才会真正执行并向 decisions.tsv 写入恰好 1 行失败决策记录
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    const failScript = join(root, 'scripts', 'verify-fail.mjs');
+    writeFileSync(failScript, 'process.exit(1);\n', 'utf8');
+    const runRes = withGateEnv(stateDir, {}, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: root,
+        platform: 'desktop',
+        commandArgs: [process.execPath, failScript],
       }),
     );
     assert.equal(runRes.ok, false);

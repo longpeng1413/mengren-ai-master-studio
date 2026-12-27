@@ -11,6 +11,7 @@ import {
   extractSegmentHead,
   isReadOnlyQueryCommand,
   parseGitInvocation,
+  quoteCommandArgs,
   resolveShellVars,
   stripQuotedText,
   tokenizeShellWords,
@@ -338,7 +339,7 @@ function unwrapCommandRunner(firstWord, rawHead, tokens) {
   const advanceTo = (idx) => {
     if (idx >= toolTokens.length) return false;
     rawToolHead = toolTokens[idx];
-    toolWord = basename(rawToolHead).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+    toolWord = basename(String(rawToolHead || '').replace(/\\/g, '/')).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
     toolTokens = toolTokens.slice(idx + 1);
     wasWrapped = true;
     return true;
@@ -382,7 +383,7 @@ function unwrapCommandRunner(firstWord, rawHead, tokens) {
         while (nextIdx < toolTokens.length && toolTokens[nextIdx] === '--') nextIdx++;
         if (nextIdx < toolTokens.length) {
           rawToolHead = toolTokens[nextIdx];
-          toolWord = basename(rawToolHead).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+          toolWord = basename(String(rawToolHead || '').replace(/\\/g, '/')).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
           toolTokens = toolTokens.slice(nextIdx + 1);
           wasWrapped = true;
           continue;
@@ -477,7 +478,19 @@ function isDirectValidE2eRunner(toolWord, toolTokens, segText) {
 }
 
 export function classifyVerifyCommand(cmdStr, argv = [], root = '', profile = null, _depth = 0) {
-  const raw = String(cmdStr || (Array.isArray(argv) ? argv.join(' ') : '') || '').trim();
+  const hasStructuredArgv = Array.isArray(argv) && argv.length > 1;
+  const quotedArgv =
+    Array.isArray(argv) && argv.length > 0
+      ? argv.length > 1
+        ? quoteCommandArgs(argv)
+        : String(argv[0] ?? '').trim()
+      : '';
+  const trimmedCmd = String(cmdStr || '').trim();
+  const raw = (
+    !trimmedCmd || (hasStructuredArgv && trimmedCmd === argv.join(' ').trim())
+      ? quotedArgv
+      : trimmedCmd
+  ).trim();
   if (!raw) {
     return {
       ok: false,
@@ -535,7 +548,7 @@ export function classifyVerifyCommand(cmdStr, argv = [], root = '', profile = nu
     const { toolWord, toolTokens } = unwrapCommandRunner(head.firstWord, head.rawHead, rawTokens);
 
     if (['npm', 'pnpm', 'yarn'].includes(toolWord)) {
-      const scriptName = extractNpmLikeScriptName(toolWord, toolTokens.join(' '));
+      const scriptName = extractNpmLikeScriptName(toolWord, quoteCommandArgs(toolTokens));
       if (scriptName) {
         if (scriptName === 'test' || scriptName === 't' || /^test:unit$/i.test(scriptName)) {
           return {

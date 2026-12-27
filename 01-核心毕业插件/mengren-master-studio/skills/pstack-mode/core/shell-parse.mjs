@@ -254,6 +254,21 @@ export function spawnCommandCrossPlatform(cmd, args = [], opts = {}) {
   return res;
 }
 
+export function quoteCommandArgs(args) {
+  if (!Array.isArray(args)) return '';
+  return args
+    .map((a) => {
+      const s = String(a ?? '');
+      if (!s) return '""';
+      if (!/[\s;|&]/.test(s)) return s;
+      if (/^(?:"[^"]*"|'[^']*')$/.test(s)) return s;
+      if (!s.includes('"') && !s.endsWith('\\')) return `"${s}"`;
+      if (!s.includes("'")) return `'${s}'`;
+      return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    })
+    .join(' ');
+}
+
 export function stripQuotes(str) {
   const s = String(str ?? '').trim();
   if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
@@ -535,7 +550,7 @@ export function extractSegmentHead(seg) {
   const headMatch = rest.match(/^(?:"([^"]*)"|'([^']*)'|(\S+))(?:\s+(.*))?$/s);
   if (!headMatch) return { envPart, rawHead: '', firstWord: '', argsRest: '', rest };
   const rawHead = headMatch[1] ?? headMatch[2] ?? headMatch[3] ?? '';
-  const firstWord = basename(rawHead).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+  const firstWord = basename(rawHead.replace(/\\/g, '/')).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
   return { envPart, rawHead, firstWord, argsRest: headMatch[4] || '', rest };
 }
 

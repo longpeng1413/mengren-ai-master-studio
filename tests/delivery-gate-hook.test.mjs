@@ -6055,3 +6055,109 @@ test('v2.1.0 外围端到端回归：预发部署放行、语义早停拦截、�
     rmSync(sb, { recursive: true, force: true });
   }
 });
+
+test('Windows 空格路径命令分类与 runVerifiedRuntimeCommand 防逃逸（正例 + 8 类绕过变体）', () => {
+  const sb = makeSandbox('studio-gate-win-space-path-');
+  const stateDir = join(sb, 'states');
+  const proj = join(sb, 'demo app');
+  try {
+    mkdirSync(join(proj, 'scripts'), { recursive: true });
+    mkdirSync(join(proj, '.agents', 'skills', 'verify-demo'), { recursive: true });
+    mkdirSync(join(proj, '.audit'), { recursive: true });
+    writeFileSync(
+      join(proj, 'package.json'),
+      JSON.stringify({ name: 'demo-space-app', scripts: { test: 'node --test', 'verify:accept': 'node scripts/e2e-robot.mjs' } }, null, 2) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, 'scripts', 'e2e-robot.mjs'),
+      `import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+const out = resolve(process.cwd(), '.audit/evidence/qa-cli.json');
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, JSON.stringify({
+  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'cli', exitCode: 0, passed: 1, failed: 0,
+  runtimeEvidence: { entryScript: 'scripts/e2e-robot.mjs', realSubprocessesExecuted: 1 },
+  cases: [{ name: 'space-path-ok', status: 'PASS', ok: true, durationMs: 12 }],
+  metrics: { worstTop3Ms: [12] }, anomalies: []
+}, null, 2), 'utf8');
+console.log('STUDIO_QA_REPORT=.audit/evidence/qa-cli.json');
+`,
+      'utf8',
+    );
+    writeFileSync(
+      join(proj, '.agents', 'studio-project.json'),
+      JSON.stringify({
+        schema: 1,
+        projectName: 'demo-space-app',
+        platforms: ['CLI'],
+        commands: { fullAccept: ['node scripts/e2e-robot.mjs'] },
+        verifySkill: { name: 'verify-demo', skillMdRel: '.agents/skills/verify-demo/SKILL.md' },
+      }, null, 2) + '\n',
+      'utf8',
+    );
+    initGitRepo(proj);
+
+    // 反例变体 1~8：含空格可执行路径（Windows Program Files 等）通过 argv 或未加引号 join 均必须 100% 拦截
+    const bypassCases = [
+      { label: 'argv fallback node -e', cmd: '', argv: ['C:\\Program Files\\nodejs\\node.exe', '-e', 'process.exit(0)'], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'unquoted join node --eval', cmd: 'C:\\Program Files\\nodejs\\node.exe --eval console.log(1)', argv: ['C:\\Program Files\\nodejs\\node.exe', '--eval', 'console.log(1)'], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'argv fallback node -p with quotes', cmd: '', argv: ['C:\\Program Files\\nodejs\\node.exe', '-p', 'console.log("hello world")'], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'argv fallback node --test', cmd: '', argv: ['C:\\Program Files\\nodejs\\node.exe', '--test', 'tests/unit.test.mjs'], subcode: null },
+      { label: 'argv fallback python -c', cmd: '', argv: ['C:\\Program Files\\Python 312\\python.exe', '-c', 'print("ok")'], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'argv fallback pwsh -Command', cmd: '', argv: ['C:\\Program Files\\PowerShell\\7\\pwsh.exe', '-Command', 'Write-Host OK'], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'argv fallback bash -c', cmd: '', argv: ['C:\\Program Files\\Git\\bin\\bash.exe', '-c', 'echo OK'], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'env wrapper + space node -e', cmd: '', argv: ['env', 'CI=1', 'C:\\Program Files\\nodejs\\node.exe', '-e', '1'], subcode: 'INLINE_EVAL_REJECTED' },
+      { label: 'npm --prefix with spaces run test', cmd: '', argv: ['npm', '--prefix', 'C:\\My Projects\\demo app', 'run', 'test'], subcode: null },
+    ];
+    for (const tc of bypassCases) {
+      const cls = classifyVerifyCommand(tc.cmd, tc.argv, proj);
+      assert.equal(cls.ok, false, `Windows 空格路径绕过变体必须拦截 [${tc.label}]: ${JSON.stringify(cls)}`);
+      assert.equal(cls.code, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY', `[${tc.label}] 错误码不符`);
+      if (tc.subcode) assert.equal(cls.subcode, tc.subcode, `[${tc.label}] subcode 应为 ${tc.subcode}`);
+    }
+
+    // 真实 runVerifiedRuntimeCommand 入口下使用 process.execPath（Windows 本机常含 Program Files 空格）传 -e / --test 必须前置拒签
+    const rvEval = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'desktop',
+        commandArgs: [process.execPath, '-e', 'process.exit(1)'],
+      }),
+    );
+    assert.equal(rvEval.ok, false);
+    assert.equal(rvEval.exitCode, 2);
+    assert.equal(rvEval.error, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
+    assert.equal(rvEval.subcode, 'INLINE_EVAL_REJECTED');
+
+    const rvTest = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'desktop',
+        commandArgs: [process.execPath, '--test', 'tests/unit.test.mjs'],
+      }),
+    );
+    assert.equal(rvTest.ok, false);
+    assert.equal(rvTest.exitCode, 2);
+    assert.equal(rvTest.error, 'UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY');
+
+    // 正例：Windows 空格路径执行真实机器人脚本必须零误杀，且写入回执的 command 字段保留引号可供后续二次校验
+    assert.equal(
+      classifyVerifyCommand('', ['C:\\Program Files\\nodejs\\node.exe', 'C:\\My Projects\\demo app\\scripts\\e2e-robot.mjs'], proj).ok,
+      true,
+      'Windows 空格路径执行合法机器人脚本不得误杀',
+    );
+    const rvLegit = withStateDirEnv(stateDir, () =>
+      runVerifiedRuntimeCommand({
+        projectDir: proj,
+        platform: 'desktop',
+        scope: 'platform',
+        commandArgs: [process.execPath, join(proj, 'scripts', 'e2e-robot.mjs')],
+      }),
+    );
+    assert.equal(rvLegit.ok, true, `含空格目录+execPath 合法机器人应通过: ${JSON.stringify(rvLegit)}`);
+    assert.equal(classifyVerifyCommand(rvLegit.receipt.command, [], proj).ok, true, '签发回执中的 command 二次校验必须通过');
+  } finally {
+    rmSync(sb, { recursive: true, force: true });
+  }
+});

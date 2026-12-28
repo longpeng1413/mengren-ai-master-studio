@@ -1,9 +1,9 @@
 {
   "name": "mengren-ai-master-studio",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "private": false,
   "type": "module",
-  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v3.0.1 通用微内核与分层信任根研发治理套件：以「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」为安全架构，涵盖 P0 复审加固（拒自声明远端状态/保护插件与密钥与状态目录/收回内部签名导出/签名快照与状态防洗白/跨目录目标仓解析/真工具链判定/按会话桌面白名单与只读隔离）、通用内核零垂类词 + 可选领域 Profile、120ms 钩子性能、Prettier + <=290KB gzip 字节预算与 Node 20/24 双矩阵 CI",
+  "description": "土豆姐 (Lauren Tan / pstack) AI 大师研发体系 v3.0.2 通用微内核与分层信任根研发治理套件：以「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」为安全架构，涵盖 P0 复审加固（拒自声明远端状态/保护插件与密钥与状态目录/收回内部签名导出/签名快照与状态防洗白/跨目录目标仓解析/真工具链判定/按会话桌面白名单与只读隔离）、通用内核零垂类词 + 可选领域 Profile、120ms 钩子性能、Prettier + <=290KB gzip 字节预算与 Node 20/24 双矩阵 CI",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
@@ -31,7 +31,7 @@
     "format:check": "node scripts/check-format.mjs",
     "format:write": "node scripts/check-format.mjs --write",
     "release:preflight": "node scripts/release-preflight.mjs",
-    "test": "node scripts/check-format.mjs && node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs tests/delivery-gate-hook.test.mjs tests/bootstrap-native-workspace.test.mjs tests/audit-projects.test.mjs tests/collab-audit-ledger.test.mjs tests/anti-fake-green-v4.test.mjs tests/stage1-p0-security.test.mjs tests/stage2-trust-root.test.mjs tests/stage3-low-false-positive-and-profiles.test.mjs tests/stage5-simplification-and-gc.test.mjs tests/v3-0-1-review-fixes.test.mjs && node --test --test-reporter=tap tests/stage4-performance.test.mjs"
+    "test": "node scripts/check-format.mjs && node --test --test-reporter=tap tests/portable-kit.test.mjs tests/universal-installer.test.mjs tests/delivery-gate-hook.test.mjs tests/bootstrap-native-workspace.test.mjs tests/audit-projects.test.mjs tests/collab-audit-ledger.test.mjs tests/anti-fake-green-v4.test.mjs tests/stage1-p0-security.test.mjs tests/stage2-trust-root.test.mjs tests/stage3-low-false-positive-and-profiles.test.mjs tests/stage5-simplification-and-gc.test.mjs tests/v3-0-1-review-fixes.test.mjs tests/v3-0-2-remote-trust-pat.test.mjs && node --test --test-reporter=tap tests/stage4-performance.test.mjs"
   },
   "repository": {
     "type": "git",

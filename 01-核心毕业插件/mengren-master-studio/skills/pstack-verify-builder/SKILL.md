@@ -1,9 +1,9 @@
 ---
 name: pstack-verify-builder
-description: 项目真机验证技能与用户功能地图生成及维护器（v3.0.1）。为任何本地软件项目搭建或更新 `.agents/skills/verify-<app>/`（含确定性一键控制 CLI、studio-probes 一行接入骨架与用户视角 Feature Map）。
+description: 项目真机验证技能与用户功能地图生成及维护器（v3.0.2）。为任何本地软件项目搭建或更新 `.agents/skills/verify-<app>/`（含确定性一键控制 CLI、studio-probes 一行接入骨架与用户视角 Feature Map）。
 ---
 
-# 真机验证技能生成与维护 (`pstack-verify-builder` · v3.0.1)
+# 真机验证技能生成与维护 (`pstack-verify-builder` · v3.0.2)
 
 每个严肃项目都必须有一套让任何新接手 AI 无需问人就能**拉起真实软件 → 像真实用户一样操作 → 抓拍客观证据 → 干净收尾**的标准验证技能。
 

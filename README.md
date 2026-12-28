@@ -1,8 +1,8 @@
 # 土豆姐 AI 大师研发体系 · 跨电脑一键部署与开源方法论（`mengren-ai-master-studio`）
 
-> **当前正式版本**：**`v3.0.1`（通用微内核与分层信任根研发治理套件 · 核心基线 `b0924b99b812` · 61 文件纯 LF · 88/88 官方回归 · 微内核 gzip 压缩预算 `<= 290 KB`）** —— 基于独立深度评审完成 5 阶段系统升级：确立 **「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」** 分层信任架构（无远端项目自动回退本地护栏 + 快照比对，AI 远端令牌须最小权限且规则对管理员生效）；落地 **P0 全面安全加固**（间接执行与脚本扫描、随机 32 字节密钥文件、拒 `file` 模式充真机证据、治理保护名单 + 合同 SHA 绑定、ReDoS 线性化、Fail-Closed 分级拦截、`call_mcp_tool` 统一提取与 Token 化危险护栏）；完成 **通用内核零垂类词 + 可选领域 Profile（`profiles/chart-kline.mjs`）** 剥离与跨 7 技术栈零误杀适配；实现 **按事件动态加载与 50MB 流式增量读取性能提速**（`read_file` p50 51.9ms / 50MB 增量 1.0ms）；废除诱发压行的行数红线，改为 **Prettier 统一排版 + gzip 字节预算**，并新增 `.audit` 自动清理 `studio-engine.mjs gc` 与无损首备回滚！
+> **当前正式版本**：**`v3.0.2`（通用微内核与分层信任根研发治理套件 · 核心基线 `6f10bba0ab49` · 61 文件纯 LF · 88/88 官方回归 · 微内核 gzip 压缩预算 `<= 290 KB`）** —— 基于独立深度评审完成 5 阶段系统升级：确立 **「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」** 分层信任架构（无远端项目自动回退本地护栏 + 快照比对，AI 远端令牌须最小权限且规则对管理员生效）；落地 **P0 全面安全加固**（间接执行与脚本扫描、随机 32 字节密钥文件、拒 `file` 模式充真机证据、治理保护名单 + 合同 SHA 绑定、ReDoS 线性化、Fail-Closed 分级拦截、`call_mcp_tool` 统一提取与 Token 化危险护栏）；完成 **通用内核零垂类词 + 可选领域 Profile（`profiles/chart-kline.mjs`）** 剥离与跨 7 技术栈零误杀适配；实现 **按事件动态加载与 50MB 流式增量读取性能提速**（`read_file` p50 51.9ms / 50MB 增量 1.0ms）；废除诱发压行的行数红线，改为 **Prettier 统一排版 + gzip 字节预算**，并新增 `.audit` 自动清理 `studio-engine.mjs gc` 与无损首备回滚！
 >
-> **🌐 免下载在线直看交互手册**：👉 [**https://longpeng1413.github.io/mengren-ai-master-studio/**](https://longpeng1413.github.io/mengren-ai-master-studio/)（GitHub Pages 托管，与本仓库离线 HTML 逐字节单源同步，电脑/手机点开即看 16 大一键复制口令、v3.0.1 分层信任根架构与性能实测对比、「🔍 实战照妖镜」！）
+> **🌐 免下载在线直看交互手册**：👉 [**https://longpeng1413.github.io/mengren-ai-master-studio/**](https://longpeng1413.github.io/mengren-ai-master-studio/)（GitHub Pages 托管，与本仓库离线 HTML 逐字节单源同步，电脑/手机点开即看 16 大一键复制口令、v3.0.2 分层信任根架构与性能实测对比、「🔍 实战照妖镜」！）
 >
 > **一句话介绍**：灵感源自 Lauren Tan（土豆姐 / Poteto）的 `pstack` 工程方法论，经过深度汉化与**微内核确定性治理引擎**硬化。它**不只是改了几份提示词规则**，而是由「三联系统钩子 + 微内核确定性治理引擎（`studio-engine.mjs` + `core/` / `hooks/` / `probes/`）+ 五岗大师编制 + 项目独立档案」组成的 4 层自动研发工厂——**你（老板）只需在 1 个窗口用大白话提需求和最后 30 秒验货，其余全自动闭环。**
 >
@@ -10,16 +10,16 @@
 
 ---
 
-## v3.0.1 分层信任根与五阶段架构升级（核心基线 `b0924b99b812`）
+## v3.0.2 分层信任根与五阶段架构升级（核心基线 `6f10bba0ab49`）
 
 - **1. 安全架构重塑（本地护栏 + 事后快照 + 服务端 CI 终审）**：承认同进程本地钩子的客观边界，不再做绝对化宣传；建立随机 32 字节密钥文件（`~/.gemini/config/.studio-seal.key`）、治理文件事后快照比对、桌面可执行文件白名单与 TOCTOU 防护；有远端仓库且开启分支保护 + CI 时，推送与发版终审迁移至服务端 CI（随仓提供 `.github/workflows/studio-verify.yml` 与 `SessionStart` 令牌最小权限告警），无远端项目自动回退为「本地护栏 + 快照比对」。
 - **2. 通用内核零垂类词 + 可选领域 Profile + 多技术栈零误杀**：彻底将 K 线视口/留白/浅存在规则剥离到独立 `profiles/chart-kline.mjs`（通过项目 `profiles: ["chart-kline"]` 按需启用），C1 机器人机械守卫通用内核零业务词；修复只读分句误判、Vitest/Jest/Cargo/Pytest 多技术栈交付闭环与文档脚本误判，跨 7 技术栈 300+ 条正常命令语料误杀率为 0。
 - **3. 钩子启动与大日志性能优化**：按事件动态 `import()` + `read_file` 非图片零重模块极速短路（p50 **97.9ms → 51.9ms**），`pre-tool` 懒指纹与 `hook-utils.mjs` 解耦（`npm test` p50 **125.2ms → 95.0ms**），50MB `transcript.jsonl` 流式偏移量增量续读（**42.3ms → 1.0ms**，提速 42 倍）。
 - **4. Prettier 统一排版 + gzip 字节预算 + 运维自洁与无损回滚**：废除诱发压行的行数红线，改用 `.prettierrc.json` 规范排版 + 微内核 gzip 压缩预算（`<= 290 KB`）+ 无压行单行墙守卫；新增 `studio-engine.mjs gc` 自动回收 `.audit/` 与 `recover-state` 损坏状态恢复；修复安装器首备 `pristine` 永久保留、状态并集累积、`update` 尊重既有规则与 `uninstall` 级联清理多平台，常驻规则瘦身超 50%。
 
-### v2.0.0 → v3.0.1 核心演进量化对比
+### v2.0.0 → v3.0.2 核心演进量化对比
 
-| 升级维度 | v2.x 演进前 | v3.0.1（当前正式版） | 实际收益 |
+| 升级维度 | v2.x 演进前 | v3.0.2（当前正式版） | 实际收益 |
 | :--- | :--- | :--- | :--- |
 | **1. 安全信任边界** | 单靠本地 shell 正则与可推导公式 | **随机密钥文件 + 事后快照篡改检出 + 按会话桌面白名单 + 服务端 CI 分支保护终审** | 定位清晰诚实：本地提供即时护栏与事后篡改检出，二层间接执行与最终防伪造由服务端 CI 兜底 |
 | **2. 通用性与 Profile** | K 线规则硬编码在通用审计器 | **通用内核零垂类词（C1 守卫）+ `profiles/chart-kline.mjs` 按需启用** | 适配 Node/Vitest/Jest/Rust/Python/Android/Tauri/Web/纯文档 |
@@ -85,7 +85,7 @@ node scripts/install.mjs --with-recommended-rules --yes
   # 只读全盘体检（绝不写盘：区分活跃源码仓 / 纯文档仓 / 快照外壳）
   npm run audit:projects -- "<你的开发总目录>"
 
-  # 确认后深度无损一键升级至 v3.0.1 最新基线（保留手写规则、私密边界与白名单）
+  # 确认后深度无损一键升级至 v3.0.2 最新基线（保留手写规则、私密边界与白名单）
   npm run upgrade:projects -- "<你的开发总目录>"
 
   # 运行本仓官方全功能检测机器人（8 大真进程闭环用例 C1~C8 + audit-qa-report 0 违规）
@@ -114,7 +114,7 @@ node scripts/install.mjs --with-recommended-rules --yes
 | **4** | **真机混乱猴子（`pstack-qa-monkey`）** | 专岗子智能体 | 代表最挑剔的真实用户，按功能地图与内置 **`studio-probes`** 实机狂点、边界挤压、查日志截屏取证；强制机器人自检优先（放水即报 `QA_SCRIPT_DEFECT`）、反假绿自证四栏（探针活性 + 最差 Top 3 极值 + 前置命中率 + GUI 真窗像素截图/零乱码）与门禁 9 `read_file` 视觉目检 |
 | **5** | **代码除草园丁（`pstack-comment-sicko`）** | 专岗子智能体 | 交付前清剿废话注释、历史日记和死代码，抓出试图掩盖坏设计的借口并推动根治 |
 | **6** | **确定性治理引擎（`studio-engine.mjs` + `core/` / `hooks/` / `probes/` / `profiles/`）** | **代码级硬门禁（最核心）** | 不靠 AI 口头自觉，以模块化通用微内核（gzip `<= 290 KB`，内核零垂类词）守护 **3 道硬底线**：电子合同（括号保真拆单、`--amend`、`--defer`、`--writable`）、三层指纹隔离与源码铅封、原生多语言（Node/Vitest/Jest/Rust/Cargo Workspace/Flutter/Python）工程级绑定、反假绿 4.0（GUI 真窗实见 + 零依赖像素验图 + 四类乱码审计 + 拒 `file` 模式充运行证据 + 缺机器人 `MISSING_FULL_ACCEPT_ROBOT`）、可选领域 Profile（`profiles/chart-kline.mjs`）、合法阻塞直通（`report-blocker`）、孤儿清理（`sweep-zombies`）、`.audit` 自动回收（`gc`）、损坏恢复（`recover-state`）与反事实检验（`backfill-lesson`） |
-| **7** | **v3.0.1 分层信任根与三联生命周期门禁（`studio-delivery-gate-hook.mjs` / `GateStateV4`）** | **本地护栏 + 事后快照 + CI 终审** | 按事件动态加载的轻薄入口壳，挂载 `PreToolUse` + `PostToolUse`（含 `call_mcp_tool`/`schedule`）+ `Stop`：**① 本地护栏 + 事后快照**：随机 32 字节密钥文件、Token 化危险护栏、间接脚本扫描、事后快照篡改检出与桌面白名单；**② 服务端 CI 终审**：有远端仓且启用分支保护 + CI 时将推送终审交由服务端 CI（无远端自动回退本地护栏 + 快照比对）；**③ 三道硬底线与自治**：三层指纹隔离（规则 `.md` 归行为层）、三层部署（`candidate_build` / `preprod_deploy` / `prod_release`）、Quick/Release 双轨分权、门禁 9 `read_file` 视觉目检、`reconcileCircuitBreaker` 熔断自解锁、语义早停防换壳与 `report-blocker` 合法阻塞直通车 |
+| **7** | **v3.0.2 分层信任根与三联生命周期门禁（`studio-delivery-gate-hook.mjs` / `GateStateV4`）** | **本地护栏 + 事后快照 + CI 终审** | 按事件动态加载的轻薄入口壳，挂载 `PreToolUse` + `PostToolUse`（含 `call_mcp_tool`/`schedule`）+ `Stop`：**① 本地护栏 + 事后快照**：随机 32 字节密钥文件、Token 化危险护栏、间接脚本扫描、事后快照篡改检出与桌面白名单；**② 服务端 CI 终审**：有远端仓且启用分支保护 + CI 时将推送终审交由服务端 CI（无远端自动回退本地护栏 + 快照比对）；**③ 三道硬底线与自治**：三层指纹隔离（规则 `.md` 归行为层）、三层部署（`candidate_build` / `preprod_deploy` / `prod_release`）、Quick/Release 双轨分权、门禁 9 `read_file` 视觉目检、`reconcileCircuitBreaker` 熔断自解锁、语义早停防换壳与 `report-blocker` 合法阻塞直通车 |
 
 ### 内置 12 个专业技能速查
 
@@ -190,9 +190,9 @@ node scripts/install.mjs --with-recommended-rules --yes
 > - **在线免下载直看**：[**https://longpeng1413.github.io/mengren-ai-master-studio/**](https://longpeng1413.github.io/mengren-ai-master-studio/)
 > - **本地离线双击**：[`04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html`](04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html)
 >
-> 所有内容全部直接展开可见，内含 **顶部关键词实时搜索、v3.0.1 分层信任根架构与性能实测对比卡片、老板 3 秒上手问答、9 大斜杠命令一键复制、16 大分类筛选派活口令库（含第 16 条「实战照妖镜」质问纠偏口令）、五岗 + 微内核引擎 + 12 技能全景、防假通过硬锁与三道硬底线、「🔍 实战照妖镜」、30 秒验货法与 30 分钟 5 步传授大纲**！
+> 所有内容全部直接展开可见，内含 **顶部关键词实时搜索、v3.0.2 分层信任根架构与性能实测对比卡片、老板 3 秒上手问答、9 大斜杠命令一键复制、16 大分类筛选派活口令库（含第 16 条「实战照妖镜」质问纠偏口令）、五岗 + 微内核引擎 + 12 技能全景、防假通过硬锁与三道硬底线、「🔍 实战照妖镜」、30 秒验货法与 30 分钟 5 步传授大纲**！
 
-### 升级 v3.0.1 后，日常使用有变化吗？怎么一眼看出 AI 或测试脚本有没有放水？
+### 升级 v3.0.2 后，日常使用有变化吗？怎么一眼看出 AI 或测试脚本有没有放水？
 
 - **日常使用更快更稳、诚实边界更清晰**：你依然只在 **1 个窗口说大白话**。日常改单端默认走 **Quick 轨道（L2 必派 `pstack-qa-monkey`，仍强制真窗截图+零乱码）**，读文件和常规命令钩子响应快了近一半；调测试/改文档不连坐产品回执，遇到真实外部环境故障 AI 会走 **`report-blocker`** 带着真报错和 2+ 个选项清晰找你拍板；正式发版自动升 **Release 全端轨道**，有远端仓库时可配合 `.github/workflows/studio-verify.yml` 与分支保护由服务端 CI 最终拍板！
 - **随时打开「🔍 实战照妖镜」与第 16 条纠偏口令**：发现 AI 通篇只说“我”、应该派专岗却 0 折叠卡、混入 `SKIP`/`TODO`、只报区间藏最差样本、不看截图瞎报 PASS 或把未验半成品丢桌面，直接复制手册 **第 16 条质问纠偏口令** 发回当前窗口当场打回！
@@ -215,10 +215,10 @@ node scripts/install.mjs --with-recommended-rules --yes
 | `一键安装.bat` / `一键同步全部AI软件.bat` / `一键更新并重装.bat` / `一键检查环境.bat` / `一键卸载与回滚.bat` | Windows 双击快捷入口 |
 | `scripts/` | 跨平台 `install.mjs` / `install-universal.mjs`（含 Claude `read_file\|view_file\|Read` + `studio-probes.mjs`） / `update.mjs` / `verify-install.mjs` / `uninstall.mjs` / `bootstrap-batch.mjs` / **`audit-projects.mjs`** / **`full-accept-robot.mjs`（8 项真进程闭环 C1~C8）** / **`sync-docs-manual.mjs`** |
 | `docs/` | GitHub Pages 静态托管发布目录（`index.html` + 0 字节 `.nojekyll`），由 `npm run sync:docs` 与离线权威 HTML 逐字节单源同步 |
-| `01-核心毕业插件/` | v3.0.1 通用微内核与分层信任根核心插件包（**61 文件纯 LF**，整树短指纹 `b0924b99b812`，含 `core/` + `hooks/` + `probes/` + `profiles/` + `studio-engine.mjs` 入口，gzip 预算 `<= 290 KB` 且内核零垂类词；覆盖 P0 安全加固、事后快照与桌面白名单、远端 CI 信任模型、可选领域 Profile、按事件动态加载与流式增量性能优化、`gc` / `recover-state`、反假绿 4.0 与 **88/88** 官方回归） |
+| `01-核心毕业插件/` | v3.0.2 通用微内核与分层信任根核心插件包（**61 文件纯 LF**，整树短指纹 `6f10bba0ab49`，含 `core/` + `hooks/` + `probes/` + `profiles/` + `studio-engine.mjs` 入口，gzip 预算 `<= 290 KB` 且内核零垂类词；覆盖 P0 安全加固、事后快照与桌面白名单、远端 CI 信任模型、可选领域 Profile、按事件动态加载与流式增量性能优化、`gc` / `recover-state`、反假绿 4.0 与 **88/88** 官方回归） |
 | `02-全局自动化配套层/` | 跨平台 `SessionStart` 钩子（自动注入项目画像 + 最近 10 条避坑经验 + `.audit/handoff-latest.md` + 远端令牌权限/本地模式提示 + 熔断告警）、按事件动态加载入口 `studio-delivery-gate-hook.mjs`（`GateStateV4`）、共用路径解析器 `studio-resolve-root.mjs`、**内置 GUI 标准探针全局入口 `studio-probes.mjs`**、全技术栈项目初始化与 `--upgrade` 无损升级工具及精简全局治理规则 |
 | `03-可选推荐全局体验规则/` | 脱敏版通用中文协作体验规则（绝不覆写用户已有 `GEMINI.md`） |
-| `04-安装指南与方法论传授手册/` | 离线一站式 HTML 速查手册（朱砂红猛字官标 + 实时搜索 + **v3.0.1 分层信任根架构与性能实测对比** + 9 大斜杠 + **16 大口令** + 五岗/引擎/12 技能全展开 + **防假通过硬锁 & 3 道硬底线** + **🔍 实战照妖镜**）、部署教程、方法论讲义 |
+| `04-安装指南与方法论传授手册/` | 离线一站式 HTML 速查手册（朱砂红猛字官标 + 实时搜索 + **v3.0.2 分层信任根架构与性能实测对比** + 9 大斜杠 + **16 大口令** + 五岗/引擎/12 技能全展开 + **防假通过硬锁 & 3 道硬底线** + **🔍 实战照妖镜**）、部署教程、方法论讲义 |
 | `05-校验清单与安全声明/` | 官方权威 SHA-256 清单、全包文件校验表、隐私脱敏与已知使用边界声明 |
 | `tests/` | 覆盖跨机安装回滚、10 宿主同步、三联铁门与红队防误杀、原生多端 Workspace 引导、全盘体检升级、群聊与决策账本、反假绿 4.0 与 v2.0 自治/探针全套沙箱回归 |
 

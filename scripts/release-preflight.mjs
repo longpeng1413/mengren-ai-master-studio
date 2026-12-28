@@ -1,6 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import {
+  evaluateGitHubProtectionProbe,
+  parseGhApiProbe,
+  shouldProbeBranchFallback,
+} from '../01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/remote-trust.mjs';
 import { isMainEntry, parseCliArgs } from './lib/kit-utils.mjs';
 
 function parseGitHubRepoFromRemote(remoteUrl) {
@@ -19,26 +24,14 @@ function runGhApiJson(endpoint, cwd) {
     windowsHide: true,
     timeout: 15000,
   });
-  if (res.error) return { ok: false, status: -1, error: res.error.message, data: null };
-  if (res.status !== 0) {
-    return {
-      ok: false,
-      status: res.status ?? 1,
-      error: (res.stderr || res.stdout || '').trim().slice(0, 300),
-      data: null,
-    };
-  }
-  try {
-    return { ok: true, status: 0, error: null, data: JSON.parse(res.stdout) };
-  } catch (err) {
-    return { ok: false, status: 1, error: `JSON_PARSE_FAILED:${err.message}`, data: null };
-  }
+  return parseGhApiProbe(res);
 }
 
 export function evaluateReleasePreflight({
   repoInfo = null,
   protectionResp = null,
   repoPermResp = null,
+  branchResp = null,
   branch = 'main',
   allowUnprotected = false,
 } = {}) {
@@ -47,70 +40,40 @@ export function evaluateReleasePreflight({
     issues.push({ code: 'REMOTE_REPO_UNRESOLVED', detail: '无法解析 GitHub 远端仓库 owner/repo' });
   }
 
-  let branchProtected = false;
-  let hasRequiredStatusChecks = false;
-  let enforceAdmins = false;
-  let allowForcePushes = true;
-  if (!protectionResp?.ok || !protectionResp.data) {
-    issues.push({
-      code: 'BRANCH_PROTECTION_NOT_ENABLED',
-      detail: `分支 ${branch} 未启用分支保护或无法读取保护规则 (${protectionResp?.error || 'HTTP_404'})`,
-    });
-  } else {
-    branchProtected = true;
-    const p = protectionResp.data;
-    const checks = [
-      ...(Array.isArray(p?.required_status_checks?.contexts) ? p.required_status_checks.contexts : []),
-      ...(Array.isArray(p?.required_status_checks?.checks) ? p.required_status_checks.checks : []),
-    ];
-    hasRequiredStatusChecks = Boolean(p?.required_status_checks && checks.length > 0);
-    enforceAdmins = Boolean(p?.enforce_admins?.enabled === true);
-    allowForcePushes = Boolean(p?.allow_force_pushes?.enabled === true);
-    if (!hasRequiredStatusChecks) {
-      issues.push({ code: 'REQUIRED_STATUS_CHECKS_MISSING', detail: `分支 ${branch} 未配置必过 CI 状态检查` });
-    }
-    if (!enforceAdmins) {
-      issues.push({
-        code: 'ENFORCE_ADMINS_DISABLED',
-        detail: `分支 ${branch} 保护规则未对管理员生效 (enforce_admins=false)`,
-      });
-    }
-    if (allowForcePushes) {
-      issues.push({ code: 'FORCE_PUSH_ALLOWED', detail: `分支 ${branch} 仍允许强推 (allow_force_pushes=true)` });
-    }
-  }
+  const verdict = evaluateGitHubProtectionProbe({
+    branch,
+    repoResp: repoPermResp,
+    protectionResp,
+    branchResp,
+  });
+  issues.push(...verdict.issues);
 
-  let tokenIsAdmin = null;
-  if (!repoPermResp?.ok || !repoPermResp.data) {
-    issues.push({
-      code: 'TOKEN_PERMISSION_UNVERIFIED',
-      detail: `无法查询当前 GitHub 令牌仓库权限 (${repoPermResp?.error || 'GH_API_FAILED'})`,
-    });
-  } else {
-    tokenIsAdmin = Boolean(repoPermResp.data?.permissions?.admin === true);
-    if (tokenIsAdmin) {
-      issues.push({
-        code: 'TOKEN_HAS_ADMIN_PERMISSION',
-        detail: '当前环境使用的 GitHub 令牌具有 admin 权限，不符合最小权限原则（请更换低权限令牌）',
-      });
-    }
-  }
+  const forbidForcePushes =
+    verdict.forcePushPolicy === 'forbidden'
+      ? true
+      : verdict.forcePushPolicy === 'unverifiable_low_privilege'
+        ? null
+        : false;
 
-  const passed = issues.length === 0;
+  const passed = issues.length === 0 && verdict.ok;
   return {
     ok: passed || Boolean(allowUnprotected),
     passed,
     overridden: !passed && Boolean(allowUnprotected),
     branch,
-    repo: repoInfo ? `${repoInfo.owner}/${repoInfo.repo}` : null,
+    repo: repoInfo && repoInfo.owner && repoInfo.repo ? `${repoInfo.owner}/${repoInfo.repo}` : null,
+    source: verdict.source,
+    tokenPrivilegeProof: verdict.tokenPrivilegeProof,
     checks: {
-      branchProtected,
-      hasRequiredStatusChecks,
-      enforceAdmins,
-      forbidForcePushes: branchProtected && !allowForcePushes,
-      tokenLeastPrivilege: tokenIsAdmin === false,
+      branchProtected: verdict.protectedBranch,
+      hasRequiredStatusChecks: verdict.hasRequiredChecks,
+      enforceAdmins: verdict.enforceAdmins,
+      forbidForcePushes,
+      forcePushPolicy: verdict.forcePushPolicy,
+      tokenLeastPrivilege: verdict.tokenAdmin === false,
     },
     issues,
+    advisories: verdict.advisories,
   };
 }
 
@@ -134,9 +97,12 @@ export function runReleasePreflight({ projectDir = process.cwd(), branch = 'main
     return evaluateReleasePreflight({ repoInfo: null, branch, allowUnprotected });
   }
   const slug = `${repoInfo.owner}/${repoInfo.repo}`;
-  const protectionResp = runGhApiJson(`repos/${slug}/branches/${encodeURIComponent(branch)}/protection`, root);
   const repoPermResp = runGhApiJson(`repos/${slug}`, root);
-  return evaluateReleasePreflight({ repoInfo, protectionResp, repoPermResp, branch, allowUnprotected });
+  const protectionResp = runGhApiJson(`repos/${slug}/branches/${encodeURIComponent(branch)}/protection`, root);
+  const branchResp = shouldProbeBranchFallback(repoPermResp, protectionResp)
+    ? runGhApiJson(`repos/${slug}/branches/${encodeURIComponent(branch)}`, root)
+    : null;
+  return evaluateReleasePreflight({ repoInfo, protectionResp, repoPermResp, branchResp, branch, allowUnprotected });
 }
 
 if (isMainEntry(import.meta.url)) {

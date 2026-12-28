@@ -2,6 +2,16 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v3.0.2] - 2026-12-27（热修：GitHub 无 Administration 权限 Fine-grained PAT 真机检测单一真源 + 防跨令牌缓存污染，核心基线 `6f10bba0ab49`）
+
+- **基线与红队覆盖（61 文件纯 LF · 官方 88/88 · 新增 5 组 14+ 场景红队回归）**：
+  - 整树指纹 `6f10bba0ab49`（完整 SHA 见 `05-校验清单与安全声明/approved-plugin-files-sha256.json`），引擎短指纹 `2d0c67b7e52a`，微内核 gzip `280.2 KB <= 290 KB`（`<= 296,000 B` 预算）。
+- **根治 Fine-grained PAT 误报与双口径漂移**：
+  - GitHub REST API `/repos/{owner}/{repo}` 返回的 `permissions.admin` 反映仓主角色而非 Fine-grained PAT 精细权限，且无 `Administration` 权限的 PAT 访问 `/branches/{branch}/protection` 会返回 `HTTP 403: Resource not accessible by personal access token`。
+  - 在 `core/remote-trust.mjs` 抽出单一真源 `parseGhApiProbe`、`shouldProbeBranchFallback`、`evaluateGitHubProtectionProbe`，`scripts/release-preflight.mjs` 统一委托复用；精确解析 `gh api` 真实 HTTP 状态码，按序排除限流 / SAML SSO / IP allowlist / 通用 Forbidden 后，对合规低权限 PAT 自动回退读取 `/branches/{branch}` 核验 `protected && protection.enabled`、非空必过检查与 `enforcement_level === "everyone"`，并诚实输出 `forbidForcePushes: null` + 非阻断 advisory（绝不虚报 `true`）。
+- **零明文双维令牌指纹缓存与安全加固**：
+  - 新增 `computeGhEnvSourceFingerprint`（无子进程热路径）与内部 `computeGhTokenFingerprint`（仅单向哈希，零明文落盘），切换令牌或 `gh` 登录态立即失效旧缓存，禁止换令牌后探测失败续命旧低权限放行缓存；修复 `inspectRemoteTokenPermissions(ws, { forceRefresh: true })` 参数识别问题。
+
 ## [v3.0.1] - 2026-12-27（复审整改：P0 信任边界加固 + 微内核瘦身至 276.9 KB + Prettier/120ms 恢复 + P1 误判修复 + Node 20/24 CI，核心基线 `b0924b99b812`）
 
 - **基线、瘦身与格式（61 文件纯 LF · 官方 88/88 · gzip `276.9 KB <= 290 KB`）**：

@@ -1,5 +1,5 @@
-# Core plugin SHA-256 (v3.0.3 / baseline 9c3ec71f3601)
-# Plugin Tree SHA-256: 9c3ec71f3601ef388e606ca7a52ee30b467719616f7190da66e6effb258654ef
+# Core plugin SHA-256 (v3.0.3 / baseline b50aa5ec954c)
+# Plugin Tree SHA-256: b50aa5ec954c32417de2e88ae874dd81d3be28db9ef3e410953670f719bf416c
 # Engine (studio-engine.mjs) SHA-256: dcc418f78855e3636df86d95d398086db3f87f895f6f17771257ec03fd4e96ea
 # File Count: 61 (Pure LF)
 
@@ -23,7 +23,7 @@ a86a25d3413d1b7f5ae77f16a61ba7aba9fe887552b2c569645b02060787d36c  01-核心毕�
 7b194936b1350f9ac82eba1db774fa978558c563604cd347d863fbb2e7dd9cc2  01-核心毕业插件/mengren-master-studio/skills/pstack-correct/SKILL.md
 108efbaa562d4339ff33260323b15d6bbf44b4d2344795acc034f3fd30e4d3f9  01-核心毕业插件/mengren-master-studio/skills/pstack-handoff/SKILL.md
 cde695d3b81c3f198844d4ece915dc0eb368fb092146dadcd96fbaa16ba8d6a2  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/audit-snapshot.mjs
-2e759bf1ecc8ff50852e945b818c401fe3469572f3d455af7318f434616008f7  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/blocker-circuit.mjs
+51b7677b8cfced7851e7629c378595af59d8c2a2988dc1dc275bbd702857bb94  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/blocker-circuit.mjs
 9c28afa5f78459667350d0d4b8788b2f56fd3afcebb53b90465f49bf31faa082  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/collab-ledger.mjs
 64843ed60e68fccf47d2f1effd097a41a669e0e4978b494bde70897968835092  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/contract.mjs
 afdba32ed0def95c4e631a6755063f32e9b1e0aa13ec2490fa194a83d0215b1e  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/danger-guard.mjs

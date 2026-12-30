@@ -5019,17 +5019,12 @@ export const QA_UI_TEXT_FIELD_RE =
 export const CLASSIC_MOJIBAKE_RE = /(?:锟斤拷|烫烫烫|屯屯屯|锘؟|锘挎)/;
 const CONTROL_CHAR_CORRUPTION_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const UI_PLACEHOLDER_CORRUPTION_RE = /\b(?:NaN|Infinity|-Infinity|undefined)\b|\[object\s+[A-Z][A-Za-z0-9_]*\]/;
-const CP1252_DEC = new TextDecoder('windows-1252');
+const CP1252_EXTRA_CHARS =
+  '\u20ac\0\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\0\u017d\0\0\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\0\u017e\u0178';
 const CP1252_EXTRA_BYTE_MAP = new Map(
-  Array.from({ length: 32 }, (_, i) => {
-    const c = CP1252_DEC.decode(Uint8Array.of(0x80 + i)).charCodeAt(0);
-    return c > 0xff ? [c, 0x80 + i] : null;
-  }).filter(Boolean),
+  [...CP1252_EXTRA_CHARS].map((c, i) => (c !== '\0' ? [c.charCodeAt(0), 0x80 + i] : null)).filter(Boolean),
 );
-const LATIN1_MOJIBAKE_RE = new RegExp(
-  `[\\u0080-\\u00FF${[...CP1252_EXTRA_BYTE_MAP.keys()].map((c) => String.fromCharCode(c)).join('')}]{2,}`,
-  'g',
-);
+const LATIN1_MOJIBAKE_RE = new RegExp(`[\\u0080-\\u00FF${CP1252_EXTRA_CHARS.replace(/\0/g, '')}]{2,}`, 'g');
 let cachedGbkReverseMap = null;
 let cachedUtf8FatalDecoder = null;
 const getUtf8FatalDecoder = () => (cachedUtf8FatalDecoder ||= new TextDecoder('utf-8', { fatal: true }));

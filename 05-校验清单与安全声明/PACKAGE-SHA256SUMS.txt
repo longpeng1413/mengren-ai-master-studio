@@ -1,5 +1,5 @@
-# mengren-ai-master-studio package SHA-256 (v3.0.3 / core 9c3ec71f3601)
-# Core Plugin Tree SHA-256: 9c3ec71f3601ef388e606ca7a52ee30b467719616f7190da66e6effb258654ef
+# mengren-ai-master-studio package SHA-256 (v3.0.3 / core b50aa5ec954c)
+# Core Plugin Tree SHA-256: b50aa5ec954c32417de2e88ae874dd81d3be28db9ef3e410953670f719bf416c
 # Core Engine SHA-256: dcc418f78855e3636df86d95d398086db3f87f895f6f17771257ec03fd4e96ea
 # Total Tracked Files (excluding self): 132
 
@@ -7,7 +7,7 @@
 c217a7918835779fe7d04e999055e604a277b64c71ad258461a66dc7c9f29803  .github/workflows/studio-verify.yml
 4e58f44645d75896c90cb9bba12bbef02850d48df9f0439ad2e364d6eba4fa73  .gitignore
 dcd2b0602bf5f580d81984dea99b4672a6a65775a77a78a09fd437262ba603ae  .prettierrc.json
-edb20f6335a6f6302a37eb27a3690ddd05f438f37ec7ad625880269b64af2fb3  00-先读我-快速开始与目录导览.md
+98a2e1b0af09ca21fbbba89b3ce7bec092615a4a7e7b1b18c9fdf107696321d1  00-先读我-快速开始与目录导览.md
 e973c161d555e86060e38235a15bfbc1393226f918a1eb82852748cf70f8a756  01-核心毕业插件/mengren-master-studio/README.md
 40710097d9dafba3db583e848682d1e259f07520033296deb3f19b4c0fcbd1ee  01-核心毕业插件/mengren-master-studio/agents/pstack-architect.md
 b324c1bafa059b7cd59124fff9e2ee3c40dd8ca21caef0b0901cc2a0e4010a08  01-核心毕业插件/mengren-master-studio/agents/pstack-builder.md
@@ -29,7 +29,7 @@ a86a25d3413d1b7f5ae77f16a61ba7aba9fe887552b2c569645b02060787d36c  01-核心毕�
 108efbaa562d4339ff33260323b15d6bbf44b4d2344795acc034f3fd30e4d3f9  01-核心毕业插件/mengren-master-studio/skills/pstack-handoff/SKILL.md
 4d66fcc1ce4e7b2494300c097fa0fed5a947b6f587e0c66e5e84f5f248d83aa1  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/SKILL.md
 cde695d3b81c3f198844d4ece915dc0eb368fb092146dadcd96fbaa16ba8d6a2  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/audit-snapshot.mjs
-2e759bf1ecc8ff50852e945b818c401fe3469572f3d455af7318f434616008f7  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/blocker-circuit.mjs
+51b7677b8cfced7851e7629c378595af59d8c2a2988dc1dc275bbd702857bb94  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/blocker-circuit.mjs
 9c28afa5f78459667350d0d4b8788b2f56fd3afcebb53b90465f49bf31faa082  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/collab-ledger.mjs
 64843ed60e68fccf47d2f1effd097a41a669e0e4978b494bde70897968835092  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/contract.mjs
 afdba32ed0def95c4e631a6755063f32e9b1e0aa13ec2490fa194a83d0215b1e  01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/danger-guard.mjs
@@ -82,19 +82,19 @@ a59145c789a7b0aa498f7988125655ea31e5935cef87a9883e8a5dc8ddf605a6  02-全局自�
 74cc8c040d29b995fc616f8a748725f3a5f13a47107305ab0352717c0f3b9735  03-可选推荐全局体验规则/rules/model-effort-advisor.md
 4f1e9e014241f645aa745d3415d2abafed79d04f7952538575028b94db2e5dc7  03-可选推荐全局体验规则/rules/open-artifact-location.md
 63c52fa4f0259d33d84ce4ed81ac3ab57244e10081775815ee44b846c246c591  03-可选推荐全局体验规则/rules/slash-command-advisor.md
-2c065d14d832c7b7acbfa02f06a597012842262121b118b2acc19d06afe87dd3  04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html
+b975ce5b6a577c41634fbb6e0a3ad4c41622bf1f4b19dd699512c1a9df2f130a  04-安装指南与方法论传授手册/一图看懂-AI大师独立接管体系实战手册.html
 a9eee63619987cc5a1b9928a16e4ff6fa10c010df4b20dc3b14a8b6b0fd49e68  04-安装指南与方法论传授手册/架构与可执行功能地图-参考版.md
 b117d9fa08920fcaf5c866bd3583363ee2f09b8e6ba5be5de690efe2298f0feb  04-安装指南与方法论传授手册/核心方法论与设计原理-分享讲义.md
 27419aa03e98bc8ee36fff060b9516162fbc73e2cc710bc882969fa843667ed9  04-安装指南与方法论传授手册/跨电脑与跨AI工具部署教程.md
-130a18fb8c5d75ef59a86a7bdfbcf413e839e2183e98227dfc5bf9bdf8ec5bf3  05-校验清单与安全声明/PLUGIN-BASELINE-SHA256SUMS.txt
-a61aae8202641b17fcf4dca22b92357cad2ae5fcf5277d6c682174f07df992cf  05-校验清单与安全声明/approved-plugin-files-sha256.json
-94825060a3a6b7fc833d8e0ec9400e0e6a2530d02ef4ede0e8117f38a018b4df  05-校验清单与安全声明/隐私脱敏与已知边界声明.md
+df250c554b40292feb57edf59d95278edda4b35ef3953ed5f87eaa65707c7d21  05-校验清单与安全声明/PLUGIN-BASELINE-SHA256SUMS.txt
+046bf000751f11febbbcd11ec387503dc7066466c8719b18a0fd84eeb00c6510  05-校验清单与安全声明/approved-plugin-files-sha256.json
+fc42b8b0bbd6c50cd08b5200232e3e94b15de070ddeae7e375304766cf30f0a5  05-校验清单与安全声明/隐私脱敏与已知边界声明.md
 b08a2705e098fc72de4869d9487f1fd3698a2dd310a41ebb21df1ccdd69a6dc3  AGENTS.md
-d1e83d8ff51cb7199cb19e9f33dcb113beb40d9f3970d050dbd2b8b7e0a2c947  CHANGELOG.md
+8d10e4d1d00b77e2231e51924140065d5565ce3cf31cb9d2f6d4678fd0650c79  CHANGELOG.md
 dd81185b63f1196babb4d671f7b40dddbbbe90ba8de48d54e6a2a9911a41a284  LICENSE
-41f2d361f769bdb6b0502acddb2579563ed56fb1057222b7ae03577d5ffd0eba  README.md
+370f14a946a1122e22c5497915a8418f5127b4f5453a63371fe0266fe3ff6372  README.md
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  docs/.nojekyll
-2c065d14d832c7b7acbfa02f06a597012842262121b118b2acc19d06afe87dd3  docs/index.html
+b975ce5b6a577c41634fbb6e0a3ad4c41622bf1f4b19dd699512c1a9df2f130a  docs/index.html
 83c6dbc09450eabf6a0bf761fd8474d1b4e8edab8c68f37bb6e167ba2ebcde94  exports/deepseek-master-studio.md
 ecc5287653c8e44739895fb5a48ba8fd898955ddb54b9fcba76ce9a4829b8b61  exports/kimi-master-studio.md
 4f5697286da2b1e0ea9a425ae6a500aaa35ce0154e4724bbcde564b4d50b5754  exports/mengren-master-studio-web-prompt.md

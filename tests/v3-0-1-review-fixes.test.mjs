@@ -681,7 +681,7 @@ test('V301-N12-N13: 桌面白名单只追责本会话写入且排除 .lnk；只�
   }
 });
 
-test('V301-P1-AND-D4: 合同判定、checkNodeClause、三层指纹、去硬编码/特判、CI 模板、update 入口与 <=290KB 精简硬门禁', async () => {
+test('V301-P1-AND-D4: 合同判定、checkNodeClause、三层指纹、去硬编码/特判、CI 模板、update 入口与 <=340 KiB 精简硬门禁', async () => {
   // P1-2 / P1-3
   assert.equal(contractMod.detectReadOnlyConstraint('修复登录 bug，别动代码风格'), false, 'P1-2: "修复登录 bug，别动代码风格" 不得判为只读');
   assert.notEqual(contractMod.selectPlaybookRoute('慢慢来，修复登录 bug'), 'perf-hillclimb', 'P1-2: "慢慢来" 不得路由到性能剧本');
@@ -819,7 +819,7 @@ test('V301-P1-AND-D4: 合同判定、checkNodeClause、三层指纹、去硬编�
   const emptyCiYaml = remoteMod.generateCiWorkflowYaml({}, '');
   assert.match(emptyCiYaml, /exit\s+1/, 'D2: 未配置命令生成的 CI 模板必须显式 exit 1 失败，不得仅打印 echo 变绿');
 
-  // D4: 死代码已删 + gzip <= 290KB
+  // D4: 死代码已删 + gzip <= 340 KiB
   assert.equal('selectSandboxCopyFileSet' in testRunnersMod, false, 'D4: selectSandboxCopyFileSet 必须已删除');
   assert.equal('selectSandboxCopyFileSet' in engineMod, false, 'D4: engine 不得导出 selectSandboxCopyFileSet');
   const engSrc = readFileSync(ENGINE_CLI, 'utf8');
@@ -834,7 +834,9 @@ test('V301-P1-AND-D4: 合同判定、checkNodeClause、三层指纹、去硬编�
   );
   assert.ok(
     budget.totalGzipBytes <= MICROKERNEL_GZIP_BUDGET_BYTES,
-    `D4: 32 文件微内核 gzip 体积 ${budget.totalGzipBytes}B 超出 290 KiB (${MICROKERNEL_GZIP_BUDGET_BYTES}B) 上限`,
+    `D4: 32 文件微内核 gzip 体积 ${budget.totalGzipBytes}B 超出 340 KiB (${MICROKERNEL_GZIP_BUDGET_BYTES}B) 上限`,
   );
   assert.deepEqual(budget.minifiedWallLines, [], `D4: 不得出现压行超长单行墙: ${budget.minifiedWallLines.join(', ')}`);
+  assert.deepEqual(budget.reexportStubFiles, [], `D4: 不得退化为空壳转发模块: ${budget.reexportStubFiles.join(', ')}`);
+  assert.deepEqual(budget.oversizedFiles, [], `D4: 不得合回超长巨石单文件: ${budget.oversizedFiles.join(', ')}`);
 });

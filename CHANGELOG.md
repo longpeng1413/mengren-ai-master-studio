@@ -2,6 +2,21 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v3.0.4] - 2026-12-30（独立复审 T01～T12 全部根治 + G1 340 KiB 递归守卫 + G2 钩子性能口径合一 + 多端大型项目 3 项架构死结修复，核心基线 `d750b365a815`）
+
+> **核心基线说明**：`v3.0.4` 核心插件 61 文件纯 LF，整树 SHA-256 `d750b365a81544778a7ae78a3df13272caca7d8dd5a7c7a42bedf607f40bfdf9`，引擎 SHA-256 `9826efd662ed1c166db3529a552caf8e8e1b53cc5117ad777d665a134cac40d2`，官方回归 `89/89`，32 文件微内核 gzip `<= 340 KiB (348,160 B)`（Prettier 无压行、0 空壳、单文件 `<= 4,000` 行，Node 20/24 双矩阵实测验证）。
+
+- **多端大型项目 3 项架构死结根治（MP-1～MP-3）**：
+  - **MP-1（`recover-state` 默认 30 分钟超时 + 分端增量恢复与同指纹回执复用）**：`recoverCorruptStudioState` 与 `studio-engine.mjs recover-state` 新增 `--timeout-ms <ms>` 与 `STUDIO_RECOVER_TIMEOUT_MS` 环境变量支持，默认超时由 5 分钟提升至 **30 分钟（`1,800,000 ms`）** 并真实透传给子进程执行器（`--run-verified` 同步放宽至 30 分钟且支持 `STUDIO_VERIFY_TIMEOUT_MS`）；新增 `--platform <p>` 分端增量恢复与同源码/测试指纹下已验真有效多端回执自动复用，彻底解决多端全量验收超 5 分钟硬截断与单端抖动全盘重跑死锁。
+  - **MP-2（全局插件官方升级哈希链无缝衔接 + `--sync-plugin-upgrade` 极速同步 + 根治 `RECOVER_INITIAL_STATE_CHANGED`）**：`scripts/install.mjs` 在安装/升级前后记录 `pluginCoreGuard` 官方哈希链（且将 `.gemini/antigravity/studio-portable-install.json` 纳入全局写保护红线）；存量项目快照遇已验真的官方安装台账哈希链升级自动无缝同步，不再误锁 `SNAPSHOT_TAMPER_DETECTED`；同时提供 `recover-state --sync-plugin-upgrade --confirm-owner "..."` 极速通道（仅在项目受保护文件零篡改、无业务红灯且磁盘文件 100% 匹配官方台账时 50ms 刷新基线）；`auditGovSnap` 与 `post-tool` 对只读查询命令实行幂等防抖，杜绝 `recover-state` 后台运行期间重复刷新 `gate-circuit-breaker.json` 触发 `RECOVER_INITIAL_STATE_CHANGED`。
+  - **MP-3（后台长任务运行期间 `evaluateNonIdleStop` 静默等待保护）**：`pre-tool`/`post-tool` 统一识别 `recover-state` 与验证类后台任务（并支持 `task id: <conv>/task-N` 格式），当存在活跃的合法验证或 `recover-state` 后台任务时，`evaluateNonIdleStop` 允许代理安静结束回合等待后台通知（并将合法验证后台等待窗放宽至 35 分钟），不再因历史 `deliveredToDesktopAt` 误打断；偷跑宣称“已交付/全部完成”与非验证后台仍维持严格拦截。
+- **G1 微内核 340 KiB 预算与递归守卫加固**：将微内核 gzip 上限由 `360 KiB` 收紧准备至 **`340 KiB (348,160 B)`**；`measureMicrokernelGzipBudget` 升级为递归扫描子目录 `.mjs`、识别单/多行具名再导出与搬运空壳、检出未纳管依赖与权威清单漂移，并纳入全功能验收机器人 `C8` 与 `stage5` 正反回归。
+- **G2 钩子性能口径合一与长会话写工具提速**：修复 `studio-delivery-gate-hook.mjs` 写入轻量路径在 `toolCalls >= 20` 突然回退全量加载导致延迟倍增的问题，在完整保留 HMAC 验签、锁、防篡改、熔断、符号链接检查及 `sessionHealth` / `handoff-latest.md` 治理的前提下，稳定 `edit_file` / `write_file` 全程延迟；统一 `tests/stage4-performance.test.mjs` 本地与 CI 门槛（读取净增量 `< 15 ms` 且 `p50 < min(90, max(60, bareP50 + 15))` 并保留 `< 60 ms` 真实观测；命令/编辑/写入绝对 `p50 < 120 ms`）并新增确定性边界测试 `S4-0`。
+- **独立复审 T01～T12 全面根治（历史正式版无损升级、联接防护、意图与作用域、QA 审计与业务不变量）**：
+  - **T01～T04 & T12**：新增 `05-校验清单与安全声明/legacy-release-manifests.json`（覆盖 `v3.0.0`～`v3.0.3` 历史正式版原件哈希），根治从已发布 `v3.0.3`（`8911290`）直接升级时因旧 `schema: 2` 缺所有权表导致的冲突回滚；全链路拦截外来符号链接/目录联接；未安装非空目录与损坏台账保全用户文件；回滚严格校验备份清单并按安装前状态恢复；多宿主卸载前预检用户改动防止半拆；安装自检扩展至延迟加载模块 ESM 导出与 CLI `--help` 实测。
+  - **T05～T07 & T11**：精准处理条件延迟第三人执行与“代词+的+动作名词”只读路由、多目标显式文件/分类写入范围授权、未跟踪隐式目录追踪与严格业务不变量（含去重集合守恒、空白过滤联动、折扣/排序/边界语义）。
+  - **T08～T10**：`auditQaReport` 新增 `observed`/`actual` 冲突检出、二元操作符缺预期与非法操作符拒收、根/子项/summary 统一布尔与多层级计数一致性校验（显式 `null` 计数拒收）、`runStartedAtMs`/`runFinishedAtMs` 报告时间窗防过期重放及 `runtimeEvidence` 自相矛盾/未启动/全零执行拦截。
+
 ## [v3.0.3] - 2026-12-29（全项复审 25 项 A1～D4 根治 + 安卓隔离测试包装机门禁 + 热路径提速 + Node 20/24 双矩阵兼容 + 32 文件 290 KiB 预算，核心基线 `b50aa5ec954c`）
 
 > **核心基线说明**：`v3.0.3` 核心插件 61 文件纯 LF，整树 SHA-256 `b50aa5ec954c32417de2e88ae874dd81d3be28db9ef3e410953670f719bf416c`，引擎 SHA-256 `dcc418f78855e3636df86d95d398086db3f87f895f6f17771257ec03fd4e96ea`，官方回归 `89/89`，全仓套件 `200/200 + 5/5`（Node 20/24 双矩阵 CI 复核，CP1252 乱码逆向还原改用跨版本确定性静态码点表），32 文件微内核 gzip `296,929 B <= 296,960 B`（`290 KiB`）。

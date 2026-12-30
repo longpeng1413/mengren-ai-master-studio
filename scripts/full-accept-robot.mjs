@@ -1735,14 +1735,16 @@ export function runCaseC8AutonomyProbesAndBloatGuard({
         };
     assertions.push({
       name: 'core_microkernel_gzip_byte_budget',
-      ok:
-        budget.fileCount === budget.expectedFileCount &&
-        budget.totalGzipBytes > 0 &&
-        budget.totalGzipBytes <= budget.maxGzipBytes,
+      ok: Boolean(budget.ok),
       coreFileCount: budget.fileCount,
       coreTotalLines: budget.totalLines,
       coreTotalGzipBytes: budget.totalGzipBytes,
       maxAllowedGzipBytes: budget.maxGzipBytes,
+      reexportStubFiles: budget.reexportStubFiles || [],
+      oversizedFiles: budget.oversizedFiles || [],
+      uncountedModeFiles: budget.uncountedModeFiles || [],
+      uncountedDependencies: budget.uncountedDependencies || [],
+      manifestDrift: budget.manifestDrift || [],
     });
     assertions.push({
       name: 'core_no_minified_wall_lines',

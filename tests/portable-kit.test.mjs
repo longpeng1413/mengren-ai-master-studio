@@ -17,6 +17,7 @@ import {
   PLUGIN_SHORT_ID,
   PLUGIN_VERSION,
   resolveKitPaths,
+  sha256File,
   verifySourcePlugin,
 } from '../scripts/lib/kit-utils.mjs';
 
@@ -309,7 +310,25 @@ test('8. CLI --home 等价别名、未知参数/缺值强报错 exit 2 与 Junct
     assert.throws(() => parseCliArgs(['--home']), (e) => e.code === 'MISSING_CLI_FLAG_VALUE');
     assert.throws(() => parseCliArgs(['--home', '--dry-run']), (e) => e.code === 'MISSING_CLI_FLAG_VALUE');
 
-    writeFileSync(join(fakeHome, '.gemini', 'config', 'plugins', 'mengren-master-studio', 'dummy.txt'), 'x\n', 'utf8');
+    const dummyPath = join(fakeHome, '.gemini', 'config', 'plugins', 'mengren-master-studio', 'dummy.txt');
+    writeFileSync(dummyPath, 'x\n', 'utf8');
+    mkdirSync(join(fakeHome, '.gemini', 'antigravity'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.gemini', 'antigravity', 'studio-portable-install.json'),
+      JSON.stringify(
+        {
+          schema: 3,
+          homeDir: resolve(fakeHome),
+          targetPluginDir: join(fakeHome, '.gemini', 'config', 'plugins', 'mengren-master-studio'),
+          ownedPluginFiles: { 'dummy.txt': sha256File(dummyPath) },
+          ownedConfigFiles: {},
+          syncedMultiAiTargets: [],
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
     writeFileSync(
       join(fakeHome, '.gemini', 'config', 'hooks.json'),
       JSON.stringify({ 'keep-user': { SessionStart: [] }, 'mengren-studio-session-context': { SessionStart: [] } }, null, 2),

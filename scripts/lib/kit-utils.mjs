@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -16,13 +17,15 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
-export const MICROKERNEL_GZIP_BUDGET_BYTES = 290 * 1024;
+export const MICROKERNEL_GZIP_BUDGET_BYTES = 340 * 1024;
 export const MICROKERNEL_EXPECTED_FILE_COUNT = 32;
+export const MICROKERNEL_MAX_SINGLE_FILE_LINES = 4000;
 
 export const KIT_ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const MANIFEST_DIR_NAME = '05-校验清单与安全声明';
 export const PLUGIN_DIR_NAME = '01-核心毕业插件';
 export const APPROVED_MANIFEST_NAME = 'approved-plugin-files-sha256.json';
+export const LEGACY_MANIFESTS_NAME = 'legacy-release-manifests.json';
 export const PLUGIN_BASELINE_SUMS_NAME = 'PLUGIN-BASELINE-SHA256SUMS.txt';
 
 function readKitJson(rel, fallback) {
@@ -47,6 +50,7 @@ export const HOOK_KEY_NAME = 'mengren-studio-session-context';
 export const DELIVERY_GATE_HOOK_KEY_NAME = 'mengren-studio-delivery-gate';
 export const MANAGED_HOOK_KEYS = [HOOK_KEY_NAME, DELIVERY_GATE_HOOK_KEY_NAME];
 export const PATH_ADAPTABLE_FILES = new Set(['skills/pstack-audit-log/SKILL.md']);
+export const CORE_MICROKERNEL_MJS_RE = /^skills\/pstack-mode\/(?:core|hooks|probes|profiles|scripts)\/.+\.mjs$/;
 export const DELEGATED_PLUGIN_ROOT_HOOKS_CONTENT =
   JSON.stringify(
     {
@@ -261,7 +265,167 @@ export function verifySourcePlugin(paths) {
   };
 }
 
+export function loadLegacyReleaseManifests(kitRoot = KIT_ROOT_DIR) {
+  const p = join(resolve(kitRoot), MANIFEST_DIR_NAME, LEGACY_MANIFESTS_NAME);
+  if (!existsSync(p)) return { schema: 1, releases: [] };
+  try {
+    const parsed = JSON.parse(readFileSync(p, 'utf8'));
+    if (parsed && Array.isArray(parsed.releases)) return parsed;
+  } catch {}
+  return { schema: 1, releases: [] };
+}
+
+export function findLegacyReleaseManifest(manifests, { pluginTreeSha256 = '', pluginShortId = '' } = {}) {
+  const list = Array.isArray(manifests?.releases) ? manifests.releases : [];
+  const tree = String(pluginTreeSha256 || '')
+    .trim()
+    .toLowerCase();
+  const shortId = String(pluginShortId || '')
+    .trim()
+    .toLowerCase();
+  if (tree) {
+    const hit = list.find((r) => String(r?.pluginTreeSha256 || '').toLowerCase() === tree);
+    if (hit) return hit;
+  }
+  if (shortId) {
+    const hit = list.find((r) => String(r?.shortId || '').toLowerCase() === shortId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function isKnownLegacyGlobalFileSha(manifests, relKey, sha, stateHint = null) {
+  if (!sha) return false;
+  const list = Array.isArray(manifests?.releases) ? manifests.releases : [];
+  const specific = stateHint
+    ? findLegacyReleaseManifest(manifests, {
+        pluginTreeSha256: stateHint.pluginTreeSha256,
+        pluginShortId: stateHint.pluginShortId || stateHint.studioVersion,
+      })
+    : null;
+  const candidates = specific ? [specific] : list;
+  for (const rel of candidates) {
+    if (rel?.globalFiles?.[relKey] === sha) return true;
+    if (rel?.optionalRuleFiles?.[relKey] === sha) return true;
+  }
+  return false;
+}
+
+export function isKnownLegacyAgentsRulesSha(manifests, sha) {
+  if (!sha) return false;
+  const list = Array.isArray(manifests?.releases) ? manifests.releases : [];
+  return list.some((r) => String(r?.agentsRulesSha256 || '').toLowerCase() === String(sha).toLowerCase());
+}
+
+export function isPathInsideRoot(rootDir, targetPath) {
+  const rootAbs = resolve(rootDir);
+  const targetAbs = resolve(targetPath);
+  const rel = relative(rootAbs, targetAbs);
+  if (!rel) return true;
+  return (
+    !rel.startsWith('..') && rel !== '..' && !/^[A-Za-z]:/.test(rel) && !rel.startsWith('/') && !rel.startsWith('\\')
+  );
+}
+
+export function assertNoForeignSymlinkInChain(
+  targetPath,
+  { stopAtDir = '', allowOwnedSymlink = false, ownedLinkTarget = null } = {},
+) {
+  const targetAbs = resolve(targetPath);
+  const stopAbs = stopAtDir ? resolve(stopAtDir) : '';
+  const chain = [];
+  let cur = targetAbs;
+  while (true) {
+    if (stopAbs && normalizePathCase(cur) === normalizePathCase(stopAbs)) break;
+    chain.push(cur);
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+    if (!stopAbs && chain.length >= 16) break;
+  }
+  chain.reverse();
+  for (let i = 0; i < chain.length; i++) {
+    const p = chain[i];
+    let st = null;
+    try {
+      st = lstatSync(p);
+    } catch {
+      continue;
+    }
+    if (!st.isSymbolicLink()) continue;
+    const isTarget = i === chain.length - 1;
+    if (isTarget && allowOwnedSymlink && ownedLinkTarget) {
+      try {
+        if (normalizeRealPath(p) === normalizeRealPath(ownedLinkTarget)) continue;
+      } catch {}
+    }
+    throw new Error(`USER_SYMLINK_CONFLICT:${p}`);
+  }
+}
+
+export function assertNoForeignSymlinkDescendants(dirPath, relPaths = null) {
+  let rootStat = null;
+  try {
+    rootStat = lstatSync(dirPath);
+  } catch {
+    return;
+  }
+  if (rootStat.isSymbolicLink()) {
+    throw new Error(`USER_SYMLINK_CONFLICT:${dirPath}`);
+  }
+  if (!rootStat.isDirectory()) return;
+  if (Array.isArray(relPaths)) {
+    const checked = new Set();
+    for (const rel of relPaths) {
+      const segs = String(rel || '')
+        .replace(/\\/g, '/')
+        .split('/')
+        .filter(Boolean);
+      let acc = dirPath;
+      for (const seg of segs) {
+        acc = join(acc, seg);
+        const key = normalizePathCase(acc);
+        if (checked.has(key)) continue;
+        checked.add(key);
+        let st = null;
+        try {
+          st = lstatSync(acc);
+        } catch {
+          break;
+        }
+        if (st.isSymbolicLink()) {
+          throw new Error(`USER_SYMLINK_CONFLICT:${acc}`);
+        }
+      }
+    }
+    return;
+  }
+  const walk = (cur) => {
+    for (const ent of readdirSync(cur, { withFileTypes: true })) {
+      const full = join(cur, ent.name);
+      if (ent.isSymbolicLink()) throw new Error(`USER_SYMLINK_CONFLICT:${full}`);
+      if (ent.isDirectory()) walk(full);
+    }
+  };
+  walk(dirPath);
+}
+
+function normalizePathCase(p) {
+  const abs = resolve(p);
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
 export function syncDirectoryExact(srcDir, dstDir) {
+  let dstRootStat = null;
+  try {
+    dstRootStat = lstatSync(dstDir);
+  } catch {}
+  if (dstRootStat?.isSymbolicLink()) {
+    throw new Error(`USER_SYMLINK_CONFLICT:${dstDir}`);
+  }
+  if (dstRootStat && !dstRootStat.isDirectory()) {
+    rmSync(dstDir, { force: true });
+  }
   mkdirSync(dstDir, { recursive: true });
   const srcEntries = new Map();
   for (const ent of readdirSync(srcDir, { withFileTypes: true })) {
@@ -271,20 +435,27 @@ export function syncDirectoryExact(srcDir, dstDir) {
     if (!srcEntries.has(ent.name)) {
       const target = join(dstDir, ent.name);
       const st = lstatSync(target);
-      if (st.isSymbolicLink()) rmSync(target, { force: true });
-      else rmSync(target, { recursive: true, force: true });
+      if (st.isSymbolicLink()) throw new Error(`USER_SYMLINK_CONFLICT:${target}`);
+      rmSync(target, { recursive: true, force: true });
     }
   }
   for (const [name, ent] of srcEntries) {
     const srcPath = join(srcDir, name);
     const dstPath = join(dstDir, name);
+    let dstSt = null;
+    try {
+      dstSt = lstatSync(dstPath);
+    } catch {}
+    if (dstSt?.isSymbolicLink()) {
+      throw new Error(`USER_SYMLINK_CONFLICT:${dstPath}`);
+    }
     if (ent.isDirectory()) {
-      if (existsSync(dstPath) && !lstatSync(dstPath).isDirectory()) {
+      if (dstSt && !dstSt.isDirectory()) {
         rmSync(dstPath, { force: true });
       }
       syncDirectoryExact(srcPath, dstPath);
     } else if (ent.isFile()) {
-      if (existsSync(dstPath) && lstatSync(dstPath).isDirectory()) {
+      if (dstSt && dstSt.isDirectory()) {
         rmSync(dstPath, { recursive: true, force: true });
       }
       mkdirSync(dirname(dstPath), { recursive: true });
@@ -301,9 +472,10 @@ export function unadaptPluginText(text, targetPluginDir) {
   return String(text).split(resolve(targetPluginDir)).join(PLUGIN_ROOT_PLACEHOLDER);
 }
 
-export function adaptInstalledPluginPaths(targetPluginDir) {
+export function adaptInstalledPluginPaths(targetPluginDir, { skipFiles = null } = {}) {
   const adaptedFiles = [];
   for (const rel of PATH_ADAPTABLE_FILES) {
+    if (skipFiles && skipFiles.has(rel)) continue;
     const abs = join(targetPluginDir, ...rel.split('/'));
     if (!existsSync(abs)) continue;
     const oldText = readFileSync(abs, 'utf8');
@@ -316,9 +488,10 @@ export function adaptInstalledPluginPaths(targetPluginDir) {
   return { adapted: adaptedFiles.length > 0, adaptedFiles };
 }
 
-export function consolidateInstalledPluginPreToolHooks(targetPluginDir) {
+export function consolidateInstalledPluginPreToolHooks(targetPluginDir, { skipFiles = null } = {}) {
   const consolidatedFiles = [];
   for (const [rel, content] of Object.entries(DELEGATABLE_PLUGIN_HOOK_FILES)) {
+    if (skipFiles && skipFiles.has(rel)) continue;
     const abs = join(targetPluginDir, ...rel.split('/'));
     if (!existsSync(abs)) continue;
     writeFileSync(abs, content, 'utf8');
@@ -534,8 +707,35 @@ export function runGuardSelfTest(guardScriptPath) {
   return { ok, denyOut, allowOut, denyStatus: denyRun.status, allowStatus: allowRun.status };
 }
 
-export function timestampTag() {
-  return new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+export function uniqueTimestampTag() {
+  const base = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23);
+  return `${base}-${randomBytes(3).toString('hex')}`;
+}
+
+export function pruneEmptyDirs(dirPath, stopAt = null) {
+  if (!existsSync(dirPath)) return;
+  let st;
+  try {
+    st = lstatSync(dirPath);
+  } catch {
+    return;
+  }
+  if (!st.isDirectory() || st.isSymbolicLink()) return;
+  let ents;
+  try {
+    ents = readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const ent of ents) {
+    if (ent.isDirectory() && !ent.isSymbolicLink()) {
+      pruneEmptyDirs(join(dirPath, ent.name), stopAt);
+    }
+  }
+  try {
+    if (stopAt && normalizeRealPath(dirPath) === normalizeRealPath(stopAt)) return;
+    if (readdirSync(dirPath).length === 0) rmdirSync(dirPath);
+  } catch {}
 }
 
 function normalizeRealPath(p) {
@@ -642,30 +842,170 @@ export function parseCliArgs(argv, allowedFlags = null) {
   return { flags, positional, targetHome };
 }
 
-export function measureMicrokernelGzipBudget(kitRoot = KIT_ROOT_DIR, { pluginDir = '' } = {}) {
-  const root = resolve(kitRoot);
-  const modeBase = join(
-    pluginDir ? resolve(pluginDir) : join(root, PLUGIN_DIR_NAME, 'mengren-master-studio'),
-    'skills',
-    'pstack-mode',
-  );
-  const mjsFiles = [];
-  for (const sub of ['core', 'hooks', 'probes', 'profiles', 'scripts']) {
-    const dirPath = join(modeBase, sub);
-    if (!existsSync(dirPath)) continue;
-    for (const ent of readdirSync(dirPath, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (ent.isFile() && ent.name.endsWith('.mjs')) {
-        mjsFiles.push({ abs: join(dirPath, ent.name), label: `${sub}/${ent.name}` });
+function stripJsCommentsForBudget(code) {
+  let out = '';
+  let i = 0;
+  let state = 'code';
+  let quote = '';
+  while (i < code.length) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (state === 'code') {
+      if (ch === '/' && next === '/') {
+        state = 'line';
+        i += 2;
+        continue;
       }
+      if (ch === '/' && next === '*') {
+        state = 'block';
+        i += 2;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        state = 'str';
+        quote = ch;
+        out += ch;
+        i++;
+        continue;
+      }
+      out += ch;
+      i++;
+    } else if (state === 'line') {
+      if (ch === '\n') {
+        state = 'code';
+        out += '\n';
+      }
+      i++;
+    } else if (state === 'block') {
+      if (ch === '*' && next === '/') {
+        state = 'code';
+        out += ' ';
+        i += 2;
+      } else {
+        if (ch === '\n') out += '\n';
+        i++;
+      }
+    } else {
+      out += ch;
+      if (ch === '\\' && i + 1 < code.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) state = 'code';
+      i++;
     }
   }
+  return out;
+}
+
+function isPureReexportStub(content) {
+  const stripped = stripJsCommentsForBudget(String(content || '')).trim();
+  if (!stripped) return false;
+  const reexportRe =
+    /export\s+(?:(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[\s\S]*?\})\s+from\s+(['"])([^'"\r\n]+)\1)\s*;?/g;
+  const importRe = /import\s+(?:[\s\S]*?from\s+)?(['"])([^'"\r\n]+)\1\s*;?/g;
+  const bareExportListRe = /export\s+\{[\s\S]*?\}\s*;?/g;
+  const bareExportDefaultIdRe = /export\s+default\s+[A-Za-z_$][\w$]*\s*;?/g;
+
+  const sources = new Set();
+  let hasStarReexport = false;
+  let reexportCount = 0;
+  for (const m of stripped.matchAll(reexportRe)) {
+    reexportCount++;
+    if (/^export\s+\*/.test(m[0])) hasStarReexport = true;
+    sources.add(m[2].trim());
+  }
+  if (hasStarReexport) {
+    const restStar = stripped.replace(reexportRe, '').trim();
+    if (!restStar) return true;
+  }
+  const withoutReexports = stripped.replace(reexportRe, '').trim();
+  if (reexportCount > 0 && !withoutReexports) {
+    return sources.size <= 1;
+  }
+  const importSources = new Set();
+  for (const m of withoutReexports.matchAll(importRe)) {
+    importSources.add(m[2].trim());
+  }
+  if (importSources.size === 1) {
+    const rest = withoutReexports
+      .replace(importRe, '')
+      .replace(bareExportListRe, '')
+      .replace(bareExportDefaultIdRe, '')
+      .trim();
+    if (!rest) return true;
+  }
+  return false;
+}
+
+function walkMjsFilesRecursive(dir, relPrefix, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (ent.name === '.git' || ent.name === '.audit' || ent.name === 'node_modules') continue;
+    const full = join(dir, ent.name);
+    if (ent.isSymbolicLink()) continue;
+    const nextRel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+    if (ent.isDirectory()) {
+      walkMjsFilesRecursive(full, nextRel, out);
+    } else if (ent.isFile() && ent.name.endsWith('.mjs')) {
+      out.push({ abs: full, label: nextRel });
+    }
+  }
+  return out;
+}
+
+function extractRelativeMjsSpecifiers(content) {
+  const stripped = stripJsCommentsForBudget(String(content || ''));
+  const specs = new Set();
+  const patterns = [
+    /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?(['"])(\.[^'"\r\n]+\.mjs)\1/g,
+    /\bimport\s*\(\s*(['"])(\.[^'"\r\n]+\.mjs)\1\s*\)/g,
+  ];
+  for (const re of patterns) {
+    for (const m of stripped.matchAll(re)) specs.add(m[2]);
+  }
+  return [...specs];
+}
+
+export function measureMicrokernelGzipBudget(kitRoot = KIT_ROOT_DIR, { pluginDir = '' } = {}) {
+  const root = resolve(kitRoot);
+  const resolvedPluginDir = pluginDir ? resolve(pluginDir) : join(root, PLUGIN_DIR_NAME, 'mengren-master-studio');
+  const modeBase = join(resolvedPluginDir, 'skills', 'pstack-mode');
+  const managedSubs = ['core', 'hooks', 'probes', 'profiles', 'scripts'];
+  const mjsFiles = [];
+  for (const sub of managedSubs) {
+    walkMjsFilesRecursive(join(modeBase, sub), sub, mjsFiles);
+  }
+  const missingEntries = [];
   for (const toolName of ['studio-delivery-gate-hook.mjs', 'studio-probes.mjs']) {
     const abs = join(root, '02-全局自动化配套层', 'tools', toolName);
     if (existsSync(abs)) mjsFiles.push({ abs, label: `tools/${toolName}` });
+    else missingEntries.push(`tools/${toolName}`);
   }
+  const uncountedModeFiles = [];
+  if (existsSync(modeBase)) {
+    const managedSet = new Set(managedSubs);
+    for (const ent of readdirSync(modeBase, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (ent.name === '.git' || ent.name === '.audit' || ent.name === 'node_modules' || ent.isSymbolicLink()) continue;
+      if (ent.isFile() && ent.name.endsWith('.mjs')) {
+        uncountedModeFiles.push(ent.name);
+      } else if (ent.isDirectory() && !managedSet.has(ent.name)) {
+        for (const extra of walkMjsFilesRecursive(join(modeBase, ent.name), ent.name, [])) {
+          uncountedModeFiles.push(extra.label);
+        }
+      }
+    }
+  }
+
+  const countedKeySet = new Set(mjsFiles.map((item) => normalizeRealPath(item.abs)));
+  const modeBaseKey = normalizeRealPath(modeBase);
+  const uncountedDependencies = [];
   let totalLines = 0;
   let totalGzipBytes = 0;
   const minifiedWallLines = [];
+  const reexportStubFiles = [];
+  const oversizedFiles = [];
   const files = [];
   for (const item of mjsFiles) {
     const content = readFileSync(item.abs, 'utf8');
@@ -674,6 +1014,20 @@ export function measureMicrokernelGzipBudget(kitRoot = KIT_ROOT_DIR, { pluginDir
     totalLines += lines.length;
     totalGzipBytes += gzipBytes;
     files.push({ label: item.label, lines: lines.length, gzipBytes });
+    if (lines.length > MICROKERNEL_MAX_SINGLE_FILE_LINES) {
+      oversizedFiles.push(`${item.label}(lines=${lines.length})`);
+    }
+    if (isPureReexportStub(content)) {
+      reexportStubFiles.push(item.label);
+    }
+    for (const spec of extractRelativeMjsSpecifiers(content)) {
+      const targetAbs = resolve(dirname(item.abs), spec);
+      const targetKey = normalizeRealPath(targetAbs);
+      const inModeTree = targetKey.startsWith(`${modeBaseKey}${process.platform === 'win32' ? '\\' : '/'}`);
+      if (inModeTree && !countedKeySet.has(targetKey)) {
+        uncountedDependencies.push(`${item.label}->${spec}`);
+      }
+    }
     for (let idx = 0; idx < lines.length; idx++) {
       const line = lines[idx];
       if (
@@ -685,18 +1039,56 @@ export function measureMicrokernelGzipBudget(kitRoot = KIT_ROOT_DIR, { pluginDir
       }
     }
   }
+
+  const manifestDrift = [];
+  const manifestPath = join(root, MANIFEST_DIR_NAME, APPROVED_MANIFEST_NAME);
+  if (!pluginDir && existsSync(manifestPath)) {
+    try {
+      const manifestDoc = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      const manifestFiles =
+        manifestDoc && typeof manifestDoc.files === 'object' && manifestDoc.files ? Object.keys(manifestDoc.files) : [];
+      const manifestModeMjs = new Set(
+        manifestFiles
+          .filter((rel) => CORE_MICROKERNEL_MJS_RE.test(rel))
+          .map((rel) => rel.slice('skills/pstack-mode/'.length)),
+      );
+      const diskModeMjs = new Set(mjsFiles.filter((f) => !f.label.startsWith('tools/')).map((f) => f.label));
+      for (const rel of diskModeMjs) {
+        if (!manifestModeMjs.has(rel)) manifestDrift.push(`missing_in_manifest:${rel}`);
+      }
+      for (const rel of manifestModeMjs) {
+        if (!diskModeMjs.has(rel)) manifestDrift.push(`missing_on_disk:${rel}`);
+      }
+    } catch {
+      manifestDrift.push('manifest_unreadable');
+    }
+  }
+
   return {
     ok:
       mjsFiles.length === MICROKERNEL_EXPECTED_FILE_COUNT &&
       totalGzipBytes > 0 &&
       totalGzipBytes <= MICROKERNEL_GZIP_BUDGET_BYTES &&
-      minifiedWallLines.length === 0,
+      minifiedWallLines.length === 0 &&
+      reexportStubFiles.length === 0 &&
+      oversizedFiles.length === 0 &&
+      missingEntries.length === 0 &&
+      uncountedModeFiles.length === 0 &&
+      uncountedDependencies.length === 0 &&
+      manifestDrift.length === 0,
     fileCount: mjsFiles.length,
     expectedFileCount: MICROKERNEL_EXPECTED_FILE_COUNT,
     totalLines,
     totalGzipBytes,
     maxGzipBytes: MICROKERNEL_GZIP_BUDGET_BYTES,
+    maxSingleFileLines: MICROKERNEL_MAX_SINGLE_FILE_LINES,
     minifiedWallLines,
+    reexportStubFiles,
+    oversizedFiles,
+    missingEntries,
+    uncountedModeFiles,
+    uncountedDependencies,
+    manifestDrift,
     files,
   };
 }

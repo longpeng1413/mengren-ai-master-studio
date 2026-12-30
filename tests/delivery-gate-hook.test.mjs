@@ -2969,7 +2969,7 @@ const shotRel = '.audit/evidence/qa-android-nodev.png';
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(resolve(process.cwd(), shotRel), Buffer.from(${JSON.stringify(VALID_FIXTURE_PNG_B64)}, 'base64'));
 writeFileSync(out, JSON.stringify({
-  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'android', exitCode: 0, passed: 2, failed: 0,
+  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'android', exitCode: 0, passed: 1, failed: 0,
   telemetry: { totalBackendReqs: 5, resolvedCount: 5, unresolvedCount: 0 },
   runtimeEvidence: { processLaunched: true, adbDevice: 'mock' },
   screenshots: [shotRel],

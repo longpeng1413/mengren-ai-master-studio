@@ -640,7 +640,7 @@ import { dirname, resolve } from 'node:path';
 const out = resolve(process.cwd(), '.audit/evidence/qa-robot-server.json');
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify({
-  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'server', exitCode: 0, passed: 2, failed: 0,
+  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'server', exitCode: 0, passed: 1, failed: 0,
   telemetry: { totalBackendReqs: 6, resolvedCount: 6, unresolvedCount: 0 },
   runtimeEvidence: { processLaunched: true, serviceHealthy: true },
   cases: [{ name: 'api-health', status: 'PASS', ok: true, durationMs: 30 }],
@@ -724,7 +724,7 @@ import { dirname, resolve } from 'node:path';
 const out = resolve(process.cwd(), '.audit/full-accept-report.json');
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify({
-  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'cli', exitCode: 0, passed: 2, failed: 0,
+  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'cli', exitCode: 0, passed: 1, failed: 0,
   runtimeEvidence: { entryScript: 'scripts/full-accept-robot.mjs', cliInvocations: 2, realSubprocessesExecuted: 2 },
   cases: [{ id: 'C1', command: 'node scripts/verify-cli.mjs', status: 'PASS', ok: true, durationMs: 20 }],
   metrics: { totalDurationMs: 20 }, anomalies: []

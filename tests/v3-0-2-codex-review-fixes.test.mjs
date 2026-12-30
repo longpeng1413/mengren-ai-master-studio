@@ -126,7 +126,11 @@ console.log('STUDIO_QA_REPORT=.audit/evidence/full-accept-report.json');
 test('CR-1 (Codex #1): 损坏 login + 无关 cart 测试/互换绑定(含附挂报告)必拒；修复后真测空密码通过；P1-3 边界约束挂载且核验', () => {
   const sb = mkdtempSync(join(tmpdir(), 'cr1-req-'));
   try {
-    const reqs = contractMod.extractVerifiableRequirements('实现文件上传功能，最大 5MB，不要动其他模块', 'feature-delivery', ['cli']);
+    const reqs = contractMod.extractVerifiableRequirements(
+      '实现文件上传功能，最大 5MB，不要动其他模块',
+      'feature-delivery',
+      ['cli'],
+    );
     assert.equal(reqs.length, 1);
     assert.equal(reqs[0].constraints?.numericBounds?.[0]?.value, 5);
     assert.equal(reqs[0].constraints?.numericBounds?.[0]?.unit, 'MB');
@@ -137,7 +141,10 @@ test('CR-1 (Codex #1): 损坏 login + 无关 cart 测试/互换绑定(含附挂�
     mkdirSync(join(ws, 'tests'), { recursive: true });
     writeFileSync(join(ws, 'package.json'), '{"name":"login-cart","type":"module"}\n');
     writeFileSync(join(ws, 'src', 'login.mjs'), 'export function login(u, p) { return true; }\n');
-    writeFileSync(join(ws, 'src', 'cart.mjs'), 'export function calcCart(items) { return items.reduce((a, b) => a + b, 0); }\n');
+    writeFileSync(
+      join(ws, 'src', 'cart.mjs'),
+      'export function calcCart(items) { return items.reduce((a, b) => a + b, 0); }\n',
+    );
     writeFileSync(
       join(ws, 'tests', 'cart.test.mjs'),
       `import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { calcCart } from '../src/cart.mjs';\ntest('cart total', () => { assert.equal(calcCart([10, 20]), 30); });\n`,
@@ -163,7 +170,10 @@ test('CR-1 (Codex #1): 损坏 login + 无关 cart 测试/互换绑定(含附挂�
     assert.equal(delivBad.code, 'DELIVERY_REQUIREMENT_UNVERIFIED');
 
     const bindTask = 'cr1-swapped-bind';
-    writeFileSync(join(ws, 'src', 'login.mjs'), 'export function login(u, p) { return Boolean(u && String(p || "").trim()); }\n');
+    writeFileSync(
+      join(ws, 'src', 'login.mjs'),
+      'export function login(u, p) { return Boolean(u && String(p || "").trim()); }\n',
+    );
     writeFileSync(
       join(ws, 'tests', 'login.test.mjs'),
       `import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { login } from '../src/login.mjs';\ntest('login rejects empty password', () => {\n  assert.equal(login('alice', ''), false);\n  assert.equal(login('alice', 'secret'), true);\n});\n`,
@@ -189,12 +199,26 @@ test('CR-1 (Codex #1): 损坏 login + 无关 cart 测试/互换绑定(含附挂�
         taskId: bindTask,
         contractRevision: 1,
         bindings: [
-          { reqId: 'REQ-1', businessFiles: ['src/login.mjs'], testFiles: ['tests/cart.test.mjs'], testCases: ['cart total'] },
-          { reqId: 'REQ-2', businessFiles: ['src/cart.mjs'], testFiles: ['tests/login.test.mjs'], testCases: ['login rejects empty password'] },
+          {
+            reqId: 'REQ-1',
+            businessFiles: ['src/login.mjs'],
+            testFiles: ['tests/cart.test.mjs'],
+            testCases: ['cart total'],
+          },
+          {
+            reqId: 'REQ-2',
+            businessFiles: ['src/cart.mjs'],
+            testFiles: ['tests/login.test.mjs'],
+            testCases: ['login rejects empty password'],
+          },
         ],
       }),
     );
-    const delivSwapped = deliveryMod.evaluateTaskDelivery({ projectDir: ws, taskId: bindTask, requireFullAcceptRobot: false });
+    const delivSwapped = deliveryMod.evaluateTaskDelivery({
+      projectDir: ws,
+      taskId: bindTask,
+      requireFullAcceptRobot: false,
+    });
     assert.equal(delivSwapped.ok, false, '互换 REQ-1/REQ-2 绑定清单必须拒绝，禁止回退全局断言池');
     assert.equal(delivSwapped.code, 'DELIVERY_REQUIREMENT_UNVERIFIED');
 
@@ -291,8 +315,14 @@ test('CR-1 (Codex #1): 损坏 login + 无关 cart 测试/互换绑定(含附挂�
       plainRequest: '优化 login 校验逻辑，不要动其他模块',
       platforms: ['cli'],
     });
-    writeFileSync(join(ws, 'src', 'login.mjs'), 'export function login(u, p) { return Boolean(u && String(p || "").trim().length > 0); }\n');
-    writeFileSync(join(ws, 'src', 'cart.mjs'), 'export function calcCart(items) { return items.reduce((a, b) => a + b, 0) + 0; }\n');
+    writeFileSync(
+      join(ws, 'src', 'login.mjs'),
+      'export function login(u, p) { return Boolean(u && String(p || "").trim().length > 0); }\n',
+    );
+    writeFileSync(
+      join(ws, 'src', 'cart.mjs'),
+      'export function calcCart(items) { return items.reduce((a, b) => a + b, 0) + 0; }\n',
+    );
     const fvNoTouch = testRunnersMod.freezeAndVerifyCandidate({
       projectDir: ws,
       taskId: noTouchTask,
@@ -309,7 +339,9 @@ test('CR-1 (Codex #1): 损坏 login + 无关 cart 测试/互换绑定(含附挂�
     assert.equal(delivNoTouch.ok, false, '声明「不要动其他模块」却同时改动 src/cart.mjs 时交付核验必须拒绝');
     assert.equal(delivNoTouch.code, 'DELIVERY_REQUIREMENT_UNVERIFIED');
   } finally {
-    rmSync(sb, { recursive: true, force: true });
+    try {
+      rmSync(sb, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {}
   }
 });
 
@@ -318,64 +350,76 @@ test('CR-2 (Codex #2): CLI 项目 QA 自动发现 vs 显式报告 vs 显式回�
   const stateDir = join(sb, '_state');
   const keyFile = join(sb, '.studio-seal.key');
   try {
-    withEnv({ STUDIO_GATE_STATE_DIR: stateDir, STUDIO_GATE_SEAL_KEY_FILE: keyFile, STUDIO_GATE_SEAL_KEY: undefined }, () => {
-      const ws = makeCliRobotProject(sb, 'cli-consistency');
-      const rv = runVerifiedMod.runVerifiedRuntimeCommand({
-        projectDir: ws,
-        scope: 'full-accept',
-        platform: 'desktop',
-        platformExplicit: true,
-        commandArgs: [process.execPath, 'scripts/full-accept-robot.mjs'],
-      });
-      assert.equal(rv.ok, true, JSON.stringify(rv));
+    withEnv(
+      { STUDIO_GATE_STATE_DIR: stateDir, STUDIO_GATE_SEAL_KEY_FILE: keyFile, STUDIO_GATE_SEAL_KEY: undefined },
+      () => {
+        const ws = makeCliRobotProject(sb, 'cli-consistency');
+        const rv = runVerifiedMod.runVerifiedRuntimeCommand({
+          projectDir: ws,
+          scope: 'full-accept',
+          platform: 'desktop',
+          platformExplicit: true,
+          commandArgs: [process.execPath, 'scripts/full-accept-robot.mjs'],
+        });
+        assert.equal(rv.ok, true, JSON.stringify(rv));
 
-      const receiptPath = join(ws, '.audit', 'runtime-verify-full-accept-desktop.json');
-      const rawReportPath = join(ws, '.audit', 'evidence', 'full-accept-report.json');
-      assert.equal(existsSync(receiptPath), true);
-      assert.equal(existsSync(rawReportPath), true);
+        const receiptPath = join(ws, '.audit', 'runtime-verify-full-accept-desktop.json');
+        const rawReportPath = join(ws, '.audit', 'evidence', 'full-accept-report.json');
+        assert.equal(existsSync(receiptPath), true);
+        assert.equal(existsSync(rawReportPath), true);
 
-      const discovered = qaMod.discoverProjectQaReports(ws);
-      assert.ok(discovered.length === 1, `应只发现 1 份原始报告，实际=${JSON.stringify(discovered)}`);
-      assert.equal(discovered.some((p) => /runtime-verify-|receipt-reports/i.test(p)), false);
+        const discovered = qaMod.discoverProjectQaReports(ws);
+        assert.ok(discovered.length === 1, `应只发现 1 份原始报告，实际=${JSON.stringify(discovered)}`);
+        assert.equal(
+          discovered.some((p) => /runtime-verify-|receipt-reports/i.test(p)),
+          false,
+        );
 
-      const audAuto = qaMod.auditQaReport({ projectDir: ws });
-      const audExplicitReport = qaMod.auditQaReport({ projectDir: ws, reportPaths: [rawReportPath] });
-      const audExplicitReceipt = qaMod.auditQaReport({ projectDir: ws, reportPaths: [receiptPath] });
-      assert.equal(audAuto.ok, true, `自动发现应通过: ${JSON.stringify(audAuto.violations)}`);
-      assert.equal(audExplicitReport.ok, true, `显式报告应通过: ${JSON.stringify(audExplicitReport.violations)}`);
-      assert.equal(audExplicitReceipt.ok, true, `显式回执解包应通过: ${JSON.stringify(audExplicitReceipt.violations)}`);
+        const audAuto = qaMod.auditQaReport({ projectDir: ws });
+        const audExplicitReport = qaMod.auditQaReport({ projectDir: ws, reportPaths: [rawReportPath] });
+        const audExplicitReceipt = qaMod.auditQaReport({ projectDir: ws, reportPaths: [receiptPath] });
+        assert.equal(audAuto.ok, true, `自动发现应通过: ${JSON.stringify(audAuto.violations)}`);
+        assert.equal(audExplicitReport.ok, true, `显式报告应通过: ${JSON.stringify(audExplicitReport.violations)}`);
+        assert.equal(
+          audExplicitReceipt.ok,
+          true,
+          `显式回执解包应通过: ${JSON.stringify(audExplicitReceipt.violations)}`,
+        );
 
-      const guiWs = join(sb, 'disguised-gui');
-      mkdirSync(join(guiWs, 'src-tauri'), { recursive: true });
-      writeFileSync(join(guiWs, 'src-tauri', 'tauri.conf.json'), '{"productName":"demo"}\n');
-      const disguised = surfaceMod.classifyQaReportSurface({
-        doc: { ok: true, platform: 'cli', visualEvidence: { required: false, images: [] } },
-        projectDir: guiWs,
-      });
-      assert.equal(disguised.isGui, true, '真 GUI 项目伪装 cli 必须继续拦截');
-      assert.equal(disguised.downgradeAttempt, true);
+        const guiWs = join(sb, 'disguised-gui');
+        mkdirSync(join(guiWs, 'src-tauri'), { recursive: true });
+        writeFileSync(join(guiWs, 'src-tauri', 'tauri.conf.json'), '{"productName":"demo"}\n');
+        const disguised = surfaceMod.classifyQaReportSurface({
+          doc: { ok: true, platform: 'cli', visualEvidence: { required: false, images: [] } },
+          projectDir: guiWs,
+        });
+        assert.equal(disguised.isGui, true, '真 GUI 项目伪装 cli 必须继续拦截');
+        assert.equal(disguised.downgradeAttempt, true);
 
-      const forgedPath = join(ws, '.audit', 'runtime-verify-forged.json');
-      const origDoc = JSON.parse(readFileSync(receiptPath, 'utf8'));
-      writeFileSync(forgedPath, JSON.stringify({ ...origDoc, integritySig: '0'.repeat(64) }));
-      const audForged = qaMod.auditQaReport({ projectDir: ws, reportPaths: [forgedPath] });
-      assert.equal(audForged.ok, false);
-      assert.ok(audForged.violations.some((v) => v.code === 'RECEIPT_SIGNATURE_INVALID'));
+        const forgedPath = join(ws, '.audit', 'runtime-verify-forged.json');
+        const origDoc = JSON.parse(readFileSync(receiptPath, 'utf8'));
+        writeFileSync(forgedPath, JSON.stringify({ ...origDoc, integritySig: '0'.repeat(64) }));
+        const audForged = qaMod.auditQaReport({ projectDir: ws, reportPaths: [forgedPath] });
+        assert.equal(audForged.ok, false);
+        assert.ok(audForged.violations.some((v) => v.code === 'RECEIPT_SIGNATURE_INVALID'));
 
-      const renamedForgedPath = join(ws, '.audit', 'evidence', 'qa-renamed-receipt.json');
-      writeFileSync(renamedForgedPath, JSON.stringify({ ...origDoc, integritySig: '0'.repeat(64) }));
-      const audRenamedForged = qaMod.auditQaReport({ projectDir: ws, reportPaths: [renamedForgedPath] });
-      assert.equal(audRenamedForged.ok, false, '改名后的伪造回执信封同样必须按回执验签拒绝');
-      assert.ok(audRenamedForged.violations.some((v) => v.code === 'RECEIPT_SIGNATURE_INVALID'));
+        const renamedForgedPath = join(ws, '.audit', 'evidence', 'qa-renamed-receipt.json');
+        writeFileSync(renamedForgedPath, JSON.stringify({ ...origDoc, integritySig: '0'.repeat(64) }));
+        const audRenamedForged = qaMod.auditQaReport({ projectDir: ws, reportPaths: [renamedForgedPath] });
+        assert.equal(audRenamedForged.ok, false, '改名后的伪造回执信封同样必须按回执验签拒绝');
+        assert.ok(audRenamedForged.violations.some((v) => v.code === 'RECEIPT_SIGNATURE_INVALID'));
 
-      const boundCopy = origDoc.qaReportPaths[0];
-      writeFileSync(boundCopy, JSON.stringify({ ok: true, tampered: true }));
-      const audTampered = qaMod.auditQaReport({ projectDir: ws, reportPaths: [receiptPath] });
-      assert.equal(audTampered.ok, false);
-      assert.ok(audTampered.violations.some((v) => v.code === 'RECEIPT_QA_REPORT_SHA_MISMATCH'));
-    });
+        const boundCopy = origDoc.qaReportPaths[0];
+        writeFileSync(boundCopy, JSON.stringify({ ok: true, tampered: true }));
+        const audTampered = qaMod.auditQaReport({ projectDir: ws, reportPaths: [receiptPath] });
+        assert.equal(audTampered.ok, false);
+        assert.ok(audTampered.violations.some((v) => v.code === 'RECEIPT_QA_REPORT_SHA_MISMATCH'));
+      },
+    );
   } finally {
-    rmSync(sb, { recursive: true, force: true });
+    try {
+      rmSync(sb, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {}
   }
 });
 
@@ -384,30 +428,41 @@ test('CR-3 (Codex #3): 验证期间篡改测试脚本触发 TOCTOU_TEST_MUTATED_
   const stateDir = join(sb, '_state');
   const keyFile = join(sb, '.studio-seal.key');
   try {
-    withEnv({ STUDIO_GATE_STATE_DIR: stateDir, STUDIO_GATE_SEAL_KEY_FILE: keyFile, STUDIO_GATE_SEAL_KEY: undefined }, () => {
-      const ws = makeCliRobotProject(sb, 'toctou-proj');
-      const rvOk = runVerifiedMod.runVerifiedRuntimeCommand({
-        projectDir: ws,
-        scope: 'full-accept',
-        platform: 'desktop',
-        commandArgs: [process.execPath, 'scripts/full-accept-robot.mjs'],
-      });
-      assert.equal(rvOk.ok, true, JSON.stringify(rvOk));
+    withEnv(
+      { STUDIO_GATE_STATE_DIR: stateDir, STUDIO_GATE_SEAL_KEY_FILE: keyFile, STUDIO_GATE_SEAL_KEY: undefined },
+      () => {
+        const ws = makeCliRobotProject(sb, 'toctou-proj');
+        const rvOk = runVerifiedMod.runVerifiedRuntimeCommand({
+          projectDir: ws,
+          scope: 'full-accept',
+          platform: 'desktop',
+          commandArgs: [process.execPath, 'scripts/full-accept-robot.mjs'],
+        });
+        assert.equal(rvOk.ok, true, JSON.stringify(rvOk));
 
-      writeFileSync(join(ws, 'README.md'), '# doc edit\n');
-      const fpDoc = fpMod.captureLayeredGitFingerprint(ws);
-      const proofAfterDoc = receiptMod.inspectValidRuntimeProofOnDisk(ws, { platform: 'full-accept-desktop', fp: fpDoc });
-      assert.equal(proofAfterDoc.ok, true, `改纯文档不应废止回执: ${JSON.stringify(proofAfterDoc)}`);
+        writeFileSync(join(ws, 'README.md'), '# doc edit\n');
+        const fpDoc = fpMod.captureLayeredGitFingerprint(ws);
+        const proofAfterDoc = receiptMod.inspectValidRuntimeProofOnDisk(ws, {
+          platform: 'full-accept-desktop',
+          fp: fpDoc,
+        });
+        assert.equal(proofAfterDoc.ok, true, `改纯文档不应废止回执: ${JSON.stringify(proofAfterDoc)}`);
 
-      writeFileSync(join(ws, 'tests', 'shared.test.mjs'), "import test from 'node:test';\ntest('mutated', () => {});\n");
-      const fpMutTest = fpMod.captureLayeredGitFingerprint(ws);
-      const proofAfterTest = receiptMod.inspectValidRuntimeProofOnDisk(ws, { platform: 'full-accept-desktop', fp: fpMutTest });
-      assert.equal(proofAfterTest.ok, false, '验后篡改通用测试文件必须让 desktop 回执失效');
-      assert.match(String(proofAfterTest.reason || ''), /RECEIPT_TEST_SCRIPT_DRIFT/);
+        writeFileSync(
+          join(ws, 'tests', 'shared.test.mjs'),
+          "import test from 'node:test';\ntest('mutated', () => {});\n",
+        );
+        const fpMutTest = fpMod.captureLayeredGitFingerprint(ws);
+        const proofAfterTest = receiptMod.inspectValidRuntimeProofOnDisk(ws, {
+          platform: 'full-accept-desktop',
+          fp: fpMutTest,
+        });
+        assert.equal(proofAfterTest.ok, false, '验后篡改通用测试文件必须让 desktop 回执失效');
+        assert.match(String(proofAfterTest.reason || ''), /RECEIPT_TEST_SCRIPT_DRIFT/);
 
-      writeFileSync(
-        join(ws, 'scripts', 'full-accept-robot.mjs'),
-        `import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+        writeFileSync(
+          join(ws, 'scripts', 'full-accept-robot.mjs'),
+          `import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 appendFileSync(resolve(process.cwd(), 'tests/shared.test.mjs'), '\\n// mutated during run\\n');
 const out = resolve(process.cwd(), '.audit/evidence/full-accept-report.json');
@@ -422,18 +477,21 @@ writeFileSync(out, JSON.stringify({
 }, null, 2));
 console.log('STUDIO_QA_REPORT=.audit/evidence/full-accept-report.json');
 `,
-      );
-      const rvMut = runVerifiedMod.runVerifiedRuntimeCommand({
-        projectDir: ws,
-        scope: 'full-accept',
-        platform: 'desktop',
-        commandArgs: [process.execPath, 'scripts/full-accept-robot.mjs'],
-      });
-      assert.equal(rvMut.ok, false, '验证期间篡改测试脚本必须拒签');
-      assert.equal(rvMut.error, 'TOCTOU_TEST_MUTATED_DURING_VERIFY');
-    });
+        );
+        const rvMut = runVerifiedMod.runVerifiedRuntimeCommand({
+          projectDir: ws,
+          scope: 'full-accept',
+          platform: 'desktop',
+          commandArgs: [process.execPath, 'scripts/full-accept-robot.mjs'],
+        });
+        assert.equal(rvMut.ok, false, '验证期间篡改测试脚本必须拒签');
+        assert.equal(rvMut.error, 'TOCTOU_TEST_MUTATED_DURING_VERIFY');
+      },
+    );
   } finally {
-    rmSync(sb, { recursive: true, force: true });
+    try {
+      rmSync(sb, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {}
   }
 });
 
@@ -522,20 +580,29 @@ test('CR-4 (Codex #4): 仓内 Copy-Item 遇并发他窗写桌面 0 误伤归因�
           toolCall: { id: 'call-var-desk', name: 'run_command', args: { CommandLine: varCmd } },
         });
         const stVarAfter = blockerMod.loadGateState(ws);
-        assert.ok(stVarAfter.sessionDesktopWrites?.['conv-var-desk']?.['evil.exe'], '变量改名写入桌面的 evil.exe 必须记入本会话追责');
+        assert.ok(
+          stVarAfter.sessionDesktopWrites?.['conv-var-desk']?.['evil.exe'],
+          '变量改名写入桌面的 evil.exe 必须记入本会话追责',
+        );
 
         writeFileSync(join(ws, 'src', 'app.mjs'), 'export const ping = () => "v2";\n');
         const ownCopy = preToolMod.evaluatePreToolGate({
           cwd: ws,
           workspacePaths: [ws],
           conversationId: 'conv-writer',
-          toolCall: { id: 'call-desk', name: 'run_command', args: { CommandLine: `Copy-Item dist/app.exe "${deskDir}\\app.exe"` } },
+          toolCall: {
+            id: 'call-desk',
+            name: 'run_command',
+            args: { CommandLine: `Copy-Item dist/app.exe "${deskDir}\\app.exe"` },
+          },
         });
         assert.equal(ownCopy.decision, 'deny', '自身未验证的桌面可执行交付必须继续拦截');
       },
     );
   } finally {
-    rmSync(sb, { recursive: true, force: true });
+    try {
+      rmSync(sb, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {}
   }
 });
 
@@ -589,41 +656,67 @@ test('CR-5 (Codex #5): 状态锁活跃冲突不覆写 + 双进程真并发保数
         const st = mod.loadGateState(sp, ws);
         st.sessionDesktopWrites[tag] = { ...(st.sessionDesktopWrites[tag] || {}), ['f' + i + '.exe']: { size: i + 1, sha256: tag + i } };
         const r = mod.saveGateState(sp, st, { maxWaitMs: 2000 });
-        if (!r.ok) process.exit(2);
+        if (!r.ok) {
+          console.error(JSON.stringify(r));
+          process.exit(2);
+        }
       }
     `;
     const runWorker = (tag) =>
       new Promise((resolveP, rejectP) => {
+        let settled = false;
+        let errOut = '';
         const p = spawn(process.execPath, ['--input-type=module', '-e', workerCode, tag], {
           env: { ...process.env, STUDIO_GATE_STATE_DIR: stateDir, STUDIO_GATE_SEAL_KEY_FILE: keyFile },
           windowsHide: true,
         });
-        p.on('exit', (code) => (code === 0 ? resolveP() : rejectP(new Error(`worker ${tag} exit ${code}`))));
+        p.stderr?.on('data', (d) => (errOut += String(d)));
+        p.on('error', (err) => {
+          if (!settled) ((settled = true), rejectP(err));
+        });
+        p.on('close', (code, signal) => {
+          if (settled) return;
+          settled = true;
+          if (code === 0) resolveP();
+          else
+            rejectP(
+              new Error(
+                `worker ${tag} exit ${code}${signal ? ` signal=${signal}` : ''}${errOut ? ` stderr=${errOut.trim()}` : ''}`,
+              ),
+            );
+        });
       });
-    await Promise.all([runWorker('winA'), runWorker('winB')]);
-    withEnv({ STUDIO_GATE_STATE_DIR: stateDir, STUDIO_GATE_SEAL_KEY_FILE: keyFile, STUDIO_GATE_SEAL_KEY: undefined }, () => {
-      const merged = blockerMod.loadGateState(spConc, wsConc);
-      assert.equal(Object.keys(merged.sessionDesktopWrites.winA || {}).length, 6, '并发进程 winA 写入必须全部保留');
-      assert.equal(Object.keys(merged.sessionDesktopWrites.winB || {}).length, 6, '并发进程 winB 写入必须全部保留');
+    const workerResults = await Promise.allSettled([runWorker('winA'), runWorker('winB')]);
+    const firstRejected = workerResults.find((x) => x.status === 'rejected');
+    if (firstRejected) throw firstRejected.reason;
+    withEnv(
+      { STUDIO_GATE_STATE_DIR: stateDir, STUDIO_GATE_SEAL_KEY_FILE: keyFile, STUDIO_GATE_SEAL_KEY: undefined },
+      () => {
+        const merged = blockerMod.loadGateState(spConc, wsConc);
+        assert.equal(Object.keys(merged.sessionDesktopWrites.winA || {}).length, 6, '并发进程 winA 写入必须全部保留');
+        assert.equal(Object.keys(merged.sessionDesktopWrites.winB || {}).length, 6, '并发进程 winB 写入必须全部保留');
 
-      const wsRec = makeCliRobotProject(sb, 'rec-strict');
-      mkdirSync(join(wsRec, '.audit'), { recursive: true });
-      writeFileSync(join(wsRec, '.audit', 'gate-circuit-breaker.json'), '{ corrupt');
-      const realRobotSrc = readFileSync(join(wsRec, 'scripts', 'full-accept-robot.mjs'), 'utf8');
-      writeFileSync(join(wsRec, 'scripts', 'full-accept-robot.mjs'), 'console.log("pretend ok without qa report");\n');
-      const recNoQa = blockerMod.recoverCorruptStudioState({
-        workspaceDir: wsRec,
-        confirmOwner: '老板授权恢复损坏熔断文件测试',
-        verifyCmd: process.execPath,
-        verifyArgs: ['scripts/full-accept-robot.mjs'],
-      });
-      assert.equal(recNoQa.ok, false, '不产出新鲜 QA 报告的退出 0 脚本绝不得通过 recover-state');
-      assert.equal(recNoQa.code, 'RECOVER_MISSING_FRESH_QA_REPORT');
-      assert.equal(receiptMod.readCircuitBreakerStatus(wsRec).corrupt, true, '失败恢复不得提前清空损坏熔断');
+        const wsRec = makeCliRobotProject(sb, 'rec-strict');
+        mkdirSync(join(wsRec, '.audit'), { recursive: true });
+        writeFileSync(join(wsRec, '.audit', 'gate-circuit-breaker.json'), '{ corrupt');
+        const realRobotSrc = readFileSync(join(wsRec, 'scripts', 'full-accept-robot.mjs'), 'utf8');
+        writeFileSync(
+          join(wsRec, 'scripts', 'full-accept-robot.mjs'),
+          'console.log("pretend ok without qa report");\n',
+        );
+        const recNoQa = blockerMod.recoverCorruptStudioState({
+          workspaceDir: wsRec,
+          confirmOwner: '老板授权恢复损坏熔断文件测试',
+          verifyCmd: process.execPath,
+          verifyArgs: ['scripts/full-accept-robot.mjs'],
+        });
+        assert.equal(recNoQa.ok, false, '不产出新鲜 QA 报告的退出 0 脚本绝不得通过 recover-state');
+        assert.equal(recNoQa.code, 'RECOVER_MISSING_FRESH_QA_REPORT');
+        assert.equal(receiptMod.readCircuitBreakerStatus(wsRec).corrupt, true, '失败恢复不得提前清空损坏熔断');
 
-      writeFileSync(
-        join(wsRec, 'scripts', 'full-accept-robot.mjs'),
-        `import { mkdirSync, writeFileSync } from 'node:fs';
+        writeFileSync(
+          join(wsRec, 'scripts', 'full-accept-robot.mjs'),
+          `import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 const out = resolve(process.cwd(), '.audit/evidence/full-accept-report.json');
 mkdirSync(dirname(out), { recursive: true });
@@ -635,69 +728,82 @@ writeFileSync(out, JSON.stringify({
 }));
 console.log('STUDIO_QA_REPORT=.audit/evidence/full-accept-report.json');
 `,
-      );
-      const recScriptOnly = blockerMod.recoverCorruptStudioState({
-        workspaceDir: wsRec,
-        confirmOwner: '老板授权测试仅写JSON脚本不得过recover-state',
-        verifyCmd: process.execPath,
-        verifyArgs: ['scripts/full-accept-robot.mjs'],
-      });
-      assert.equal(recScriptOnly.ok, false, '仅写新鲜 JSON 但未观察到真实目标进程的脚本不得通过 recover-state');
-      assert.equal(recScriptOnly.code, 'RECOVER_TARGET_PROCESS_NOT_OBSERVED');
-      assert.equal(recScriptOnly.evidenceTrustScope, 'script_self_reported');
-      assert.equal(receiptMod.readCircuitBreakerStatus(wsRec).corrupt, true);
+        );
+        const recScriptOnly = blockerMod.recoverCorruptStudioState({
+          workspaceDir: wsRec,
+          confirmOwner: '老板授权测试仅写JSON脚本不得过recover-state',
+          verifyCmd: process.execPath,
+          verifyArgs: ['scripts/full-accept-robot.mjs'],
+        });
+        assert.equal(recScriptOnly.ok, false, '仅写新鲜 JSON 但未观察到真实目标进程的脚本不得通过 recover-state');
+        assert.equal(recScriptOnly.code, 'RECOVER_TARGET_PROCESS_NOT_OBSERVED');
+        assert.equal(recScriptOnly.evidenceTrustScope, 'script_self_reported');
+        assert.equal(receiptMod.readCircuitBreakerStatus(wsRec).corrupt, true);
 
-      writeFileSync(join(wsRec, 'scripts', 'full-accept-robot.mjs'), realRobotSrc);
-      const recReal = blockerMod.recoverCorruptStudioState({
-        workspaceDir: wsRec,
-        confirmOwner: '老板授权重跑真实验收并恢复状态',
-        verifyCmd: process.execPath,
-        verifyArgs: ['scripts/full-accept-robot.mjs'],
-      });
-      assert.equal(recReal.ok, true, JSON.stringify(recReal));
-      assert.equal(recReal.evidenceTrustScope, 'target_process_observed');
-      assert.equal(receiptMod.readCircuitBreakerStatus(wsRec).tripped, false);
-      assert.ok(recReal.recoveryReceiptPath && existsSync(recReal.recoveryReceiptPath));
-      const recReceipt = JSON.parse(readFileSync(recReal.recoveryReceiptPath, 'utf8'));
-      assert.equal(recReceipt.schema, 5);
-      assert.equal(recReceipt.evidenceTrustScope, 'target_process_observed');
-      assert.ok((recReceipt.targetProcessWitness?.observedTargetCount || 0) >= 1);
-      assert.equal(receiptMod.verifyReceiptSignature(recReceipt, wsRec), true);
+        writeFileSync(join(wsRec, 'scripts', 'full-accept-robot.mjs'), realRobotSrc);
+        const recReal = blockerMod.recoverCorruptStudioState({
+          workspaceDir: wsRec,
+          confirmOwner: '老板授权重跑真实验收并恢复状态',
+          verifyCmd: process.execPath,
+          verifyArgs: ['scripts/full-accept-robot.mjs'],
+        });
+        assert.equal(recReal.ok, true, JSON.stringify(recReal));
+        assert.equal(recReal.evidenceTrustScope, 'target_process_observed');
+        assert.equal(receiptMod.readCircuitBreakerStatus(wsRec).tripped, false);
+        assert.ok(recReal.recoveryReceiptPath && existsSync(recReal.recoveryReceiptPath));
+        const recReceipt = JSON.parse(readFileSync(recReal.recoveryReceiptPath, 'utf8'));
+        assert.equal(recReceipt.schema, 5);
+        assert.equal(recReceipt.evidenceTrustScope, 'target_process_observed');
+        assert.ok((recReceipt.targetProcessWitness?.observedTargetCount || 0) >= 1);
+        assert.equal(receiptMod.verifyReceiptSignature(recReceipt, wsRec), true);
 
-      const ws500 = makeCliRobotProject(sb, 'perf-500-ev');
-      const evDir = join(ws500, '.audit', 'evidence');
-      mkdirSync(evDir, { recursive: true });
-      for (let i = 0; i < 500; i++) writeFileSync(join(evDir, `hist-${i}.json`), JSON.stringify({ i, ok: true, pad: 'x'.repeat(256) }));
-      snapMod.recordTrustedProtectedSnapshot(ws500);
-      const t0 = performance.now();
-      const coreMap = snapMod.captureGovernanceCoreMap(ws500);
-      const coreCheck = snapMod.verifyGovernanceCoreSnapshot(ws500);
-      const elapsed = performance.now() - t0;
-      assert.equal(coreCheck.ok, true);
-      assert.equal(Object.keys(coreMap).some((k) => k.startsWith('.audit/evidence/')), false);
-      assert.ok(elapsed < 40, `500 份历史证据下核心快照校验应极快 (<40ms)，实际=${elapsed.toFixed(1)}ms`);
+        const ws500 = makeCliRobotProject(sb, 'perf-500-ev');
+        const evDir = join(ws500, '.audit', 'evidence');
+        mkdirSync(evDir, { recursive: true });
+        for (let i = 0; i < 500; i++)
+          writeFileSync(join(evDir, `hist-${i}.json`), JSON.stringify({ i, ok: true, pad: 'x'.repeat(256) }));
+        snapMod.recordTrustedProtectedSnapshot(ws500);
+        const t0 = performance.now();
+        const coreMap = snapMod.captureGovernanceCoreMap(ws500);
+        const coreCheck = snapMod.verifyGovernanceCoreSnapshot(ws500);
+        const elapsed = performance.now() - t0;
+        assert.equal(coreCheck.ok, true);
+        assert.equal(
+          Object.keys(coreMap).some((k) => k.startsWith('.audit/evidence/')),
+          false,
+        );
+        assert.ok(elapsed < 40, `500 份历史证据下核心快照校验应极快 (<40ms)，实际=${elapsed.toFixed(1)}ms`);
 
-      const fakeGeminiCfg = join(sb, 'fake-gemini-cfg');
-      const fakeModeRoot = join(fakeGeminiCfg, 'plugins', 'mengren-master-studio', 'skills', 'pstack-mode');
-      cpSync(MODE_ROOT, fakeModeRoot, { recursive: true });
-      const wsGuard = makeCliRobotProject(sb, 'core-guard-impl');
-      withEnv({ STUDIO_GEMINI_CONFIG_DIR: fakeGeminiCfg }, () => {
-        snapMod.recordTrustedProtectedSnapshot(wsGuard);
-        assert.equal(snapMod.verifyGovernanceCoreSnapshot(wsGuard).ok, true);
-        writeFileSync(join(fakeModeRoot, 'core', 'shell-parse.mjs'), `${readFileSync(join(fakeModeRoot, 'core', 'shell-parse.mjs'), 'utf8')}\n`);
-        const driftShell = snapMod.verifyGovernanceCoreSnapshot(wsGuard);
-        assert.equal(driftShell.ok, false, '篡改承载核心规则的 core/shell-parse.mjs 必须触发 pluginCoreSha256 漂移');
-        assert.ok(driftShell.driftedFiles.some((d) => d.rel === '<runtime-guard:plugin-core>'));
+        const fakeGeminiCfg = join(sb, 'fake-gemini-cfg');
+        const fakeModeRoot = join(fakeGeminiCfg, 'plugins', 'mengren-master-studio', 'skills', 'pstack-mode');
+        cpSync(MODE_ROOT, fakeModeRoot, { recursive: true });
+        const wsGuard = makeCliRobotProject(sb, 'core-guard-impl');
+        withEnv({ STUDIO_GEMINI_CONFIG_DIR: fakeGeminiCfg }, () => {
+          snapMod.recordTrustedProtectedSnapshot(wsGuard);
+          assert.equal(snapMod.verifyGovernanceCoreSnapshot(wsGuard).ok, true);
+          writeFileSync(
+            join(fakeModeRoot, 'core', 'shell-parse.mjs'),
+            `${readFileSync(join(fakeModeRoot, 'core', 'shell-parse.mjs'), 'utf8')}\n`,
+          );
+          const driftShell = snapMod.verifyGovernanceCoreSnapshot(wsGuard);
+          assert.equal(driftShell.ok, false, '篡改承载核心规则的 core/shell-parse.mjs 必须触发 pluginCoreSha256 漂移');
+          assert.ok(driftShell.driftedFiles.some((d) => d.rel === '<runtime-guard:plugin-core>'));
 
-        snapMod.recordTrustedProtectedSnapshot(wsGuard);
-        writeFileSync(join(fakeModeRoot, 'core', 'qa-auditor.mjs'), `${readFileSync(join(fakeModeRoot, 'core', 'qa-auditor.mjs'), 'utf8')}\n`);
-        const driftQa = snapMod.verifyGovernanceCoreSnapshot(wsGuard);
-        assert.equal(driftQa.ok, false, '篡改承载反假绿审计的 core/qa-auditor.mjs 必须触发 pluginCoreSha256 漂移');
-        assert.ok(driftQa.driftedFiles.some((d) => d.rel === '<runtime-guard:plugin-core>'));
-      });
-    });
+          snapMod.recordTrustedProtectedSnapshot(wsGuard);
+          writeFileSync(
+            join(fakeModeRoot, 'core', 'qa-auditor.mjs'),
+            `${readFileSync(join(fakeModeRoot, 'core', 'qa-auditor.mjs'), 'utf8')}\n`,
+          );
+          const driftQa = snapMod.verifyGovernanceCoreSnapshot(wsGuard);
+          assert.equal(driftQa.ok, false, '篡改承载反假绿审计的 core/qa-auditor.mjs 必须触发 pluginCoreSha256 漂移');
+          assert.ok(driftQa.driftedFiles.some((d) => d.rel === '<runtime-guard:plugin-core>'));
+        });
+      },
+    );
   } finally {
-    rmSync(sb, { recursive: true, force: true });
+    try {
+      rmSync(sb, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {}
   }
 });
 
@@ -804,7 +910,12 @@ test('CR-6 (Codex #6): 远端预检校对检查名清单、app_id 严拒 -1/null
     branch: 'main',
     ...policy,
     repoPermResp: { ok: true, httpStatus: 200, data: { default_branch: 'main', permissions: { admin: true } } },
-    protectionResp: { ok: false, httpStatus: 403, error: 'gh: Resource not accessible by personal access token (HTTP 403)', data: null },
+    protectionResp: {
+      ok: false,
+      httpStatus: 403,
+      error: 'gh: Resource not accessible by personal access token (HTTP 403)',
+      data: null,
+    },
     branchResp: {
       ok: true,
       httpStatus: 200,
@@ -839,7 +950,10 @@ test('CR-7 (Codex #7): 19 条子命令计数与真实 CLI 同步，用户文档 
   const skillMd = readFileSync(join(MODE_ROOT, 'SKILL.md'), 'utf8');
   assert.ok(readme.includes(`${actualCount} 条子命令`), 'README.md 子命令计数必须与 studio-engine.mjs 一致');
   assert.ok(skillMd.includes(`${actualCount} 条子命令`), 'SKILL.md 子命令计数必须与 studio-engine.mjs 一致');
-  assert.ok(/Rust\s*\/\s*Cargo/i.test(readme) && /Python\s*3/i.test(readme), 'README.md 必须说明跨栈自测的 Rust/Python 依赖');
+  assert.ok(
+    /Rust\s*\/\s*Cargo/i.test(readme) && /Python\s*3/i.test(readme),
+    'README.md 必须说明跨栈自测的 Rust/Python 依赖',
+  );
 
   for (const rel of [
     'README.md',
@@ -883,7 +997,11 @@ test('CR-8 (Re-audit Finding 01): 契约独立期望拒相反断言、空用户�
       }).ok,
       true,
     );
-    const dOpp = deliveryMod.evaluateTaskDelivery({ projectDir: wsOpp, taskId: 'f01-opp', requireFullAcceptRobot: false });
+    const dOpp = deliveryMod.evaluateTaskDelivery({
+      projectDir: wsOpp,
+      taskId: 'f01-opp',
+      requireFullAcceptRobot: false,
+    });
     assert.equal(dOpp.ok, false, '测试断言与契约期望相反时必须拒收');
     assert.equal(dOpp.code, 'DELIVERY_REQUIREMENT_UNVERIFIED');
     assert.match(JSON.stringify(dOpp.requirementGapDetails || {}), /CONTRACT_EXPECTATION_MISMATCH/);
@@ -892,7 +1010,10 @@ test('CR-8 (Re-audit Finding 01): 契约独立期望拒相反断言、空用户�
     mkdirSync(join(wsWrongParam, 'src'), { recursive: true });
     mkdirSync(join(wsWrongParam, 'tests'), { recursive: true });
     writeFileSync(join(wsWrongParam, 'package.json'), '{"name":"wp","type":"module"}\n');
-    writeFileSync(join(wsWrongParam, 'src', 'auth.mjs'), 'export function checkCred(username, password) { return Boolean(username); }\n');
+    writeFileSync(
+      join(wsWrongParam, 'src', 'auth.mjs'),
+      'export function checkCred(username, password) { return Boolean(username); }\n',
+    );
     writeFileSync(
       join(wsWrongParam, 'tests', 'auth.test.mjs'),
       "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { checkCred } from '../src/auth.mjs';\ntest('empty user only', () => { assert.equal(checkCred('', 'secret'), false); });\n",
@@ -913,7 +1034,11 @@ test('CR-8 (Re-audit Finding 01): 契约独立期望拒相反断言、空用户�
       }).ok,
       true,
     );
-    const dWp = deliveryMod.evaluateTaskDelivery({ projectDir: wsWrongParam, taskId: 'f01-wp', requireFullAcceptRobot: false });
+    const dWp = deliveryMod.evaluateTaskDelivery({
+      projectDir: wsWrongParam,
+      taskId: 'f01-wp',
+      requireFullAcceptRobot: false,
+    });
     assert.equal(dWp.ok, false, '空用户名配非空密码绝不得冒充空密码用例通过');
     assert.match(JSON.stringify(dWp.requirementGapDetails || {}), /WRONG_PARAM_EMPTY:password/);
 
@@ -942,11 +1067,18 @@ test('CR-8 (Re-audit Finding 01): 契约独立期望拒相反断言、空用户�
       }).ok,
       true,
     );
-    const dAmb = deliveryMod.evaluateTaskDelivery({ projectDir: wsAmb, taskId: 'f01-amb', requireFullAcceptRobot: false });
+    const dAmb = deliveryMod.evaluateTaskDelivery({
+      projectDir: wsAmb,
+      taskId: 'f01-amb',
+      requireFullAcceptRobot: false,
+    });
     assert.equal(dAmb.ok, false, '无法明确对应 password 角色的歧义参数不得自动判为合格');
     assert.match(JSON.stringify(dAmb.requirementGapDetails || {}), /PARAM_ROLE_AMBIGUOUS_PENDING_REVIEW/);
 
-    writeFileSync(join(wsWrongParam, 'src', 'auth.mjs'), 'export function checkCred(username, password) { return Boolean(username && String(password || "").trim()); }\n');
+    writeFileSync(
+      join(wsWrongParam, 'src', 'auth.mjs'),
+      'export function checkCred(username, password) { return Boolean(username && String(password || "").trim()); }\n',
+    );
     writeFileSync(
       join(wsWrongParam, 'tests', 'auth.test.mjs'),
       "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { checkCred } from '../src/auth.mjs';\ntest('good', () => { assert.equal(checkCred('alice', ''), false); assert.equal(checkCred('alice', 'secret'), true); });\n",
@@ -966,10 +1098,16 @@ test('CR-8 (Re-audit Finding 01): 契约独立期望拒相反断言、空用户�
       }).ok,
       true,
     );
-    const dGood = deliveryMod.evaluateTaskDelivery({ projectDir: wsWrongParam, taskId: 'f01-good', requireFullAcceptRobot: false });
+    const dGood = deliveryMod.evaluateTaskDelivery({
+      projectDir: wsWrongParam,
+      taskId: 'f01-good',
+      requireFullAcceptRobot: false,
+    });
     assert.equal(dGood.ok, true, `正确实现与空密码拒绝断言应通过: ${JSON.stringify(dGood)}`);
   } finally {
-    rmSync(sb, { recursive: true, force: true });
+    try {
+      rmSync(sb, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {}
   }
 });
 
@@ -1002,7 +1140,11 @@ test('CR-9 (Re-audit Finding 02): 数值边界同时允许 5 与 6 必拒、仅�
       }).ok,
       true,
     );
-    const dBoth = deliveryMod.evaluateTaskDelivery({ projectDir: ws, taskId: 'f02-both-allow', requireFullAcceptRobot: false });
+    const dBoth = deliveryMod.evaluateTaskDelivery({
+      projectDir: ws,
+      taskId: 'f02-both-allow',
+      requireFullAcceptRobot: false,
+    });
     assert.equal(dBoth.ok, false, '同时允许 5MB 和 6MB 必须按最高优先级冲突拒绝');
     assert.match(JSON.stringify(dBoth.requirementGapDetails || {}), /BOUNDARY_OUT_OF_BOUNDS_ALLOWED/);
 
@@ -1025,11 +1167,18 @@ test('CR-9 (Re-audit Finding 02): 数值边界同时允许 5 与 6 必拒、仅�
       }).ok,
       true,
     );
-    const dOnly5 = deliveryMod.evaluateTaskDelivery({ projectDir: ws, taskId: 'f02-only5', requireFullAcceptRobot: false });
+    const dOnly5 = deliveryMod.evaluateTaskDelivery({
+      projectDir: ws,
+      taskId: 'f02-only5',
+      requireFullAcceptRobot: false,
+    });
     assert.equal(dOnly5.ok, false, '仅测 5MB 缺少越界拒绝不得通过');
     assert.match(JSON.stringify(dOnly5.requirementGapDetails || {}), /BOUNDARY_MISSING_OUT_OF_BOUNDS_REJECTION/);
 
-    writeFileSync(join(ws, 'src', 'quota.mjs'), 'export function acceptFile(sizeMb) { return sizeMb >= 0 && sizeMb <= 5; }\n');
+    writeFileSync(
+      join(ws, 'src', 'quota.mjs'),
+      'export function acceptFile(sizeMb) { return sizeMb >= 0 && sizeMb <= 5; }\n',
+    );
     writeFileSync(
       join(ws, 'tests', 'quota.test.mjs'),
       "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { acceptFile } from '../src/quota.mjs';\ntest('boundary ok', () => { assert.equal(acceptFile(4), true); assert.equal(acceptFile(5), true); assert.equal(acceptFile(6), false); });\n",
@@ -1049,10 +1198,16 @@ test('CR-9 (Re-audit Finding 02): 数值边界同时允许 5 与 6 必拒、仅�
       }).ok,
       true,
     );
-    const dGood = deliveryMod.evaluateTaskDelivery({ projectDir: ws, taskId: 'f02-good', requireFullAcceptRobot: false });
+    const dGood = deliveryMod.evaluateTaskDelivery({
+      projectDir: ws,
+      taskId: 'f02-good',
+      requireFullAcceptRobot: false,
+    });
     assert.equal(dGood.ok, true, `完整界内+边界+越界拒绝应通过: ${JSON.stringify(dGood)}`);
   } finally {
-    rmSync(sb, { recursive: true, force: true });
+    try {
+      rmSync(sb, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {}
   }
 });
 
@@ -1087,7 +1242,11 @@ test('CR-10 (Re-audit Finding 03): 不要动其他模块从第 1 个改动文件
       }).ok,
       true,
     );
-    const dOne = deliveryMod.evaluateTaskDelivery({ projectDir: ws, taskId: 'f03-one-unrelated', requireFullAcceptRobot: false });
+    const dOne = deliveryMod.evaluateTaskDelivery({
+      projectDir: ws,
+      taskId: 'f03-one-unrelated',
+      requireFullAcceptRobot: false,
+    });
     assert.equal(dOne.ok, false, '仅改动 1 个无关模块 src/billing.mjs 时必须拒收');
     assert.match(JSON.stringify(dOne.requirementGapDetails || {}), /NO_TOUCH_SCOPE_VIOLATION:src\/billing\.mjs/);
 
@@ -1098,7 +1257,10 @@ test('CR-10 (Re-audit Finding 03): 不要动其他模块从第 1 个改动文件
       plainRequest: '优化 auth 校验逻辑，不要动其他模块',
       platforms: ['cli'],
     });
-    writeFileSync(join(ws, 'src', 'auth.mjs'), 'export function auth(u, p) { return Boolean(u && String(p || "").trim()); }\n');
+    writeFileSync(
+      join(ws, 'src', 'auth.mjs'),
+      'export function auth(u, p) { return Boolean(u && String(p || "").trim()); }\n',
+    );
     assert.equal(
       testRunnersMod.freezeAndVerifyCandidate({
         projectDir: ws,
@@ -1108,10 +1270,16 @@ test('CR-10 (Re-audit Finding 03): 不要动其他模块从第 1 个改动文件
       }).ok,
       true,
     );
-    const dGood = deliveryMod.evaluateTaskDelivery({ projectDir: ws, taskId: 'f03-good', requireFullAcceptRobot: false });
+    const dGood = deliveryMod.evaluateTaskDelivery({
+      projectDir: ws,
+      taskId: 'f03-good',
+      requireFullAcceptRobot: false,
+    });
     assert.equal(dGood.ok, true, `仅修改目标模块 src/auth.mjs 应通过: ${JSON.stringify(dGood)}`);
   } finally {
-    rmSync(sb, { recursive: true, force: true });
+    try {
+      rmSync(sb, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {}
   }
 });
 
@@ -1192,7 +1360,9 @@ test('CR-11 (Re-audit Finding 04 & 05): recover-state 持锁提交+全阶段故�
       },
     );
   } finally {
-    rmSync(sb, { recursive: true, force: true });
+    try {
+      rmSync(sb, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {}
   }
 });
 
@@ -1255,7 +1425,11 @@ test('CR-12 (Re-audit Finding 06): 锁冲突下 kill 与 edit 显式报错+签�
         const drainedSt = blockerMod.loadGateState(sp, ws);
         assert.equal(drainedSt.hasUnflushedPendingEvents, false);
         assert.ok(drainedSt.codeMutatedAt > 0);
-        assert.equal(drainedSt.sessionActivityByConvId?.['conv-f06']?.writeToolCount, 1, '解锁回放后 writeToolCount 必须精确为 1');
+        assert.equal(
+          drainedSt.sessionActivityByConvId?.['conv-f06']?.writeToolCount,
+          1,
+          '解锁回放后 writeToolCount 必须精确为 1',
+        );
 
         const reapplied = blockerMod.applyPendingEventToState(drainedSt, {
           eventId: editRet.eventId,
@@ -1270,7 +1444,9 @@ test('CR-12 (Re-audit Finding 06): 锁冲突下 kill 与 edit 显式报错+签�
       },
     );
   } finally {
-    rmSync(sb, { recursive: true, force: true });
+    try {
+      rmSync(sb, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch {}
   }
 });
 
@@ -1365,7 +1541,17 @@ test('CR-13 (Re-audit Item 6): 远端策略统一、禁 docs-only/app_id=-1、ta
     commitCheckRunsResp: {
       ok: true,
       httpStatus: 200,
-      data: { check_runs: [{ name: 'verify (20)', status: 'completed', conclusion: 'success', app: { id: 15368 } }] },
+      data: {
+        check_runs: [
+          {
+            name: 'verify (20)',
+            head_sha: 'abcdef1234567890abcdef1234567890abcdef12',
+            status: 'completed',
+            conclusion: 'success',
+            app: { id: 15368 },
+          },
+        ],
+      },
     },
   });
   assert.equal(pfMissingShaCi.protectionConfigCheck.ok, true, '保护配置自身应为 ok');
@@ -1388,8 +1574,20 @@ test('CR-13 (Re-audit Item 6): 远端策略统一、禁 docs-only/app_id=-1、ta
       httpStatus: 200,
       data: {
         check_runs: [
-          { name: 'verify (20)', status: 'completed', conclusion: 'success', app: { id: 15368 } },
-          { name: 'verify (24)', status: 'completed', conclusion: 'success', app: { id: 15368 } },
+          {
+            name: 'verify (20)',
+            head_sha: 'abcdef1234567890abcdef1234567890abcdef12',
+            status: 'completed',
+            conclusion: 'success',
+            app: { id: 15368 },
+          },
+          {
+            name: 'verify (24)',
+            head_sha: 'abcdef1234567890abcdef1234567890abcdef12',
+            status: 'completed',
+            conclusion: 'success',
+            app: { id: 15368 },
+          },
         ],
       },
     },

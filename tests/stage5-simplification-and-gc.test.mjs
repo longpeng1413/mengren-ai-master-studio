@@ -86,9 +86,95 @@ test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻�
   );
   assert.ok(
     budget.totalGzipBytes <= MICROKERNEL_GZIP_BUDGET_BYTES,
-    `32 文件微内核 gzip 体积 ${budget.totalGzipBytes}B 超出 290 KiB (${MICROKERNEL_GZIP_BUDGET_BYTES}B) 预算上限`,
+    `32 文件微内核 gzip 体积 ${budget.totalGzipBytes}B 超出 340 KiB (${MICROKERNEL_GZIP_BUDGET_BYTES}B) 预算上限`,
   );
   assert.deepEqual(budget.minifiedWallLines, [], `存在压行超长单行墙: ${budget.minifiedWallLines.join(', ')}`);
+  assert.deepEqual(budget.reexportStubFiles, [], `不得退化为空壳转发模块: ${budget.reexportStubFiles.join(', ')}`);
+  assert.deepEqual(budget.oversizedFiles, [], `不得重新合回超长巨石单文件: ${budget.oversizedFiles.join(', ')}`);
+  assert.deepEqual(budget.missingEntries, [], `缺失受管微内核入口: ${budget.missingEntries.join(', ')}`);
+  assert.deepEqual(budget.uncountedModeFiles, [], `存在未纳入计量的隐藏模块: ${budget.uncountedModeFiles.join(', ')}`);
+  assert.deepEqual(
+    budget.uncountedDependencies,
+    [],
+    `存在未纳入计量的相对依赖模块: ${budget.uncountedDependencies.join(', ')}`,
+  );
+  assert.deepEqual(budget.manifestDrift, [], `微内核文件与权威清单存在漂移: ${budget.manifestDrift.join(', ')}`);
+  assert.equal(budget.ok, true, '微内核预算与守卫综合检查必须为真');
+
+  const g1Sb = mkdtempSync(join(tmpdir(), 's5-g1-guard-'));
+  try {
+    const modeSub = join('01-核心毕业插件', 'mengren-master-studio', 'skills', 'pstack-mode');
+    const toolsSub = join('02-全局自动化配套层', 'tools');
+    const manifestSub = join('05-校验清单与安全声明', 'approved-plugin-files-sha256.json');
+    const cloneBudgetFixture = (name) => {
+      const d = join(g1Sb, name);
+      cpSync(join(KIT_ROOT, modeSub), join(d, modeSub), { recursive: true });
+      cpSync(join(KIT_ROOT, toolsSub), join(d, toolsSub), { recursive: true });
+      mkdirSync(dirname(join(d, manifestSub)), { recursive: true });
+      cpSync(join(KIT_ROOT, manifestSub), join(d, manifestSub));
+      return d;
+    };
+
+    const nestedDir = cloneBudgetFixture('nested');
+    mkdirSync(join(nestedDir, modeSub, 'core', 'sub'), { recursive: true });
+    writeFileSync(join(nestedDir, modeSub, 'core', 'sub', 'extra.mjs'), 'export const a = 3;\n'.repeat(4010), 'utf8');
+    const nestedRes = measureMicrokernelGzipBudget(nestedDir);
+    assert.equal(nestedRes.ok, false, 'G1: 递归子目录超长模块必须拒收');
+    assert.equal(nestedRes.fileCount, MICROKERNEL_EXPECTED_FILE_COUNT + 1, 'G1: 递归子目录 .mjs 必须纳入文件计数');
+    assert.ok(
+      nestedRes.oversizedFiles.some((x) => x.includes('core/sub/extra.mjs')),
+      'G1: 递归子目录超 4000 行必须被 oversizedFiles 拦截',
+    );
+    assert.ok(
+      nestedRes.manifestDrift.some((x) => x.includes('core/sub/extra.mjs')),
+      'G1: 清单缺失递归模块必须被 manifestDrift 拦截',
+    );
+
+    for (const [label, src] of [
+      ['named-single', "export { compute } from './example.mjs';\n"],
+      ['named-multi', "// comment\nexport {\n  alpha,\n  beta as gamma,\n} from './example.mjs';\n"],
+      ['star', "export * from './example.mjs';\n"],
+      ['import-export-shell', "import { a, b } from './example.mjs';\nexport { a, b };\n"],
+    ]) {
+      const stubDir = cloneBudgetFixture(`stub-${label}`);
+      writeFileSync(join(stubDir, modeSub, 'core', 'lessons.mjs'), src, 'utf8');
+      const stubRes = measureMicrokernelGzipBudget(stubDir);
+      assert.equal(stubRes.ok, false, `G1(${label}): 纯转发空壳必须拒收`);
+      assert.ok(
+        stubRes.reexportStubFiles.includes('core/lessons.mjs'),
+        `G1(${label}): 必须识别 core/lessons.mjs 为空壳转发`,
+      );
+    }
+
+    const hiddenDir = cloneBudgetFixture('hidden');
+    mkdirSync(join(hiddenDir, modeSub, 'lib'), { recursive: true });
+    writeFileSync(join(hiddenDir, modeSub, 'lib', 'sneaky.mjs'), 'export const x = 1;\n', 'utf8');
+    writeFileSync(
+      join(hiddenDir, modeSub, 'core', 'lessons.mjs'),
+      `${readFileSync(join(hiddenDir, modeSub, 'core', 'lessons.mjs'), 'utf8')}\nimport { x as _sneaky } from '../lib/sneaky.mjs';\nexport const _ref = _sneaky;\n`,
+      'utf8',
+    );
+    const hiddenRes = measureMicrokernelGzipBudget(hiddenDir);
+    assert.equal(hiddenRes.ok, false, 'G1: 藏在未计量目录的依赖模块必须拒收');
+    assert.ok(hiddenRes.uncountedModeFiles.includes('lib/sneaky.mjs'), 'G1: 必须捕获未计量目录内 .mjs');
+    assert.ok(
+      hiddenRes.uncountedDependencies.some((x) => x.includes('sneaky.mjs')),
+      'G1: 必须捕获相对引用指向未计量依赖',
+    );
+
+    const driftDir = cloneBudgetFixture('manifest-drift');
+    const man = JSON.parse(readFileSync(join(driftDir, manifestSub), 'utf8'));
+    delete man.files['skills/pstack-mode/core/lessons.mjs'];
+    writeFileSync(join(driftDir, manifestSub), JSON.stringify(man, null, 2) + '\n', 'utf8');
+    const driftRes = measureMicrokernelGzipBudget(driftDir);
+    assert.equal(driftRes.ok, false, 'G1: 权威清单遗漏受管微内核文件必须拒收');
+    assert.ok(
+      driftRes.manifestDrift.includes('missing_in_manifest:core/lessons.mjs'),
+      'G1: 必须准确报告 manifestDrift',
+    );
+  } finally {
+    rmSync(g1Sb, { recursive: true, force: true });
+  }
 
   const agentsMd = readFileSync(join(PLUGIN_ROOT, 'rules', 'AGENTS.md'), 'utf8');
   const lifecycleMd = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'rules', 'studio-lifecycle-and-bootstrap.md'), 'utf8');

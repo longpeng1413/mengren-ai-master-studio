@@ -33,23 +33,45 @@ function runGhApiJson(endpoint, cwd) {
   return parseGhApiProbe(res);
 }
 
-export function evaluateReleasePreflight({
-  repoInfo = null,
-  protectionResp = null,
-  repoPermResp = null,
-  branchResp = null,
-  tagRulesetResp = null,
-  tagRulesetDetailById = null,
-  commitCheckRunsResp = null,
-  branch = 'main',
-  expectedBranch = '',
-  targetTagRef = 'refs/tags/v*',
-  requiredChecks = [],
-  allowedAppIds = [],
-  targetCommitSha = null,
-  workingTreeClean = true,
-  allowUnprotected = false,
-} = {}) {
+export function fetchAllCommitCheckRuns(slug, sha, cwd, apiRunner = runGhApiJson) {
+  const encodedSha = encodeURIComponent(sha);
+  const first = apiRunner(`repos/${slug}/commits/${encodedSha}/check-runs?per_page=100&page=1`, cwd);
+  if (!first?.ok || !first.data || !Array.isArray(first.data.check_runs)) return first;
+  const totalCount = Number(first.data.total_count);
+  const runs = [...first.data.check_runs];
+  if (!Number.isFinite(totalCount) || runs.length >= totalCount || runs.length === 0) return first;
+  for (let page = 2; page <= 10 && runs.length < totalCount; page++) {
+    const next = apiRunner(`repos/${slug}/commits/${encodedSha}/check-runs?per_page=100&page=${page}`, cwd);
+    if (!next?.ok || !next.data || !Array.isArray(next.data.check_runs) || next.data.check_runs.length === 0) {
+      break;
+    }
+    runs.push(...next.data.check_runs);
+  }
+  return {
+    ...first,
+    data: { ...first.data, check_runs: runs, total_count: totalCount },
+  };
+}
+
+export function evaluateReleasePreflight(options = {}) {
+  const {
+    repoInfo = null,
+    protectionResp = null,
+    repoPermResp = null,
+    branchResp = null,
+    tagRulesetResp = null,
+    tagRulesetDetailById = null,
+    commitCheckRunsResp = null,
+    branch = 'main',
+    expectedBranch = '',
+    targetTagRef = 'refs/tags/v*',
+    requiredChecks = [],
+    allowedAppIds = [],
+    targetCommitSha = null,
+    allowUnprotected = false,
+  } = options;
+  const hasWorkingTreeProp = Object.prototype.hasOwnProperty.call(options, 'workingTreeClean');
+  const workingTreeClean = hasWorkingTreeProp ? options.workingTreeClean : true;
   const configIssues = [];
   if (!repoInfo || !repoInfo.owner || !repoInfo.repo) {
     configIssues.push({ code: 'REMOTE_REPO_UNRESOLVED', detail: '无法解析 GitHub 远端仓库 owner/repo' });
@@ -98,10 +120,16 @@ export function evaluateReleasePreflight({
     ...(tagEval.status === 'not_checked' ? ['TAG_RULESET_NOT_CHECKED'] : []),
     ...(commitCiCheck.status === 'unverifiable_low_privilege' ? ['TARGET_COMMIT_CI_UNVERIFIABLE_LOW_PRIVILEGE'] : []),
   ];
+  const workingTreeBlockers =
+    workingTreeClean === true
+      ? []
+      : workingTreeClean === false
+        ? ['LOCAL_UNCOMMITTED_CHANGES']
+        : ['WORKING_TREE_STATUS_UNKNOWN'];
   const releaseBlockers = [
     ...issues.map((i) => i.code),
     ...(!commitCiCheck.targetCommitSha ? ['TARGET_COMMIT_SHA_MISSING'] : []),
-    ...(workingTreeClean === false ? ['LOCAL_UNCOMMITTED_CHANGES'] : []),
+    ...workingTreeBlockers,
     ...(tagEval.status !== 'verified_active'
       ? [`TAG_PROTECTION_${String(tagEval.status || 'UNKNOWN').toUpperCase()}`]
       : []),
@@ -110,7 +138,7 @@ export function evaluateReleasePreflight({
     configOk &&
     commitCiCheck.ok === true &&
     Boolean(commitCiCheck.targetCommitSha) &&
-    workingTreeClean !== false &&
+    workingTreeClean === true &&
     tagEval.status === 'verified_active';
   const releaseEligibility = {
     releasable,
@@ -177,12 +205,12 @@ export function runReleasePreflight({ projectDir = process.cwd(), branch = 'main
     timeout: 5000,
   });
   const targetCommitSha = gitHead.status === 0 ? (gitHead.stdout || '').trim() || null : null;
-  const gitDirty = spawnSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=no'], {
+  const gitDirty = spawnSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=normal'], {
     encoding: 'utf8',
     windowsHide: true,
     timeout: 5000,
   });
-  const workingTreeClean = gitDirty.status === 0 ? !(gitDirty.stdout || '').trim() : false;
+  const workingTreeClean = gitDirty.status === 0 ? !(gitDirty.stdout || '').trim() : null;
   let targetTagRef = 'refs/tags/v*';
   if (existsSync(join(root, 'package.json'))) {
     try {
@@ -227,9 +255,7 @@ export function runReleasePreflight({ projectDir = process.cwd(), branch = 'main
       }
     }
   }
-  const commitCheckRunsResp = targetCommitSha
-    ? runGhApiJson(`repos/${slug}/commits/${encodeURIComponent(targetCommitSha)}/check-runs`, root)
-    : null;
+  const commitCheckRunsResp = targetCommitSha ? fetchAllCommitCheckRuns(slug, targetCommitSha, root) : null;
   return {
     ...evaluateReleasePreflight({
       repoInfo,

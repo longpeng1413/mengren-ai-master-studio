@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -6,6 +15,7 @@ import { deflateSync } from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   computeTreeSha,
+  CORE_MICROKERNEL_MJS_RE,
   countActiveHostPreToolUseHooks,
   DELEGATABLE_PLUGIN_HOOK_FILES,
   DELIVERY_GATE_HOOK_KEY_NAME,
@@ -24,6 +34,7 @@ import {
   resolveKitPaths,
   runDeliveryGatePreToolSelfTest,
   runGuardSelfTest,
+  sha256File,
   walkOfficialFiles,
 } from './lib/kit-utils.mjs';
 
@@ -229,16 +240,44 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   }
 
   const approved = loadApprovedManifest(paths.srcManifestPath);
-  const installedFiles = walkOfficialFiles(paths.targetPluginDir, paths.targetPluginDir, {}, true);
+  const rawInstalledFiles = walkOfficialFiles(paths.targetPluginDir, paths.targetPluginDir, {}, false);
+  const preservedMap =
+    installState?.preservedPluginEntries &&
+    typeof installState.preservedPluginEntries === 'object' &&
+    !Array.isArray(installState.preservedPluginEntries)
+      ? installState.preservedPluginEntries
+      : {};
+  const preservedUserFiles = [];
+  const preservedUserModifiedFiles = [];
+  const installedFiles = {};
   const hashOpts = { srcPluginDir: paths.srcPluginDir, preToolUseConsolidated, hasActiveGlobalPreToolUse };
-  for (const rel of [...PATH_ADAPTABLE_FILES, ...Object.keys(DELEGATABLE_PLUGIN_HOOK_FILES)]) {
-    if (installedFiles[rel]) {
-      installedFiles[rel] = hashInstalledPluginFile(
-        join(paths.targetPluginDir, ...rel.split('/')),
-        rel,
-        paths.targetPluginDir,
-        hashOpts,
-      );
+
+  for (const [rel, rawSha] of Object.entries(rawInstalledFiles)) {
+    const absPath = join(paths.targetPluginDir, ...rel.split('/'));
+    const preserved = preservedMap[rel];
+    const isRegularFile = existsSync(absPath) && !lstatSync(absPath).isSymbolicLink();
+    if (preserved && isRegularFile && rawSha === preserved.sha256) {
+      if (preserved.kind === 'user_added' && !Object.prototype.hasOwnProperty.call(approved.files, rel)) {
+        preservedUserFiles.push(rel);
+        continue;
+      }
+      if (
+        preserved.kind === 'user_modified' &&
+        Object.prototype.hasOwnProperty.call(approved.files, rel) &&
+        !CORE_MICROKERNEL_MJS_RE.test(rel)
+      ) {
+        preservedUserModifiedFiles.push(rel);
+        installedFiles[rel] = approved.files[rel];
+        continue;
+      }
+    }
+    if (readFileSync(absPath).includes(13)) {
+      errors.push(`CRLF_FOUND:${rel}`);
+    }
+    if (PATH_ADAPTABLE_FILES.has(rel) || Object.prototype.hasOwnProperty.call(DELEGATABLE_PLUGIN_HOOK_FILES, rel)) {
+      installedFiles[rel] = hashInstalledPluginFile(absPath, rel, paths.targetPluginDir, hashOpts);
+    } else {
+      installedFiles[rel] = rawSha;
     }
   }
   const fileCount = Object.keys(installedFiles).length;
@@ -304,6 +343,8 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
     nestedHookPortable,
     preToolUseConsolidated,
     activeStudioPreToolUseCount: preToolCountInfo.total,
+    preservedUserFiles,
+    preservedUserModifiedFiles,
   };
   checks.preToolUseConsolidation = {
     ok: preToolConsolidationOk,
@@ -352,9 +393,22 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   if (!deliveryPreToolRes.ok) errors.push('DELIVERY_GATE_PRE_TOOL_SELF_TEST_FAILED');
   checks.deliveryGatePreToolSelfTest = deliveryPreToolRes;
 
-  const probesSyntaxOk =
+  const probesOwnedRec = installState?.ownedConfigFiles?.['tools/studio-probes.mjs'] || null;
+  const probesPreservedUserModified = Boolean(
+    probesOwnedRec &&
+    (probesOwnedRec.owned === false || probesOwnedRec.userModified === true) &&
     existsSync(probesScript) &&
-    spawnSync(process.execPath, ['--check', probesScript], { encoding: 'utf8', timeout: 30000 }).status === 0;
+    !lstatSync(probesScript).isSymbolicLink() &&
+    probesOwnedRec.sha256 &&
+    sha256File(probesScript) === probesOwnedRec.sha256,
+  );
+  const probesCheckTarget = probesPreservedUserModified
+    ? join(paths.srcGlobalDir, 'tools', 'studio-probes.mjs')
+    : probesScript;
+
+  const probesSyntaxOk =
+    existsSync(probesCheckTarget) &&
+    spawnSync(process.execPath, ['--check', probesCheckTarget], { encoding: 'utf8', timeout: 30000 }).status === 0;
   let probesExportsOk = false;
   if (probesSyntaxOk) {
     const expRun = spawnSync(
@@ -362,7 +416,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
       [
         '--input-type=module',
         '-e',
-        `const m = await import(${JSON.stringify(pathToFileURL(probesScript).href)}); process.stdout.write(JSON.stringify({ ok: typeof m.verifyGuiSnapshotSync === 'function' && typeof m.captureAndVerifyGuiEvidence === 'function' }));`,
+        `const m = await import(${JSON.stringify(pathToFileURL(probesCheckTarget).href)}); process.stdout.write(JSON.stringify({ ok: typeof m.verifyGuiSnapshotSync === 'function' && typeof m.captureAndVerifyGuiEvidence === 'function' }));`,
       ],
       { encoding: 'utf8', timeout: 30000 },
     );
@@ -395,6 +449,7 @@ export function runVerification({ kitRoot = KIT_ROOT, targetHome, skipOfficialTe
   checks.probesAndMicrokernel = {
     ok: probesSyntaxOk && probesExportsOk && gateLoadsMicrokernelOk,
     probesScriptExists: existsSync(probesScript),
+    probesPreservedUserModified,
     probesSyntaxOk,
     probesExportsOk,
     gateEntryExists: existsSync(gateEntryScript),

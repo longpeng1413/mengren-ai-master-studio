@@ -1,15 +1,17 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -19,15 +21,20 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   isCliArgError,
+  isKnownLegacyAgentsRulesSha,
   isMainEntry,
+  loadLegacyReleaseManifests,
   parseCliArgs as parseSharedCliArgs,
   PLUGIN_DIR_NAME,
   PLUGIN_VERSION,
+  pruneEmptyDirs,
 } from './lib/kit-utils.mjs';
 
 export const BLOCK_START = '<!-- MENGREN-MASTER-STUDIO:START -->';
 export const BLOCK_END = '<!-- MENGREN-MASTER-STUDIO:END -->';
 export const UNIVERSAL_MANIFEST_NAME = '.studio-universal-manifest.json';
+const ANTIGRAVITY_MANIFEST_NAME = '.studio-antigravity-manifest.json';
+const ANTIGRAVITY_BACKUP_DIR_NAME = '.studio-antigravity-backup';
 export const GUARD_MARKERS = [
   'studio-universal-guard.mjs',
   'studio-pre-tool-guard.mjs',
@@ -137,38 +144,12 @@ export function removeEntrySafely(targetPath) {
   return true;
 }
 
-function linkOrCopyDir(srcDir, dstDir, mode = 'link') {
-  ensureDir(dirname(dstDir));
-  if (samePhysicalPath(srcDir, dstDir)) return 'in-place';
-  if (existsSync(dstDir) || isSymlink(dstDir)) removeEntrySafely(dstDir);
-  if (mode === 'link') {
-    try {
-      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
-      symlinkSync(srcDir, dstDir, linkType);
-      return linkType;
-    } catch {
-      cpSync(srcDir, dstDir, { recursive: true });
-      return 'copy-fallback';
-    }
-  }
-  cpSync(srcDir, dstDir, { recursive: true });
-  return 'copy';
-}
-
 function removeDirIfEmpty(dirPath) {
   try {
     if (existsSync(dirPath) && readdirSync(dirPath).length === 0) {
       rmdirSync(dirPath);
     }
   } catch {}
-}
-
-function syncFile(srcFile, dstFile) {
-  ensureDir(dirname(dstFile));
-  if (samePhysicalPath(srcFile, dstFile)) return 'in-place';
-  if (isSymlink(dstFile)) removeEntrySafely(dstFile);
-  copyFileSync(srcFile, dstFile);
-  return 'copy';
 }
 
 export function listSourceSkills(sourceRoot) {
@@ -221,8 +202,40 @@ function loadHostManifest(hostRoot) {
   return null;
 }
 
+function sha256Text(text) {
+  return createHash('sha256')
+    .update(Buffer.from(String(text), 'utf8'))
+    .digest('hex');
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateHostHooksShape(target, filePath, doc) {
+  if (!isPlainObject(doc)) {
+    throw new Error(`INVALID_HOST_CONFIG_SHAPE:${target}:${filePath}:root_must_be_object`);
+  }
+  if (doc.hooks !== undefined) {
+    if (!isPlainObject(doc.hooks)) {
+      throw new Error(`INVALID_HOST_CONFIG_SHAPE:${target}:${filePath}:hooks_must_be_object`);
+    }
+    if (target === 'claude') {
+      for (const ev of ['PreToolUse', 'PostToolUse', 'Stop']) {
+        if (doc.hooks[ev] !== undefined && !Array.isArray(doc.hooks[ev])) {
+          throw new Error(`INVALID_HOST_CONFIG_SHAPE:claude:${filePath}:hooks.${ev}_must_be_array`);
+        }
+      }
+    } else if (target === 'cursor') {
+      if (doc.hooks.beforeShellExecution !== undefined && !Array.isArray(doc.hooks.beforeShellExecution)) {
+        throw new Error(`INVALID_HOST_CONFIG_SHAPE:cursor:${filePath}:hooks.beforeShellExecution_must_be_array`);
+      }
+    }
+  }
+}
+
 function createEmptyManifest(version = PLUGIN_VERSION) {
-  return { schema: 1, version, skills: {}, files: {} };
+  return { schema: 1, version, skills: {}, files: {}, mdMeta: {} };
 }
 
 function saveHostManifest(hostRoot, manifest) {
@@ -243,25 +256,6 @@ function walkFilesRel(dir, base = dir, out = []) {
     else if (ent.isFile()) out.push(relative(base, full).replace(/\\/g, '/'));
   }
   return out;
-}
-
-function pruneEmptyDirs(dirPath, stopAt = null) {
-  if (!existsSync(dirPath) || isSymlink(dirPath)) return;
-  let ents;
-  try {
-    ents = readdirSync(dirPath, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  for (const ent of ents) {
-    if (ent.isDirectory() && !ent.isSymbolicLink()) {
-      pruneEmptyDirs(join(dirPath, ent.name), stopAt);
-    }
-  }
-  try {
-    if (stopAt && samePhysicalPath(dirPath, stopAt)) return;
-    if (readdirSync(dirPath).length === 0) rmdirSync(dirPath);
-  } catch {}
 }
 
 function backupOwnedConflict(hostRoot, relBackup, absPath) {
@@ -328,10 +322,74 @@ function syncFileOwned(srcFile, dstFile, relKey, hostRoot, manifest, { preserveE
   return 'copy';
 }
 
+function writeManagedTextFileOwned(dstFile, content, relKey, hostRoot, manifest, { preserveExistingUser = true } = {}) {
+  ensureDir(dirname(dstFile));
+  if (!manifest.files || typeof manifest.files !== 'object') manifest.files = {};
+  const prevRec = manifest.files[relKey] || null;
+  const contentSha = sha256Text(content);
+
+  if (existsSync(dstFile) && !isSymlink(dstFile)) {
+    const curSha = sha256FileSafe(dstFile);
+    if (!prevRec) {
+      if (preserveExistingUser) {
+        const backupRel = backupOwnedConflict(hostRoot, join('owned', relKey), dstFile);
+        manifest.files[relKey] = {
+          owned: false,
+          existedBefore: true,
+          preservedUserFile: true,
+          backupRel,
+          sha256: curSha,
+        };
+        return 'preserved-user';
+      }
+      const backupRel = backupOwnedConflict(hostRoot, join('owned', relKey), dstFile);
+      writeFileSync(dstFile, content, 'utf8');
+      manifest.files[relKey] = {
+        owned: true,
+        existedBefore: true,
+        backupRel,
+        originalSha256: curSha,
+        sha256: contentSha,
+      };
+      return 'written-backed-up';
+    }
+    if (prevRec.owned === false) {
+      return 'preserved-user';
+    }
+    if (prevRec.sha256 && curSha !== prevRec.sha256 && curSha !== contentSha) {
+      const backupRel = backupOwnedConflict(hostRoot, join('user-modified', relKey), dstFile);
+      if (preserveExistingUser) {
+        manifest.files[relKey] = {
+          ...prevRec,
+          owned: false,
+          userModified: true,
+          userModifiedBackupRel: backupRel,
+          sha256: curSha,
+        };
+        return 'preserved-user-modified';
+      }
+    }
+  }
+  if (isSymlink(dstFile)) throw new Error(`USER_SYMLINK_CONFLICT:${dstFile}`);
+  writeFileSync(dstFile, content, 'utf8');
+  manifest.files[relKey] = {
+    owned: true,
+    existedBefore: Boolean(prevRec?.existedBefore),
+    backupRel: prevRec?.backupRel || null,
+    sha256: contentSha,
+  };
+  return 'written';
+}
+
 function removeOwnedFile(dstFile, relKey, hostRoot, manifest) {
   if (!manifest || !manifest.files || !manifest.files[relKey]) return false;
   const rec = manifest.files[relKey];
   if (rec.owned === false) return false;
+  const existsNow = existsSync(dstFile) || isSymlink(dstFile);
+  if (existsNow && !isSymlink(dstFile) && rec.sha256) {
+    const curSha = sha256FileSafe(dstFile);
+    if (curSha && curSha !== rec.sha256) return false;
+  }
   if (rec.existedBefore && rec.backupRel) {
     const bSrc = join(hostRoot, '.studio-pre-multi-backup', rec.backupRel);
     if (existsSync(bSrc)) {
@@ -341,11 +399,7 @@ function removeOwnedFile(dstFile, relKey, hostRoot, manifest) {
     }
     return false;
   }
-  if (!existsSync(dstFile) && !isSymlink(dstFile)) return false;
-  if (!isSymlink(dstFile) && rec.sha256) {
-    const curSha = sha256FileSafe(dstFile);
-    if (curSha && curSha !== rec.sha256) return false;
-  }
+  if (!existsNow) return false;
   return removeEntrySafely(dstFile);
 }
 
@@ -359,23 +413,53 @@ function mergeOwnedSkillFilesPreservingExistingDir(hostRoot, name, srcSkillDir, 
     const dstFile = join(dstSkillDir, rel);
     const srcSha = sha256FileSafe(srcFile);
     const prevF = prevOwned[rel] || null;
+    if (prevF && prevF.owned === false) {
+      nextOwned[rel] = { ...prevF };
+      continue;
+    }
     let existedBefore = Boolean(prevF?.existedBefore);
     let backupRel = prevF?.backupRel || null;
+    let originalSha256 = prevF?.originalSha256 || null;
     if (existsSync(dstFile) && !isSymlink(dstFile)) {
       const curSha = sha256FileSafe(dstFile);
-      if (!prevF && curSha !== srcSha) {
+      if (!prevF) {
         existedBefore = true;
+        originalSha256 = curSha;
         backupRel = backupOwnedConflict(hostRoot, join('owned', 'skills', name, rel), dstFile);
-      } else if (prevF && prevF.sha256 && curSha !== prevF.sha256 && curSha !== srcSha) {
-        backupOwnedConflict(hostRoot, join('user-modified', 'skills', name, rel), dstFile);
+      } else if (prevF.sha256 && curSha !== prevF.sha256 && curSha !== srcSha) {
+        const userModifiedBackupRel = backupOwnedConflict(
+          hostRoot,
+          join('user-modified', 'skills', name, rel),
+          dstFile,
+        );
+        nextOwned[rel] = {
+          ...prevF,
+          owned: false,
+          userModified: true,
+          userModifiedBackupRel,
+          sha256: curSha,
+        };
+        continue;
       }
     }
     ensureDir(dirname(dstFile));
-    if (isSymlink(dstFile)) removeEntrySafely(dstFile);
+    if (isSymlink(dstFile)) throw new Error(`USER_SYMLINK_CONFLICT:${dstFile}`);
     copyFileSync(srcFile, dstFile);
-    nextOwned[rel] = { owned: true, sha256: srcSha, existedBefore, backupRel };
+    nextOwned[rel] = {
+      owned: true,
+      sha256: srcSha,
+      existedBefore,
+      backupRel,
+      ...(originalSha256 ? { originalSha256 } : {}),
+    };
   }
   return nextOwned;
+}
+
+function isOwnedPluginSymlink(srcDir, dstDir, prevRec) {
+  if (!isSymlink(dstDir)) return false;
+  if (prevRec?.isLink === true) return true;
+  return samePhysicalPath(srcDir, dstDir);
 }
 
 function mountSkillsOwned(sourceRoot, skillsDestDir, mode, hostRoot, manifest) {
@@ -385,19 +469,19 @@ function mountSkillsOwned(sourceRoot, skillsDestDir, mode, hostRoot, manifest) {
   for (const name of skills) {
     const srcSkillDir = join(sourceRoot, 'skills', name);
     const dstSkillDir = join(skillsDestDir, name);
-    if (samePhysicalPath(srcSkillDir, dstSkillDir)) {
+    if (!isSymlink(dstSkillDir) && samePhysicalPath(srcSkillDir, dstSkillDir)) {
       modes.add('in-place');
       continue;
     }
     const prevRec = manifest.skills[name] || null;
     const dstExists = existsSync(dstSkillDir) || isSymlink(dstSkillDir);
     const dstIsLink = isSymlink(dstSkillDir);
+    if (dstIsLink && !isOwnedPluginSymlink(srcSkillDir, dstSkillDir, prevRec)) {
+      throw new Error(`USER_SYMLINK_CONFLICT:${dstSkillDir}`);
+    }
     const dirExistedBefore = prevRec ? Boolean(prevRec.dirExistedBefore) : dstExists && !dstIsLink;
 
-    if (
-      mode === 'link' &&
-      (!dstExists || (dstIsLink && (prevRec?.isLink || samePhysicalPath(srcSkillDir, dstSkillDir))))
-    ) {
+    if (mode === 'link' && (!dstExists || (dstIsLink && isOwnedPluginSymlink(srcSkillDir, dstSkillDir, prevRec)))) {
       ensureDir(dirname(dstSkillDir));
       if (dstIsLink) removeEntrySafely(dstSkillDir);
       try {
@@ -430,14 +514,20 @@ function unmountSkillsOwned(skillsDestDir, hostRoot, manifest) {
   for (const [name, rec] of Object.entries(manifest.skills)) {
     const dstSkillDir = join(skillsDestDir, name);
     if (!existsSync(dstSkillDir) && !isSymlink(dstSkillDir)) continue;
-    if (rec.isLink && isSymlink(dstSkillDir)) {
-      if (removeEntrySafely(dstSkillDir)) removed += 1;
+    if (isSymlink(dstSkillDir)) {
+      if (rec.isLink === true && removeEntrySafely(dstSkillDir)) removed += 1;
       continue;
     }
     const ownedFiles = rec.ownedFiles && typeof rec.ownedFiles === 'object' ? rec.ownedFiles : {};
     let touchedAny = false;
     for (const [rel, f] of Object.entries(ownedFiles)) {
+      if (!f || f.owned === false) continue;
       const dstFile = join(dstSkillDir, rel);
+      const existsNow = existsSync(dstFile) || isSymlink(dstFile);
+      if (existsNow && !isSymlink(dstFile) && f.sha256) {
+        const curSha = sha256FileSafe(dstFile);
+        if (curSha && curSha !== f.sha256) continue;
+      }
       if (f.existedBefore && f.backupRel) {
         const bSrc = join(hostRoot, '.studio-pre-multi-backup', f.backupRel);
         if (existsSync(bSrc)) {
@@ -447,12 +537,7 @@ function unmountSkillsOwned(skillsDestDir, hostRoot, manifest) {
         }
         continue;
       }
-      if (!f.owned) continue;
-      if (!existsSync(dstFile) && !isSymlink(dstFile)) continue;
-      if (!isSymlink(dstFile) && f.sha256) {
-        const curSha = sha256FileSafe(dstFile);
-        if (curSha && curSha !== f.sha256) continue;
-      }
+      if (!existsNow) continue;
       if (removeEntrySafely(dstFile)) touchedAny = true;
     }
     pruneEmptyDirs(dstSkillDir);
@@ -462,70 +547,437 @@ function unmountSkillsOwned(skillsDestDir, hostRoot, manifest) {
   return removed;
 }
 
+function inspectModeEngineHealth(sourceRoot, skillsDestDir) {
+  const srcModeDir = join(sourceRoot, 'skills', 'pstack-mode');
+  const dstModeDir = join(skillsDestDir, 'pstack-mode');
+  const requiredModules = walkFilesRel(srcModeDir).filter((rel) => rel.endsWith('.mjs'));
+  const missingModules = [];
+  const brokenModules = [];
+  const brokenOptionalModules = [];
+
+  if (!existsSync(dstModeDir) && !isSymlink(dstModeDir)) {
+    return {
+      engineRunnable: false,
+      filesComplete: false,
+      syntaxAndImportsValid: false,
+      capabilityOk: false,
+      missingModules: requiredModules,
+      brokenModules,
+      brokenOptionalModules,
+    };
+  }
+  if (isSymlink(dstModeDir) && !samePhysicalPath(srcModeDir, dstModeDir)) {
+    return {
+      engineRunnable: false,
+      filesComplete: false,
+      syntaxAndImportsValid: false,
+      capabilityOk: false,
+      unownedLink: true,
+      missingModules,
+      brokenModules: ['skills/pstack-mode(UNOWNED_SYMLINK)'],
+      brokenOptionalModules,
+    };
+  }
+
+  const absModules = [];
+  for (const rel of requiredModules) {
+    const abs = join(dstModeDir, ...rel.split('/'));
+    let ok = false;
+    try {
+      if (existsSync(abs)) {
+        const lst = lstatSync(abs);
+        if (lst.isSymbolicLink() && !samePhysicalPath(join(srcModeDir, ...rel.split('/')), abs)) {
+          brokenModules.push(`${rel}(UNOWNED_SYMLINK)`);
+          continue;
+        }
+        const st = statSync(abs);
+        ok = st.isFile() && st.size > 0;
+      }
+    } catch {}
+    if (!ok) missingModules.push(rel);
+    else absModules.push({ rel, abs });
+  }
+
+  const enginePath = join(dstModeDir, 'scripts', 'studio-engine.mjs');
+  let syntaxAndImportsValid = false;
+  let capabilityOk = false;
+
+  if (
+    missingModules.length === 0 &&
+    brokenModules.length === 0 &&
+    requiredModules.length > 0 &&
+    existsSync(enginePath)
+  ) {
+    const checkScript = [
+      "import { pathToFileURL } from 'node:url';",
+      'const items = JSON.parse(process.argv[1]);',
+      'const broken = [];',
+      'for (const item of items) {',
+      '  try {',
+      '    const mod = await import(pathToFileURL(item.abs).href);',
+      '    if (item.rel === "scripts/studio-engine.mjs") {',
+      '      if (typeof mod.runStudioEngineCli !== "function" || typeof mod.auditQaReport !== "function" || typeof mod.evaluateTaskDelivery !== "function") {',
+      '        broken.push({ rel: item.rel, err: "MISSING_ENGINE_EXPORTS" });',
+      '      }',
+      '    } else if (item.rel === "hooks/gate-entry.mjs") {',
+      '      if (typeof mod.evaluatePreToolGate !== "function" || typeof mod.evaluatePostToolGate !== "function" || typeof mod.evaluateStopGate !== "function") {',
+      '        broken.push({ rel: item.rel, err: "MISSING_GATE_ENTRY_EXPORTS" });',
+      '      }',
+      '    } else if (item.rel === "probes/gui-evidence.mjs") {',
+      '      if (typeof mod.verifyGuiSnapshotSync !== "function" || typeof mod.captureAndVerifyGuiEvidence !== "function") {',
+      '        broken.push({ rel: item.rel, err: "MISSING_PROBE_EXPORTS" });',
+      '      }',
+      '    }',
+      '  } catch (e) {',
+      '    broken.push({ rel: item.rel, err: String(e?.message || e).slice(0, 160) });',
+      '  }',
+      '}',
+      'process.stdout.write(JSON.stringify({ ok: broken.length === 0, broken }));',
+    ].join('\n');
+
+    const modProbe = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', checkScript, JSON.stringify(absModules)],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 12000,
+        env: { ...process.env, STUDIO_HOOK_DISABLE_LOG: '1', STUDIO_DISABLE_COLLAB_LOG: '1' },
+      },
+    );
+    if (modProbe.status === 0 && !modProbe.error) {
+      try {
+        const parsed = JSON.parse((modProbe.stdout || '').trim());
+        if (parsed && Array.isArray(parsed.broken)) {
+          for (const b of parsed.broken) {
+            if (b.rel.startsWith('profiles/')) brokenOptionalModules.push(`${b.rel}:${b.err}`);
+            else brokenModules.push(`${b.rel}:${b.err}`);
+          }
+          syntaxAndImportsValid =
+            parsed.ok === true && brokenModules.length === 0 && brokenOptionalModules.length === 0;
+        }
+      } catch {
+        brokenModules.push('module-probe:INVALID_JSON_OUTPUT');
+      }
+    } else {
+      brokenModules.push(`module-probe:${String(modProbe.stderr || modProbe.error || modProbe.status).slice(0, 160)}`);
+    }
+
+    const helpProbe = spawnSync(process.execPath, [enginePath, '--help'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000,
+      env: { ...process.env, STUDIO_HOOK_DISABLE_LOG: '1' },
+    });
+    const helpOut = String(helpProbe.stdout || '');
+    capabilityOk =
+      helpProbe.status === 0 &&
+      !helpProbe.error &&
+      !/ERR_MODULE_NOT_FOUND|SyntaxError/.test(helpProbe.stderr || '') &&
+      helpOut.includes('studio-engine.mjs') &&
+      helpOut.includes('intake') &&
+      helpOut.includes('verify-delivery') &&
+      helpOut.includes('audit-qa-report') &&
+      helpOut.includes('freeze-and-verify');
+  }
+
+  return {
+    engineRunnable:
+      missingModules.length === 0 &&
+      brokenModules.length === 0 &&
+      brokenOptionalModules.length === 0 &&
+      syntaxAndImportsValid &&
+      capabilityOk,
+    filesComplete: missingModules.length === 0,
+    syntaxAndImportsValid,
+    capabilityOk,
+    missingModules,
+    brokenModules,
+    brokenOptionalModules,
+  };
+}
+
 function inspectMountedSkillsHealth(sourceRoot, skillsDestDir) {
   const skills = listSourceSkills(sourceRoot);
   const skillsMounted = skills.filter((n) => existsSync(join(skillsDestDir, n, 'SKILL.md'))).length;
   const registered = skills.length > 0 && skillsMounted === skills.length;
-  const enginePath = join(skillsDestDir, 'pstack-mode', 'scripts', 'studio-engine.mjs');
-  const corePath = join(skillsDestDir, 'pstack-mode', 'core', 'blocker-circuit.mjs');
-  const gatePath = join(skillsDestDir, 'pstack-mode', 'hooks', 'gate-entry.mjs');
-  const engineRunnable = existsSync(enginePath) && existsSync(corePath) && existsSync(gatePath);
+  const {
+    engineRunnable,
+    filesComplete,
+    syntaxAndImportsValid,
+    capabilityOk,
+    missingModules,
+    brokenModules,
+    brokenOptionalModules,
+  } = inspectModeEngineHealth(sourceRoot, skillsDestDir);
   let versionMatched = false;
   try {
     const srcVer = JSON.parse(readFileSync(join(sourceRoot, 'plugin.json'), 'utf8')).version || PLUGIN_VERSION;
     const dstSkillMd = join(skillsDestDir, 'pstack-mode', 'SKILL.md');
     versionMatched = existsSync(dstSkillMd) && readFileSync(dstSkillMd, 'utf8').includes(`v${srcVer}`);
   } catch {}
-  return { total: skills.length, skillsMounted, registered, engineRunnable, versionMatched };
+  return {
+    total: skills.length,
+    skillsMounted,
+    registered,
+    engineRunnable,
+    filesComplete,
+    syntaxAndImportsValid,
+    capabilityOk,
+    versionMatched,
+    missingModules,
+    brokenModules,
+    brokenOptionalModules,
+  };
 }
 
 function countMountedSkills(sourceRoot, skillsDestDir) {
   return listSourceSkills(sourceRoot).filter((n) => existsSync(join(skillsDestDir, n, 'SKILL.md'))).length;
 }
 
-export function upsertManagedBlock(existingContent, innerContent) {
-  const block = `${BLOCK_START}\n${innerContent.trim()}\n${BLOCK_END}`;
-  const startIdx = existingContent.indexOf(BLOCK_START);
-  const endIdx = existingContent.indexOf(BLOCK_END);
-  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
-    const before = existingContent.slice(0, startIdx).replace(/\s+$/, '');
-    const after = existingContent.slice(endIdx + BLOCK_END.length).replace(/^\s+/, '');
-    const parts = [];
-    if (before) parts.push(before);
-    parts.push(block);
-    if (after) parts.push(after);
-    return parts.join('\n\n') + '\n';
-  }
-  const trimmed = existingContent.trim();
-  return trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
+function stripOneTrailingNewline(str) {
+  if (str.endsWith('\r\n')) return str.slice(0, -2);
+  if (str.endsWith('\n')) return str.slice(0, -1);
+  return str;
 }
 
-export function removeManagedBlock(existingContent) {
-  const startIdx = existingContent.indexOf(BLOCK_START);
-  const endIdx = existingContent.indexOf(BLOCK_END);
-  if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {
+function stripOneLeadingNewline(str) {
+  if (str.startsWith('\r\n')) return str.slice(2);
+  if (str.startsWith('\n')) return str.slice(1);
+  return str;
+}
+
+function findAllIndices(haystack, needle) {
+  const out = [];
+  let pos = 0;
+  while (pos <= haystack.length) {
+    const idx = haystack.indexOf(needle, pos);
+    if (idx === -1) break;
+    out.push(idx);
+    pos = idx + needle.length;
+  }
+  return out;
+}
+
+let cachedLegacyManifests = null;
+function getLegacyManifests() {
+  if (!cachedLegacyManifests) {
+    cachedLegacyManifests = loadLegacyReleaseManifests(KIT_ROOT);
+  }
+  return cachedLegacyManifests;
+}
+
+const KNOWN_BLOCK_HEADER_LINE_RES = [
+  /^> \*\*猛人大师研发工坊 v\d+\.\d+\.\d+（通用插件自动同步块，请勿手改起止标记）\*\*$/,
+  /^> - 当前宿主为 /,
+  /^> - 确定性治理引擎路径：`[^`\r\n]+`$/,
+  /^> - 内置 GUI 标准探针：`[^`\r\n]+`(?:（及全局 `tools\/studio-probes\.mjs`）)?$/,
+  /^> - 五岗角色定义目录：`[^`\r\n]+`$/,
+  /^> - v\d+\.\d+\.\d+ /,
+  /^> - 六位一体实名播报/,
+  /^> - 反假绿 /,
+  /^> - 严禁打补丁/,
+];
+
+function isProvenUnmodifiedManagedBlock(blockText, { sourceRoot = BUNDLED_PLUGIN_SOURCE } = {}) {
+  const norm = String(blockText || '').replace(/\r\n/g, '\n');
+  if (!norm.startsWith(`${BLOCK_START}\n`) || !norm.endsWith(`\n${BLOCK_END}`)) return false;
+  const inner = norm.slice(BLOCK_START.length + 1, norm.length - BLOCK_END.length - 1);
+  const splitIdx = inner.indexOf('\n\n');
+  if (splitIdx === -1) return false;
+  const headerLines = inner.slice(0, splitIdx).split('\n');
+  const coreBody = inner.slice(splitIdx + 2).trim();
+  if (headerLines.length < 4 || headerLines.length > 14) return false;
+  if (!KNOWN_BLOCK_HEADER_LINE_RES[0].test(headerLines[0])) return false;
+  for (let i = 1; i < headerLines.length; i++) {
+    const line = headerLines[i];
+    if (!KNOWN_BLOCK_HEADER_LINE_RES.slice(1).some((re) => re.test(line))) return false;
+  }
+  const coreSha = sha256Text(coreBody);
+  try {
+    const curAgentsPath = join(sourceRoot || BUNDLED_PLUGIN_SOURCE, 'rules', 'AGENTS.md');
+    if (existsSync(curAgentsPath)) {
+      const curSha = sha256Text(readFileSync(curAgentsPath, 'utf8').replace(/\r\n/g, '\n').trim());
+      if (coreSha === curSha) return true;
+    }
+  } catch {}
+  return isKnownLegacyAgentsRulesSha(getLegacyManifests(), coreSha);
+}
+
+export function inspectManagedBlockState(
+  content,
+  expectedBlockSha = null,
+  { sourceRoot = BUNDLED_PLUGIN_SOURCE } = {},
+) {
+  const text = String(content ?? '');
+  const startIndices = findAllIndices(text, BLOCK_START);
+  const endIndices = findAllIndices(text, BLOCK_END);
+  if (startIndices.length === 0 && endIndices.length === 0) {
+    return { state: 'none' };
+  }
+  if (startIndices.length !== 1 || endIndices.length !== 1 || startIndices[0] >= endIndices[0]) {
+    const reason =
+      startIndices.length === 1 && endIndices.length === 0
+        ? 'UNCLOSED_START_MARKER'
+        : startIndices.length === 0 && endIndices.length === 1
+          ? 'ORPHAN_END_MARKER'
+          : startIndices.length > 1 || endIndices.length > 1
+            ? 'DUPLICATE_OR_NESTED_MARKERS'
+            : 'REVERSED_MARKERS';
+    return { state: 'malformed', reason, startIndices, endIndices };
+  }
+  const start = startIndices[0];
+  const end = endIndices[0];
+  const blockSlice = text.slice(start, end + BLOCK_END.length);
+  const blockSha256 = sha256Text(blockSlice);
+  if (expectedBlockSha) {
+    if (blockSha256 !== expectedBlockSha) {
+      return {
+        state: 'user_modified',
+        reason: 'MANAGED_BLOCK_USER_MODIFIED',
+        start,
+        end,
+        blockSha256,
+        expectedBlockSha,
+      };
+    }
+  } else if (!isProvenUnmodifiedManagedBlock(blockSlice, { sourceRoot })) {
+    return {
+      state: 'user_modified',
+      reason: 'MANAGED_BLOCK_USER_MODIFIED',
+      start,
+      end,
+      blockSha256,
+      expectedBlockSha: null,
+    };
+  }
+  return { state: 'valid_single', start, end, blockSha256 };
+}
+
+export function upsertManagedBlock(
+  existingContent,
+  innerContent,
+  { expectedBlockSha = null, filePath = '', sourceRoot = BUNDLED_PLUGIN_SOURCE } = {},
+) {
+  const info = inspectManagedBlockState(existingContent, expectedBlockSha, { sourceRoot });
+  if (info.state === 'malformed') {
+    throw new Error(`MANAGED_BLOCK_MALFORMED:${filePath || 'inline'}:${info.reason}`);
+  }
+  if (info.state === 'user_modified') {
+    throw new Error(`MANAGED_BLOCK_USER_MODIFIED:${filePath || 'inline'}`);
+  }
+  const eol = existingContent.includes('\r\n') ? '\r\n' : '\n';
+  const normalizedInner = innerContent.trim().replace(/\r?\n/g, eol);
+  const block = `${BLOCK_START}${eol}${normalizedInner}${eol}${BLOCK_END}`;
+  if (info.state === 'valid_single') {
+    return existingContent.slice(0, info.start) + block + existingContent.slice(info.end + BLOCK_END.length);
+  }
+  if (existingContent.length === 0) {
+    return `${block}${eol}`;
+  }
+  if (/\r?\n$/.test(existingContent)) {
+    return `${existingContent}${eol}${block}${eol}`;
+  }
+  return `${existingContent}${eol}${eol}${block}${eol}`;
+}
+
+export function removeManagedBlock(
+  existingContent,
+  { hadTrailingNewline = null, expectedBlockSha = null, sourceRoot = BUNDLED_PLUGIN_SOURCE } = {},
+) {
+  const info = inspectManagedBlockState(existingContent, expectedBlockSha, { sourceRoot });
+  if (info.state === 'none') {
     return { changed: false, content: existingContent };
   }
-  const before = existingContent.slice(0, startIdx).replace(/\s+$/, '');
-  const after = existingContent.slice(endIdx + BLOCK_END.length).replace(/^\s+/, '');
-  const parts = [];
-  if (before) parts.push(before);
-  if (after) parts.push(after);
-  return {
-    changed: true,
-    content: parts.length ? parts.join('\n\n') + '\n' : '',
-  };
+  if (info.state === 'malformed' || info.state === 'user_modified') {
+    return { changed: false, content: existingContent, conflict: info.reason };
+  }
+  let before = existingContent.slice(0, info.start);
+  let after = stripOneLeadingNewline(existingContent.slice(info.end + BLOCK_END.length));
+
+  if (before.length > 0 && after.length === 0) {
+    if (hadTrailingNewline === false) {
+      before = stripOneTrailingNewline(stripOneTrailingNewline(before));
+    } else {
+      before = stripOneTrailingNewline(before);
+    }
+    return { changed: true, content: before };
+  }
+  if (before.length === 0 && after.length > 0) {
+    after = stripOneLeadingNewline(after);
+    return { changed: true, content: after };
+  }
+  if (before.length > 0 && after.length > 0) {
+    if (/\r?\n$/.test(before) && /^\r?\n/.test(after)) {
+      after = stripOneLeadingNewline(after);
+    }
+    return { changed: true, content: before + after };
+  }
+  return { changed: true, content: '' };
 }
 
-function upsertManagedMarkdownFile(filePath, innerContent) {
+function upsertManagedMarkdownFile(
+  filePath,
+  innerContent,
+  manifest = null,
+  relKey = null,
+  sourceRoot = BUNDLED_PLUGIN_SOURCE,
+) {
   ensureDir(dirname(filePath));
-  const existing = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
-  writeFileSync(filePath, upsertManagedBlock(existing, innerContent), 'utf8');
+  if (isSymlink(filePath)) {
+    throw new Error(`USER_SYMLINK_CONFLICT:${filePath}`);
+  }
+  if (existsSync(filePath) && lstatSync(filePath).isDirectory()) {
+    throw new Error(`TARGET_FILE_IS_DIRECTORY:${filePath}`);
+  }
+  const existed = existsSync(filePath);
+  const existing = existed ? readFileSync(filePath, 'utf8') : '';
+  const prevMeta = manifest && relKey && isPlainObject(manifest.mdMeta?.[relKey]) ? manifest.mdMeta[relKey] : null;
+  const nextContent = upsertManagedBlock(existing, innerContent, {
+    expectedBlockSha: prevMeta?.blockSha256 || null,
+    filePath,
+    sourceRoot,
+  });
+  const nextInfo = inspectManagedBlockState(nextContent, null, { sourceRoot });
+  if (manifest && relKey) {
+    if (!manifest.mdMeta || typeof manifest.mdMeta !== 'object') manifest.mdMeta = {};
+    const hadTrailingNewline = prevMeta
+      ? Boolean(prevMeta.hadTrailingNewline)
+      : existed
+        ? /\r?\n$/.test(existing)
+        : true;
+    manifest.mdMeta[relKey] = {
+      hadTrailingNewline,
+      blockSha256: nextInfo.blockSha256 || null,
+    };
+  }
+  writeFileSync(filePath, nextContent, 'utf8');
 }
 
-function cleanManagedMarkdownFile(filePath) {
+function inspectManagedMarkdownUninstallConflict(
+  filePath,
+  manifest = null,
+  relKey = null,
+  sourceRoot = BUNDLED_PLUGIN_SOURCE,
+) {
+  if (!existsSync(filePath)) return null;
+  if (!isSymlink(filePath) && lstatSync(filePath).isDirectory()) return null;
+  const meta = manifest && relKey && isPlainObject(manifest.mdMeta?.[relKey]) ? manifest.mdMeta[relKey] : null;
+  const expectedBlockSha = meta?.blockSha256 || null;
+  const info = inspectManagedBlockState(readFileSync(filePath, 'utf8'), expectedBlockSha, { sourceRoot });
+  if (info.state === 'malformed' || info.state === 'user_modified') {
+    return { path: filePath, key: relKey || filePath, reason: info.reason, state: info.state };
+  }
+  return null;
+}
+
+function cleanManagedMarkdownFile(filePath, manifest = null, relKey = null, sourceRoot = BUNDLED_PLUGIN_SOURCE) {
   if (!existsSync(filePath)) return false;
-  const res = removeManagedBlock(readFileSync(filePath, 'utf8'));
+  if (!isSymlink(filePath) && lstatSync(filePath).isDirectory()) return false;
+  const meta = manifest && relKey && isPlainObject(manifest.mdMeta?.[relKey]) ? manifest.mdMeta[relKey] : null;
+  const hadTrailingNewline = meta && typeof meta.hadTrailingNewline === 'boolean' ? meta.hadTrailingNewline : null;
+  const expectedBlockSha = meta?.blockSha256 || null;
+  const res = removeManagedBlock(readFileSync(filePath, 'utf8'), { hadTrailingNewline, expectedBlockSha, sourceRoot });
   if (res.changed) {
     writeFileSync(filePath, res.content, 'utf8');
     return true;
@@ -605,17 +1057,183 @@ function isStudioHookEntry(entry) {
   return false;
 }
 
-function installAntigravity({ sourceRoot, homeDir, mode }) {
-  const targetDir = join(homeDir, '.gemini', 'config', 'plugins', 'mengren-master-studio');
-  let linkMode = 'in-place';
-  if (!samePhysicalPath(sourceRoot, targetDir)) {
-    linkMode = linkOrCopyDir(sourceRoot, targetDir, mode);
+function stripStudioHooksFromEventList(list) {
+  if (!Array.isArray(list)) return { list: [], changed: false };
+  let changed = false;
+  const next = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') {
+      next.push(entry);
+      continue;
+    }
+    if (Array.isArray(entry.hooks)) {
+      const keptHooks = entry.hooks.filter((h) => !matchesGuardMarker(h?.command));
+      if (keptHooks.length !== entry.hooks.length) {
+        changed = true;
+        if (keptHooks.length > 0) {
+          next.push({ ...entry, hooks: keptHooks });
+        }
+      } else if (matchesGuardMarker(entry.command)) {
+        changed = true;
+      } else {
+        next.push(entry);
+      }
+      continue;
+    }
+    if (matchesGuardMarker(entry.command)) {
+      changed = true;
+      continue;
+    }
+    next.push(entry);
   }
+  return { list: next, changed };
+}
+
+function getAntigravityManifestPath(homeDir) {
+  return join(homeDir, '.gemini', 'config', 'plugins', ANTIGRAVITY_MANIFEST_NAME);
+}
+
+function getAntigravityBackupRoot(homeDir) {
+  return join(homeDir, '.gemini', 'config', 'plugins', ANTIGRAVITY_BACKUP_DIR_NAME);
+}
+
+function loadAntigravityManifest(homeDir) {
+  const mp = getAntigravityManifestPath(homeDir);
+  if (!existsSync(mp)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(mp, 'utf8').replace(/^\uFEFF/, ''));
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveAntigravityManifest(homeDir, manifest) {
+  const mp = getAntigravityManifestPath(homeDir);
+  ensureDir(dirname(mp));
+  manifest.updatedAt = new Date().toISOString();
+  writeFileSync(mp, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+}
+
+function backupAntigravityConflict(backupRoot, relBackup, absPath) {
+  if (!existsSync(absPath)) return null;
+  const dst = join(backupRoot, relBackup);
+  if (!existsSync(dst)) {
+    ensureDir(dirname(dst));
+    copyFileSync(absPath, dst);
+  }
+  return relBackup.replace(/\\/g, '/');
+}
+
+function installAntigravity({ sourceRoot, homeDir, mode }) {
+  validateSourceRoot(sourceRoot);
+  const targetDir = join(homeDir, '.gemini', 'config', 'plugins', 'mengren-master-studio');
+  if (!isSymlink(targetDir) && samePhysicalPath(sourceRoot, targetDir)) {
+    return {
+      target: 'antigravity',
+      ok: true,
+      action: 'installed',
+      mode: 'in-place',
+      root: targetDir,
+      skillsCount: listSourceSkills(sourceRoot).length,
+      agentsCount: listSourceAgents(sourceRoot).length,
+    };
+  }
+
+  const prevManifest = loadAntigravityManifest(homeDir);
+  const backupRoot = getAntigravityBackupRoot(homeDir);
+  const dstExists = existsSync(targetDir) || isSymlink(targetDir);
+  const dstIsLink = isSymlink(targetDir);
+  if (dstIsLink && !isOwnedPluginSymlink(sourceRoot, targetDir, prevManifest)) {
+    throw new Error(`USER_SYMLINK_CONFLICT:${targetDir}`);
+  }
+  const dirExistedBefore = prevManifest ? Boolean(prevManifest.dirExistedBefore) : dstExists && !dstIsLink;
+
+  if (mode === 'link' && (!dstExists || (dstIsLink && isOwnedPluginSymlink(sourceRoot, targetDir, prevManifest)))) {
+    ensureDir(dirname(targetDir));
+    if (dstIsLink) removeEntrySafely(targetDir);
+    try {
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      symlinkSync(sourceRoot, targetDir, linkType);
+      saveAntigravityManifest(homeDir, {
+        schema: 1,
+        version: PLUGIN_VERSION,
+        mode: linkType,
+        isLink: true,
+        dirExistedBefore: false,
+        ownedFiles: {},
+      });
+      return {
+        target: 'antigravity',
+        ok: true,
+        action: 'installed',
+        mode: linkType,
+        root: targetDir,
+        skillsCount: listSourceSkills(sourceRoot).length,
+        agentsCount: listSourceAgents(sourceRoot).length,
+      };
+    } catch {}
+  }
+
+  if (dstIsLink) removeEntrySafely(targetDir);
+  ensureDir(targetDir);
+  const prevOwned = isPlainObject(prevManifest?.ownedFiles) ? prevManifest.ownedFiles : {};
+  const nextOwned = {};
+  for (const rel of walkFilesRel(sourceRoot)) {
+    const srcFile = join(sourceRoot, rel);
+    const dstFile = join(targetDir, rel);
+    const srcSha = sha256FileSafe(srcFile);
+    const prevF = prevOwned[rel] || null;
+    if (prevF && prevF.owned === false) {
+      nextOwned[rel] = { ...prevF };
+      continue;
+    }
+    let existedBefore = Boolean(prevF?.existedBefore);
+    let backupRel = prevF?.backupRel || null;
+    let originalSha256 = prevF?.originalSha256 || null;
+    if (existsSync(dstFile) && !isSymlink(dstFile)) {
+      const curSha = sha256FileSafe(dstFile);
+      if (!prevF) {
+        existedBefore = true;
+        originalSha256 = curSha;
+        backupRel = backupAntigravityConflict(backupRoot, join('owned', rel), dstFile);
+      } else if (prevF.sha256 && curSha !== prevF.sha256 && curSha !== srcSha) {
+        const userModifiedBackupRel = backupAntigravityConflict(backupRoot, join('user-modified', rel), dstFile);
+        nextOwned[rel] = {
+          ...prevF,
+          owned: false,
+          userModified: true,
+          userModifiedBackupRel,
+          sha256: curSha,
+        };
+        continue;
+      }
+    }
+    ensureDir(dirname(dstFile));
+    if (isSymlink(dstFile)) throw new Error(`USER_SYMLINK_CONFLICT:${dstFile}`);
+    copyFileSync(srcFile, dstFile);
+    nextOwned[rel] = {
+      owned: true,
+      sha256: srcSha,
+      existedBefore,
+      backupRel,
+      ...(originalSha256 ? { originalSha256 } : {}),
+    };
+  }
+  const effectiveMode = mode === 'link' ? (dstExists ? 'copy-preserve-user' : 'copy-fallback') : 'copy';
+  saveAntigravityManifest(homeDir, {
+    schema: 1,
+    version: PLUGIN_VERSION,
+    mode: effectiveMode,
+    isLink: false,
+    dirExistedBefore,
+    ownedFiles: nextOwned,
+  });
   return {
     target: 'antigravity',
     ok: true,
     action: 'installed',
-    mode: linkMode,
+    mode: effectiveMode,
     root: targetDir,
     skillsCount: listSourceSkills(sourceRoot).length,
     agentsCount: listSourceAgents(sourceRoot).length,
@@ -624,7 +1242,7 @@ function installAntigravity({ sourceRoot, homeDir, mode }) {
 
 function uninstallAntigravity({ sourceRoot, homeDir }) {
   const targetDir = join(homeDir, '.gemini', 'config', 'plugins', 'mengren-master-studio');
-  if (samePhysicalPath(sourceRoot, targetDir)) {
+  if (!isSymlink(targetDir) && samePhysicalPath(sourceRoot, targetDir)) {
     return {
       target: 'antigravity',
       ok: true,
@@ -632,16 +1250,74 @@ function uninstallAntigravity({ sourceRoot, homeDir }) {
       note: '当前源码目录即 Antigravity 插件目录，已跳过以保护唯一源码原件',
     };
   }
-  const removed = removeEntrySafely(targetDir);
-  return { target: 'antigravity', ok: true, action: removed ? 'uninstalled' : 'not-installed' };
+  const manifestPath = getAntigravityManifestPath(homeDir);
+  const backupRoot = getAntigravityBackupRoot(homeDir);
+  const manifest = loadAntigravityManifest(homeDir);
+  const existsNow = existsSync(targetDir) || isSymlink(targetDir);
+  if (!existsNow) {
+    if (existsSync(manifestPath)) removeEntrySafely(manifestPath);
+    return { target: 'antigravity', ok: true, action: 'not-installed' };
+  }
+  if (!manifest) {
+    if (isSymlink(targetDir) && samePhysicalPath(sourceRoot, targetDir)) {
+      removeEntrySafely(targetDir);
+      return { target: 'antigravity', ok: true, action: 'uninstalled' };
+    }
+    return {
+      target: 'antigravity',
+      ok: true,
+      action: 'skipped-unowned',
+      note: '未检测到 Antigravity 安装清单，已保护未知目录与用户文件',
+    };
+  }
+  if (isSymlink(targetDir)) {
+    if (manifest.isLink === true) {
+      removeEntrySafely(targetDir);
+      removeEntrySafely(manifestPath);
+      return { target: 'antigravity', ok: true, action: 'uninstalled' };
+    }
+    return {
+      target: 'antigravity',
+      ok: true,
+      action: 'skipped-unowned',
+      note: '目标为非本插件创建的符号链接，已跳过以保护用户数据',
+    };
+  }
+  const ownedFiles = isPlainObject(manifest.ownedFiles) ? manifest.ownedFiles : {};
+  let touchedAny = false;
+  for (const [rel, f] of Object.entries(ownedFiles)) {
+    if (!f || f.owned === false) continue;
+    const dstFile = join(targetDir, rel);
+    const fileExists = existsSync(dstFile) || isSymlink(dstFile);
+    if (fileExists && !isSymlink(dstFile) && f.sha256) {
+      const curSha = sha256FileSafe(dstFile);
+      if (curSha && curSha !== f.sha256) continue;
+    }
+    if (f.existedBefore && f.backupRel) {
+      const bSrc = join(backupRoot, f.backupRel);
+      if (existsSync(bSrc)) {
+        ensureDir(dirname(dstFile));
+        copyFileSync(bSrc, dstFile);
+        touchedAny = true;
+      }
+      continue;
+    }
+    if (!fileExists) continue;
+    if (removeEntrySafely(dstFile)) touchedAny = true;
+  }
+  pruneEmptyDirs(targetDir);
+  removeEntrySafely(manifestPath);
+  return {
+    target: 'antigravity',
+    ok: true,
+    action: touchedAny || !existsSync(targetDir) ? 'uninstalled' : 'not-installed',
+  };
 }
 
 function statusAntigravity({ sourceRoot, homeDir }) {
   const targetDir = join(homeDir, '.gemini', 'config', 'plugins', 'mengren-master-studio');
   const registered = existsSync(join(targetDir, 'plugin.json'));
-  const engineRunnable =
-    existsSync(join(targetDir, 'skills', 'pstack-mode', 'scripts', 'studio-engine.mjs')) &&
-    existsSync(join(targetDir, 'skills', 'pstack-mode', 'core', 'blocker-circuit.mjs'));
+  const { engineRunnable, missingModules } = inspectModeEngineHealth(sourceRoot, join(targetDir, 'skills'));
   let versionMatched = false;
   try {
     const srcVer = JSON.parse(readFileSync(join(sourceRoot, 'plugin.json'), 'utf8')).version;
@@ -655,8 +1331,9 @@ function statusAntigravity({ sourceRoot, homeDir }) {
     installed,
     registered,
     engineRunnable,
+    missingModules,
     versionMatched,
-    inPlace: samePhysicalPath(sourceRoot, targetDir),
+    inPlace: !isSymlink(targetDir) && samePhysicalPath(sourceRoot, targetDir),
     skillsMounted: installed ? listSourceSkills(targetDir).length : 0,
     agentsMounted: installed ? listSourceAgents(targetDir).length : 0,
     root: targetDir,
@@ -668,6 +1345,7 @@ function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript, probesSc
   const claudeDir = join(homeDir, '.claude');
   const settingsPath = join(claudeDir, 'settings.json');
   const settings = readJsonOrEmpty(settingsPath);
+  validateHostHooksShape('claude', settingsPath, settings);
   ensureDir(claudeDir);
   const manifest = loadHostManifest(claudeDir) || createEmptyManifest();
 
@@ -687,7 +1365,13 @@ function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript, probesSc
   }
   const claudeMdPath = join(claudeDir, 'CLAUDE.md');
   backupHostFileOnce(claudeDir, 'CLAUDE.md', claudeMdPath);
-  upsertManagedMarkdownFile(claudeMdPath, buildHostRulesContent(sourceRoot, 'claude'));
+  upsertManagedMarkdownFile(
+    claudeMdPath,
+    buildHostRulesContent(sourceRoot, 'claude'),
+    manifest,
+    'CLAUDE.md',
+    sourceRoot,
+  );
 
   const srcGateScript = deliveryGateScript || resolveDeliveryGateScript(homeDir);
   const hostGateScript = join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs');
@@ -708,25 +1392,22 @@ function installClaude({ sourceRoot, homeDir, mode, deliveryGateScript, probesSc
   }
 
   backupHostFileOnce(claudeDir, 'settings.json', settingsPath);
-  if (!settings.hooks || typeof settings.hooks !== 'object') settings.hooks = {};
-  const existingPre = Array.isArray(settings.hooks.PreToolUse) ? settings.hooks.PreToolUse : [];
-  const filteredPre = existingPre.filter((entry) => !isStudioHookEntry(entry));
+  if (!settings.hooks) settings.hooks = {};
+  const filteredPre = stripStudioHooksFromEventList(settings.hooks.PreToolUse).list;
   filteredPre.push({
     matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task',
     hooks: [{ type: 'command', command: `node "${hostGateScript}" --event pre-tool --host claude`, timeout: 8 }],
   });
   settings.hooks.PreToolUse = filteredPre;
 
-  const existingPost = Array.isArray(settings.hooks.PostToolUse) ? settings.hooks.PostToolUse : [];
-  const filteredPost = existingPost.filter((entry) => !isStudioHookEntry(entry));
+  const filteredPost = stripStudioHooksFromEventList(settings.hooks.PostToolUse).list;
   filteredPost.push({
     matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit|read_file|view_file|Read|Agent|Task|SendMessage',
     hooks: [{ type: 'command', command: `node "${hostGateScript}" --event post-tool --host claude`, timeout: 8 }],
   });
   settings.hooks.PostToolUse = filteredPost;
 
-  const existingStop = Array.isArray(settings.hooks.Stop) ? settings.hooks.Stop : [];
-  const filteredStop = existingStop.filter((entry) => !isStudioHookEntry(entry));
+  const filteredStop = stripStudioHooksFromEventList(settings.hooks.Stop).list;
   filteredStop.push({
     hooks: [{ type: 'command', command: `node "${hostGateScript}" --event stop --host claude`, timeout: 10 }],
   });
@@ -754,12 +1435,29 @@ function uninstallClaude({ sourceRoot, homeDir }) {
   const claudeDir = join(homeDir, '.claude');
   if (!existsSync(claudeDir)) return { target: 'claude', ok: true, action: 'not-installed' };
   const manifest = loadHostManifest(claudeDir);
+  const mdConflict = inspectManagedMarkdownUninstallConflict(
+    join(claudeDir, 'CLAUDE.md'),
+    manifest,
+    'CLAUDE.md',
+    sourceRoot,
+  );
+  if (mdConflict) {
+    return {
+      target: 'claude',
+      ok: false,
+      action: 'conflict',
+      conflict: mdConflict.reason,
+      conflicts: [mdConflict],
+      preservedUserFiles: [mdConflict.path],
+      manifestPreserved: Boolean(manifest),
+    };
+  }
   const removedSkills = unmountSkillsOwned(join(claudeDir, 'skills'), claudeDir, manifest);
   let removedAgents = 0;
   for (const file of listSourceAgents(sourceRoot)) {
     if (removeOwnedFile(join(claudeDir, 'agents', file), `agents/${file}`, claudeDir, manifest)) removedAgents += 1;
   }
-  const rulesCleaned = cleanManagedMarkdownFile(join(claudeDir, 'CLAUDE.md'));
+  const rulesCleaned = cleanManagedMarkdownFile(join(claudeDir, 'CLAUDE.md'), manifest, 'CLAUDE.md', sourceRoot);
   const hostGateRemoved = removeOwnedFile(
     join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs'),
     'tools/studio-delivery-gate-hook.mjs',
@@ -784,21 +1482,23 @@ function uninstallClaude({ sourceRoot, homeDir }) {
   if (existsSync(settingsPath)) {
     try {
       const settings = readJsonOrEmpty(settingsPath);
-      for (const ev of ['PreToolUse', 'PostToolUse', 'Stop']) {
-        if (Array.isArray(settings?.hooks?.[ev])) {
-          const nextList = settings.hooks[ev].filter((entry) => !isStudioHookEntry(entry));
-          if (nextList.length !== settings.hooks[ev].length) {
-            hookCleaned = true;
-            if (nextList.length > 0) settings.hooks[ev] = nextList;
-            else delete settings.hooks[ev];
+      if (isPlainObject(settings.hooks)) {
+        for (const ev of ['PreToolUse', 'PostToolUse', 'Stop']) {
+          if (Array.isArray(settings.hooks[ev])) {
+            const { list: nextList, changed } = stripStudioHooksFromEventList(settings.hooks[ev]);
+            if (changed) {
+              hookCleaned = true;
+              if (nextList.length > 0) settings.hooks[ev] = nextList;
+              else delete settings.hooks[ev];
+            }
           }
         }
-      }
-      if (hookCleaned) {
-        if (settings.hooks && Object.keys(settings.hooks).length === 0) {
-          delete settings.hooks;
+        if (hookCleaned) {
+          if (Object.keys(settings.hooks).length === 0) {
+            delete settings.hooks;
+          }
+          writeJsonPretty(settingsPath, settings);
         }
-        writeJsonPretty(settingsPath, settings);
       }
     } catch {}
   }
@@ -860,7 +1560,13 @@ function installCodex({ sourceRoot, homeDir, mode }) {
   const manifest = loadHostManifest(codexDir) || createEmptyManifest();
   const mounted = mountSkillsOwned(sourceRoot, join(codexDir, 'skills'), mode, codexDir, manifest);
   const agentsMdPath = join(codexDir, 'AGENTS.md');
-  upsertManagedMarkdownFile(agentsMdPath, buildHostRulesContent(sourceRoot, 'codex'));
+  upsertManagedMarkdownFile(
+    agentsMdPath,
+    buildHostRulesContent(sourceRoot, 'codex'),
+    manifest,
+    'AGENTS.md',
+    sourceRoot,
+  );
   saveHostManifest(codexDir, manifest);
   return {
     target: 'codex',
@@ -873,12 +1579,29 @@ function installCodex({ sourceRoot, homeDir, mode }) {
   };
 }
 
-function uninstallCodex({ homeDir }) {
+function uninstallCodex({ sourceRoot, homeDir }) {
   const codexDir = join(homeDir, '.codex');
   if (!existsSync(codexDir)) return { target: 'codex', ok: true, action: 'not-installed' };
   const manifest = loadHostManifest(codexDir);
+  const mdConflict = inspectManagedMarkdownUninstallConflict(
+    join(codexDir, 'AGENTS.md'),
+    manifest,
+    'AGENTS.md',
+    sourceRoot,
+  );
+  if (mdConflict) {
+    return {
+      target: 'codex',
+      ok: false,
+      action: 'conflict',
+      conflict: mdConflict.reason,
+      conflicts: [mdConflict],
+      preservedUserFiles: [mdConflict.path],
+      manifestPreserved: Boolean(manifest),
+    };
+  }
   const removedSkills = unmountSkillsOwned(join(codexDir, 'skills'), codexDir, manifest);
-  const rulesCleaned = cleanManagedMarkdownFile(join(codexDir, 'AGENTS.md'));
+  const rulesCleaned = cleanManagedMarkdownFile(join(codexDir, 'AGENTS.md'), manifest, 'AGENTS.md', sourceRoot);
   if (manifest) removeHostManifest(codexDir);
   return {
     target: 'codex',
@@ -929,6 +1652,7 @@ function installCursor({ sourceRoot, homeDir, projectDir, mode, guardScript }) {
   const cursorDir = resolveCursorRoot(homeDir, projectDir);
   const hooksPath = join(cursorDir, 'hooks.json');
   const hooksDoc = readJsonOrEmpty(hooksPath);
+  validateHostHooksShape('cursor', hooksPath, hooksDoc);
   ensureDir(cursorDir);
   const manifest = loadHostManifest(cursorDir) || createEmptyManifest();
 
@@ -947,16 +1671,14 @@ function installCursor({ sourceRoot, homeDir, projectDir, mode, guardScript }) {
     );
   }
   const rulePath = join(cursorDir, 'rules', 'mengren-master-studio.mdc');
-  ensureDir(dirname(rulePath));
-  const ruleContent = buildCursorRuleMdc(sourceRoot);
-  if (!manifest.files) manifest.files = {};
-  writeFileSync(rulePath, ruleContent, 'utf8');
-  manifest.files['rules/mengren-master-studio.mdc'] = {
-    owned: true,
-    existedBefore: Boolean(manifest.files['rules/mengren-master-studio.mdc']?.existedBefore),
-    backupRel: manifest.files['rules/mengren-master-studio.mdc']?.backupRel || null,
-    sha256: sha256FileSafe(rulePath),
-  };
+  writeManagedTextFileOwned(
+    rulePath,
+    buildCursorRuleMdc(sourceRoot),
+    'rules/mengren-master-studio.mdc',
+    cursorDir,
+    manifest,
+    { preserveExistingUser: true },
+  );
 
   const srcGuardScript = guardScript || resolveUniversalGuardScript(sourceRoot, homeDir);
   const hostGuardScript = join(cursorDir, 'tools', 'studio-universal-guard.mjs');
@@ -973,9 +1695,8 @@ function installCursor({ sourceRoot, homeDir, projectDir, mode, guardScript }) {
 
   backupHostFileOnce(cursorDir, 'hooks.json', hooksPath);
   if (typeof hooksDoc.version !== 'number') hooksDoc.version = 1;
-  if (!hooksDoc.hooks || typeof hooksDoc.hooks !== 'object') hooksDoc.hooks = {};
-  const existingShell = Array.isArray(hooksDoc.hooks.beforeShellExecution) ? hooksDoc.hooks.beforeShellExecution : [];
-  const nextShell = existingShell.filter((entry) => !isStudioHookEntry(entry));
+  if (!hooksDoc.hooks) hooksDoc.hooks = {};
+  const nextShell = stripStudioHooksFromEventList(hooksDoc.hooks.beforeShellExecution).list;
   nextShell.push({ command: buildGuardCommand(hostGuardScript, 'cursor') });
   hooksDoc.hooks.beforeShellExecution = nextShell;
   writeJsonPretty(hooksPath, hooksDoc);
@@ -1013,6 +1734,7 @@ function uninstallCursor({ sourceRoot, homeDir, projectDir }) {
     cursorDir,
     manifest,
   );
+  removeDirIfEmpty(join(cursorDir, 'rules'));
   const hostGuardRemoved = removeOwnedFile(
     join(cursorDir, 'tools', 'studio-universal-guard.mjs'),
     'tools/studio-universal-guard.mjs',
@@ -1032,8 +1754,8 @@ function uninstallCursor({ sourceRoot, homeDir, projectDir }) {
     try {
       const hooksDoc = readJsonOrEmpty(hooksPath);
       if (Array.isArray(hooksDoc?.hooks?.beforeShellExecution)) {
-        const nextShell = hooksDoc.hooks.beforeShellExecution.filter((e) => !isStudioHookEntry(e));
-        if (nextShell.length !== hooksDoc.hooks.beforeShellExecution.length) {
+        const { list: nextShell, changed } = stripStudioHooksFromEventList(hooksDoc.hooks.beforeShellExecution);
+        if (changed) {
           hookCleaned = true;
           if (nextShell.length > 0) hooksDoc.hooks.beforeShellExecution = nextShell;
           else delete hooksDoc.hooks.beforeShellExecution;
@@ -1101,7 +1823,7 @@ function installDeepSeek({ sourceRoot, homeDir, mode }) {
   const mounted = mountSkillsOwned(sourceRoot, join(dshDir, 'skills'), mode, dshDir, manifest);
   const dshAgentsMd = join(dshDir, 'AGENTS.md');
   const rulesContent = buildHostRulesContent(sourceRoot, 'deepseek');
-  upsertManagedMarkdownFile(dshAgentsMd, rulesContent);
+  upsertManagedMarkdownFile(dshAgentsMd, rulesContent, manifest, 'AGENTS.md', sourceRoot);
   saveHostManifest(dshDir, manifest);
 
   const defaultWs = resolveDeepSeekDefaultWorkspace(homeDir);
@@ -1111,7 +1833,7 @@ function installDeepSeek({ sourceRoot, homeDir, mode }) {
     ensureDir(wsAgentsDir);
     const wsManifest = loadHostManifest(wsAgentsDir) || createEmptyManifest();
     mountSkillsOwned(sourceRoot, join(wsAgentsDir, 'skills'), mode, wsAgentsDir, wsManifest);
-    upsertManagedMarkdownFile(join(defaultWs, 'AGENTS.md'), rulesContent);
+    upsertManagedMarkdownFile(join(defaultWs, 'AGENTS.md'), rulesContent, wsManifest, 'AGENTS.md', sourceRoot);
     saveHostManifest(wsAgentsDir, wsManifest);
     workspaceSynced = true;
   }
@@ -1128,23 +1850,40 @@ function installDeepSeek({ sourceRoot, homeDir, mode }) {
   };
 }
 
-function uninstallDeepSeek({ homeDir }) {
+function uninstallDeepSeek({ sourceRoot, homeDir }) {
   const dshDir = join(homeDir, '.dsh');
   const defaultWs = resolveDeepSeekDefaultWorkspace(homeDir);
   if (!existsSync(dshDir) && !existsSync(defaultWs)) {
     return { target: 'deepseek', ok: true, action: 'not-installed' };
   }
   const manifest = loadHostManifest(dshDir);
+  const wsAgentsDir = join(defaultWs, '.agents');
+  const wsManifest = existsSync(defaultWs) ? loadHostManifest(wsAgentsDir) : null;
+  const conflicts = [
+    inspectManagedMarkdownUninstallConflict(join(dshDir, 'AGENTS.md'), manifest, 'AGENTS.md', sourceRoot),
+    existsSync(defaultWs)
+      ? inspectManagedMarkdownUninstallConflict(join(defaultWs, 'AGENTS.md'), wsManifest, 'AGENTS.md', sourceRoot)
+      : null,
+  ].filter(Boolean);
+  if (conflicts.length) {
+    return {
+      target: 'deepseek',
+      ok: false,
+      action: 'conflict',
+      conflict: conflicts[0].reason,
+      conflicts,
+      preservedUserFiles: conflicts.map((c) => c.path),
+      manifestPreserved: Boolean(manifest || wsManifest),
+    };
+  }
   const removedSkills = unmountSkillsOwned(join(dshDir, 'skills'), dshDir, manifest);
-  const rulesCleaned = cleanManagedMarkdownFile(join(dshDir, 'AGENTS.md'));
+  const rulesCleaned = cleanManagedMarkdownFile(join(dshDir, 'AGENTS.md'), manifest, 'AGENTS.md', sourceRoot);
   if (manifest) removeHostManifest(dshDir);
   let workspaceCleaned = false;
   if (existsSync(defaultWs)) {
-    const wsAgentsDir = join(defaultWs, '.agents');
-    const wsManifest = loadHostManifest(wsAgentsDir);
     unmountSkillsOwned(join(wsAgentsDir, 'skills'), wsAgentsDir, wsManifest);
+    workspaceCleaned = cleanManagedMarkdownFile(join(defaultWs, 'AGENTS.md'), wsManifest, 'AGENTS.md', sourceRoot);
     if (wsManifest) removeHostManifest(wsAgentsDir);
-    workspaceCleaned = cleanManagedMarkdownFile(join(defaultWs, 'AGENTS.md'));
   }
   return {
     target: 'deepseek',
@@ -1184,14 +1923,14 @@ function installKimi({ sourceRoot, homeDir, mode }) {
   const rulesContent = buildHostRulesContent(sourceRoot, 'kimi');
   const mountedCli = mountSkillsOwned(sourceRoot, join(kimiCliDir, 'skills'), mode, kimiCliDir, manifest);
   const cliRulesPath = join(kimiCliDir, 'AGENTS.md');
-  upsertManagedMarkdownFile(cliRulesPath, rulesContent);
+  upsertManagedMarkdownFile(cliRulesPath, rulesContent, manifest, 'AGENTS.md', sourceRoot);
   saveHostManifest(kimiCliDir, manifest);
 
   let workSynced = false;
   if (existsSync(kimiWorkDir)) {
     const workManifest = loadHostManifest(kimiWorkDir) || createEmptyManifest();
     mountSkillsOwned(sourceRoot, join(kimiWorkDir, 'skills'), mode, kimiWorkDir, workManifest);
-    upsertManagedMarkdownFile(join(kimiWorkDir, 'AGENTS.md'), rulesContent);
+    upsertManagedMarkdownFile(join(kimiWorkDir, 'AGENTS.md'), rulesContent, workManifest, 'AGENTS.md', sourceRoot);
     saveHostManifest(kimiWorkDir, workManifest);
     workSynced = true;
   }
@@ -1208,22 +1947,39 @@ function installKimi({ sourceRoot, homeDir, mode }) {
   };
 }
 
-function uninstallKimi({ homeDir }) {
+function uninstallKimi({ sourceRoot, homeDir }) {
   const kimiCliDir = join(homeDir, '.kimi');
   const kimiWorkDir = join(homeDir, '.kimi-work');
   if (!existsSync(kimiCliDir) && !existsSync(kimiWorkDir)) {
     return { target: 'kimi', ok: true, action: 'not-installed' };
   }
   const manifest = loadHostManifest(kimiCliDir);
+  const workManifest = existsSync(kimiWorkDir) ? loadHostManifest(kimiWorkDir) : null;
+  const conflicts = [
+    inspectManagedMarkdownUninstallConflict(join(kimiCliDir, 'AGENTS.md'), manifest, 'AGENTS.md', sourceRoot),
+    existsSync(kimiWorkDir)
+      ? inspectManagedMarkdownUninstallConflict(join(kimiWorkDir, 'AGENTS.md'), workManifest, 'AGENTS.md', sourceRoot)
+      : null,
+  ].filter(Boolean);
+  if (conflicts.length) {
+    return {
+      target: 'kimi',
+      ok: false,
+      action: 'conflict',
+      conflict: conflicts[0].reason,
+      conflicts,
+      preservedUserFiles: conflicts.map((c) => c.path),
+      manifestPreserved: Boolean(manifest || workManifest),
+    };
+  }
   const removedCliSkills = unmountSkillsOwned(join(kimiCliDir, 'skills'), kimiCliDir, manifest);
-  const cliRulesCleaned = cleanManagedMarkdownFile(join(kimiCliDir, 'AGENTS.md'));
+  const cliRulesCleaned = cleanManagedMarkdownFile(join(kimiCliDir, 'AGENTS.md'), manifest, 'AGENTS.md', sourceRoot);
   if (manifest) removeHostManifest(kimiCliDir);
   let removedWorkSkills = 0;
   let workRulesCleaned = false;
   if (existsSync(kimiWorkDir)) {
-    const workManifest = loadHostManifest(kimiWorkDir);
     removedWorkSkills = unmountSkillsOwned(join(kimiWorkDir, 'skills'), kimiWorkDir, workManifest);
-    workRulesCleaned = cleanManagedMarkdownFile(join(kimiWorkDir, 'AGENTS.md'));
+    workRulesCleaned = cleanManagedMarkdownFile(join(kimiWorkDir, 'AGENTS.md'), workManifest, 'AGENTS.md', sourceRoot);
     if (workManifest) removeHostManifest(kimiWorkDir);
   }
   return {
@@ -1270,15 +2026,14 @@ function installTrae({ sourceRoot, homeDir, projectDir, mode }) {
   const manifest = loadHostManifest(traeDir) || createEmptyManifest();
   const mounted = mountSkillsOwned(sourceRoot, join(traeDir, 'skills'), mode, traeDir, manifest);
   const rulePath = join(traeDir, 'rules', 'mengren-master-studio.md');
-  ensureDir(dirname(rulePath));
-  writeFileSync(rulePath, buildHostRulesContent(sourceRoot, 'trae') + '\n', 'utf8');
-  if (!manifest.files) manifest.files = {};
-  manifest.files['rules/mengren-master-studio.md'] = {
-    owned: true,
-    existedBefore: Boolean(manifest.files['rules/mengren-master-studio.md']?.existedBefore),
-    backupRel: manifest.files['rules/mengren-master-studio.md']?.backupRel || null,
-    sha256: sha256FileSafe(rulePath),
-  };
+  writeManagedTextFileOwned(
+    rulePath,
+    buildHostRulesContent(sourceRoot, 'trae') + '\n',
+    'rules/mengren-master-studio.md',
+    traeDir,
+    manifest,
+    { preserveExistingUser: true },
+  );
   saveHostManifest(traeDir, manifest);
   return {
     target: 'trae',
@@ -1303,6 +2058,7 @@ function uninstallTrae({ homeDir, projectDir }) {
     traeDir,
     manifest,
   );
+  removeDirIfEmpty(join(traeDir, 'rules'));
   if (manifest) removeHostManifest(traeDir);
   return {
     target: 'trae',
@@ -1342,15 +2098,14 @@ function installWorkBuddy({ sourceRoot, homeDir, mode }) {
   const manifest = loadHostManifest(wbDir) || createEmptyManifest();
   const mounted = mountSkillsOwned(sourceRoot, join(wbDir, 'skills'), mode, wbDir, manifest);
   const rulePath = join(wbDir, 'rules', 'mengren-master-studio.md');
-  ensureDir(dirname(rulePath));
-  writeFileSync(rulePath, buildHostRulesContent(sourceRoot, 'workbuddy') + '\n', 'utf8');
-  if (!manifest.files) manifest.files = {};
-  manifest.files['rules/mengren-master-studio.md'] = {
-    owned: true,
-    existedBefore: Boolean(manifest.files['rules/mengren-master-studio.md']?.existedBefore),
-    backupRel: manifest.files['rules/mengren-master-studio.md']?.backupRel || null,
-    sha256: sha256FileSafe(rulePath),
-  };
+  writeManagedTextFileOwned(
+    rulePath,
+    buildHostRulesContent(sourceRoot, 'workbuddy') + '\n',
+    'rules/mengren-master-studio.md',
+    wbDir,
+    manifest,
+    { preserveExistingUser: true },
+  );
   saveHostManifest(wbDir, manifest);
   return {
     target: 'workbuddy',
@@ -1374,6 +2129,7 @@ function uninstallWorkBuddy({ homeDir }) {
     wbDir,
     manifest,
   );
+  removeDirIfEmpty(join(wbDir, 'rules'));
   if (manifest) removeHostManifest(wbDir);
   return {
     target: 'workbuddy',
@@ -1402,16 +2158,24 @@ function statusWorkBuddy({ sourceRoot, homeDir }) {
   };
 }
 
+function resolveCopilotRoot(homeDir, projectDir) {
+  return projectDir ? join(projectDir, '.github') : join(homeDir, '.copilot');
+}
+
 function installCopilot({ sourceRoot, homeDir, projectDir, mode }) {
   validateSourceRoot(sourceRoot);
-  const copilotDir = join(homeDir, '.copilot');
+  const copilotDir = resolveCopilotRoot(homeDir, projectDir);
   ensureDir(copilotDir);
   const manifest = loadHostManifest(copilotDir) || createEmptyManifest();
   const mounted = mountSkillsOwned(sourceRoot, join(copilotDir, 'skills'), mode, copilotDir, manifest);
-  const instrPath = projectDir
-    ? join(projectDir, '.github', 'copilot-instructions.md')
-    : join(copilotDir, 'copilot-instructions.md');
-  upsertManagedMarkdownFile(instrPath, buildHostRulesContent(sourceRoot, 'copilot'));
+  const instrPath = join(copilotDir, 'copilot-instructions.md');
+  upsertManagedMarkdownFile(
+    instrPath,
+    buildHostRulesContent(sourceRoot, 'copilot'),
+    manifest,
+    'copilot-instructions.md',
+    sourceRoot,
+  );
   saveHostManifest(copilotDir, manifest);
   return {
     target: 'copilot',
@@ -1425,20 +2189,37 @@ function installCopilot({ sourceRoot, homeDir, projectDir, mode }) {
   };
 }
 
-function uninstallCopilot({ homeDir, projectDir }) {
-  const copilotDir = join(homeDir, '.copilot');
-  const instrPath = projectDir
-    ? join(projectDir, '.github', 'copilot-instructions.md')
-    : join(copilotDir, 'copilot-instructions.md');
+function uninstallCopilot({ sourceRoot, homeDir, projectDir }) {
+  const copilotDir = resolveCopilotRoot(homeDir, projectDir);
+  const instrPath = join(copilotDir, 'copilot-instructions.md');
   if (!existsSync(copilotDir) && !existsSync(instrPath)) {
-    return { target: 'copilot', ok: true, action: 'not-installed' };
+    return { target: 'copilot', scope: projectDir ? 'project' : 'global', ok: true, action: 'not-installed' };
   }
   const manifest = loadHostManifest(copilotDir);
-  const removedSkills = projectDir ? 0 : unmountSkillsOwned(join(copilotDir, 'skills'), copilotDir, manifest);
-  const rulesCleaned = cleanManagedMarkdownFile(instrPath);
-  if (!projectDir && manifest) removeHostManifest(copilotDir);
+  const mdConflict = inspectManagedMarkdownUninstallConflict(
+    instrPath,
+    manifest,
+    'copilot-instructions.md',
+    sourceRoot,
+  );
+  if (mdConflict) {
+    return {
+      target: 'copilot',
+      scope: projectDir ? 'project' : 'global',
+      ok: false,
+      action: 'conflict',
+      conflict: mdConflict.reason,
+      conflicts: [mdConflict],
+      preservedUserFiles: [mdConflict.path],
+      manifestPreserved: Boolean(manifest),
+    };
+  }
+  const removedSkills = unmountSkillsOwned(join(copilotDir, 'skills'), copilotDir, manifest);
+  const rulesCleaned = cleanManagedMarkdownFile(instrPath, manifest, 'copilot-instructions.md', sourceRoot);
+  if (manifest) removeHostManifest(copilotDir);
   return {
     target: 'copilot',
+    scope: projectDir ? 'project' : 'global',
     ok: true,
     action: manifest || rulesCleaned ? 'uninstalled' : 'not-installed',
     removedSkills,
@@ -1447,11 +2228,9 @@ function uninstallCopilot({ homeDir, projectDir }) {
 }
 
 function statusCopilot({ sourceRoot, homeDir, projectDir }) {
-  const copilotDir = join(homeDir, '.copilot');
+  const copilotDir = resolveCopilotRoot(homeDir, projectDir);
   const health = inspectMountedSkillsHealth(sourceRoot, join(copilotDir, 'skills'));
-  const instrPath = projectDir
-    ? join(projectDir, '.github', 'copilot-instructions.md')
-    : join(copilotDir, 'copilot-instructions.md');
+  const instrPath = join(copilotDir, 'copilot-instructions.md');
   const rulesInjected = existsSync(instrPath) && readFileSync(instrPath, 'utf8').includes(BLOCK_START);
   const registered = health.registered && rulesInjected;
   return {
@@ -1481,7 +2260,13 @@ function installAgentsStandard({ sourceRoot, homeDir, projectDir, mode }) {
   let projectAgentsMd = null;
   if (projectDir) {
     projectAgentsMd = join(projectDir, 'AGENTS.md');
-    upsertManagedMarkdownFile(projectAgentsMd, buildHostRulesContent(sourceRoot, 'agents'));
+    upsertManagedMarkdownFile(
+      projectAgentsMd,
+      buildHostRulesContent(sourceRoot, 'agents'),
+      manifest,
+      'AGENTS.md',
+      sourceRoot,
+    );
   }
   saveHostManifest(agentsRoot, manifest);
   return {
@@ -1496,14 +2281,36 @@ function installAgentsStandard({ sourceRoot, homeDir, projectDir, mode }) {
   };
 }
 
-function uninstallAgentsStandard({ homeDir, projectDir }) {
+function uninstallAgentsStandard({ sourceRoot, homeDir, projectDir }) {
   const agentsRoot = resolveAgentsStandardRoot(homeDir, projectDir);
   if (!existsSync(agentsRoot)) {
     return { target: 'agents', scope: projectDir ? 'project' : 'global', ok: true, action: 'not-installed' };
   }
   const manifest = loadHostManifest(agentsRoot);
+  if (projectDir) {
+    const mdConflict = inspectManagedMarkdownUninstallConflict(
+      join(projectDir, 'AGENTS.md'),
+      manifest,
+      'AGENTS.md',
+      sourceRoot,
+    );
+    if (mdConflict) {
+      return {
+        target: 'agents',
+        scope: 'project',
+        ok: false,
+        action: 'conflict',
+        conflict: mdConflict.reason,
+        conflicts: [mdConflict],
+        preservedUserFiles: [mdConflict.path],
+        manifestPreserved: Boolean(manifest),
+      };
+    }
+  }
   const removedSkills = unmountSkillsOwned(join(agentsRoot, 'skills'), agentsRoot, manifest);
-  const rulesCleaned = projectDir ? cleanManagedMarkdownFile(join(projectDir, 'AGENTS.md')) : false;
+  const rulesCleaned = projectDir
+    ? cleanManagedMarkdownFile(join(projectDir, 'AGENTS.md'), manifest, 'AGENTS.md', sourceRoot)
+    : false;
   if (manifest) removeHostManifest(agentsRoot);
   return {
     target: 'agents',
@@ -1543,7 +2350,7 @@ export function listOwnedUniversalTargets({ homeDir = homedir(), projectDir = ''
   if (loadHostManifest(join(h, '.kimi')) || loadHostManifest(join(h, '.kimi-work'))) owned.push('kimi');
   if (loadHostManifest(resolveTraeRoot(h, projectDir))) owned.push('trae');
   if (loadHostManifest(join(h, '.workbuddy-ai'))) owned.push('workbuddy');
-  if (loadHostManifest(join(h, '.copilot'))) owned.push('copilot');
+  if (loadHostManifest(resolveCopilotRoot(h, projectDir))) owned.push('copilot');
   if (loadHostManifest(resolveAgentsStandardRoot(h, projectDir))) owned.push('agents');
   return owned;
 }
@@ -1673,7 +2480,7 @@ export function detectInstalledTargets({ homeDir = homedir(), projectDir = '' } 
   if (existsSync(join(homeDir, '.workbuddy-ai'))) {
     detected.push('workbuddy');
   }
-  if (existsSync(join(homeDir, '.copilot'))) {
+  if (existsSync(join(homeDir, '.copilot')) || (projectDir && existsSync(join(projectDir, '.github')))) {
     detected.push('copilot');
   }
   detected.push('agents');
@@ -1715,6 +2522,430 @@ const TARGET_ADAPTERS = {
   agents: { install: installAgentsStandard, uninstall: uninstallAgentsStandard, status: statusAgentsStandard },
 };
 
+function assertNotDirectory(filePath) {
+  if (existsSync(filePath) && !isSymlink(filePath) && lstatSync(filePath).isDirectory()) {
+    throw new Error(`TARGET_FILE_IS_DIRECTORY:${filePath}`);
+  }
+}
+
+function assertNotRegularFile(dirPath) {
+  if (existsSync(dirPath) && !isSymlink(dirPath) && !lstatSync(dirPath).isDirectory()) {
+    throw new Error(`TARGET_DIR_IS_FILE:${dirPath}`);
+  }
+}
+
+function assertValidManagedMarkdownTarget(filePath, manifest, relKey, sourceRoot = BUNDLED_PLUGIN_SOURCE) {
+  if (isSymlink(filePath)) {
+    throw new Error(`USER_SYMLINK_CONFLICT:${filePath}`);
+  }
+  assertNotDirectory(filePath);
+  if (!existsSync(filePath)) return;
+  const raw = readFileSync(filePath, 'utf8');
+  const expectedBlockSha = manifest && relKey ? manifest.mdMeta?.[relKey]?.blockSha256 || null : null;
+  const info = inspectManagedBlockState(raw, expectedBlockSha, { sourceRoot });
+  if (info.state === 'malformed') {
+    throw new Error(`MANAGED_BLOCK_MALFORMED:${filePath}:${info.reason}`);
+  }
+  if (info.state === 'user_modified') {
+    throw new Error(`MANAGED_BLOCK_USER_MODIFIED:${filePath}`);
+  }
+}
+
+function assertSafeSkillsMountTarget(sourceRoot, skillsDestDir, manifest) {
+  assertNotRegularFile(skillsDestDir);
+  for (const name of listSourceSkills(sourceRoot)) {
+    const srcSkillDir = join(sourceRoot, 'skills', name);
+    const dstSkillDir = join(skillsDestDir, name);
+    const prevRec = manifest?.skills?.[name] || null;
+    if (isSymlink(dstSkillDir)) {
+      if (!isOwnedPluginSymlink(srcSkillDir, dstSkillDir, prevRec)) {
+        throw new Error(`USER_SYMLINK_CONFLICT:${dstSkillDir}`);
+      }
+      continue;
+    }
+    assertNotRegularFile(dstSkillDir);
+  }
+}
+
+function preflightInstallTarget(target, { sourceRoot, homeDir, projectDir }) {
+  validateSourceRoot(sourceRoot);
+  const agents = listSourceAgents(sourceRoot);
+  if (target === 'antigravity') {
+    const targetDir = join(homeDir, '.gemini', 'config', 'plugins', 'mengren-master-studio');
+    if (!isSymlink(targetDir) && samePhysicalPath(sourceRoot, targetDir)) return;
+    const prevManifest = loadAntigravityManifest(homeDir);
+    if (isSymlink(targetDir)) {
+      if (!isOwnedPluginSymlink(sourceRoot, targetDir, prevManifest)) {
+        throw new Error(`USER_SYMLINK_CONFLICT:${targetDir}`);
+      }
+      return;
+    }
+    assertNotRegularFile(targetDir);
+    return;
+  }
+  if (target === 'claude') {
+    const claudeDir = join(homeDir, '.claude');
+    assertNotRegularFile(claudeDir);
+    const manifest = loadHostManifest(claudeDir);
+    const settingsPath = join(claudeDir, 'settings.json');
+    assertNotDirectory(settingsPath);
+    const settings = readJsonOrEmpty(settingsPath);
+    validateHostHooksShape('claude', settingsPath, settings);
+    assertValidManagedMarkdownTarget(join(claudeDir, 'CLAUDE.md'), manifest, 'CLAUDE.md', sourceRoot);
+    assertSafeSkillsMountTarget(sourceRoot, join(claudeDir, 'skills'), manifest);
+    for (const f of agents) assertNotDirectory(join(claudeDir, 'agents', f));
+    assertNotDirectory(join(claudeDir, 'tools', 'studio-delivery-gate-hook.mjs'));
+    assertNotDirectory(join(claudeDir, 'tools', 'studio-probes.mjs'));
+    assertNotDirectory(join(claudeDir, 'tools', 'studio-resolve-root.mjs'));
+    return;
+  }
+  if (target === 'codex') {
+    const codexDir = join(homeDir, '.codex');
+    assertNotRegularFile(codexDir);
+    const manifest = loadHostManifest(codexDir);
+    assertValidManagedMarkdownTarget(join(codexDir, 'AGENTS.md'), manifest, 'AGENTS.md', sourceRoot);
+    assertSafeSkillsMountTarget(sourceRoot, join(codexDir, 'skills'), manifest);
+    return;
+  }
+  if (target === 'cursor') {
+    const cursorDir = resolveCursorRoot(homeDir, projectDir);
+    assertNotRegularFile(cursorDir);
+    const manifest = loadHostManifest(cursorDir);
+    const hooksPath = join(cursorDir, 'hooks.json');
+    assertNotDirectory(hooksPath);
+    const hooksDoc = readJsonOrEmpty(hooksPath);
+    validateHostHooksShape('cursor', hooksPath, hooksDoc);
+    assertNotDirectory(join(cursorDir, 'rules', 'mengren-master-studio.mdc'));
+    assertSafeSkillsMountTarget(sourceRoot, join(cursorDir, 'skills'), manifest);
+    for (const f of agents) assertNotDirectory(join(cursorDir, 'agents', f));
+    assertNotDirectory(join(cursorDir, 'tools', 'studio-universal-guard.mjs'));
+    assertNotDirectory(join(cursorDir, 'tools', 'studio-resolve-root.mjs'));
+    return;
+  }
+  if (target === 'deepseek') {
+    const dshDir = join(homeDir, '.dsh');
+    assertNotRegularFile(dshDir);
+    const manifest = loadHostManifest(dshDir);
+    assertValidManagedMarkdownTarget(join(dshDir, 'AGENTS.md'), manifest, 'AGENTS.md', sourceRoot);
+    assertSafeSkillsMountTarget(sourceRoot, join(dshDir, 'skills'), manifest);
+    const defaultWs = resolveDeepSeekDefaultWorkspace(homeDir);
+    if (existsSync(defaultWs)) {
+      const wsAgentsDir = join(defaultWs, '.agents');
+      assertNotRegularFile(wsAgentsDir);
+      const wsManifest = loadHostManifest(wsAgentsDir);
+      assertValidManagedMarkdownTarget(join(defaultWs, 'AGENTS.md'), wsManifest, 'AGENTS.md', sourceRoot);
+      assertSafeSkillsMountTarget(sourceRoot, join(wsAgentsDir, 'skills'), wsManifest);
+    }
+    return;
+  }
+  if (target === 'kimi') {
+    const kimiCliDir = join(homeDir, '.kimi');
+    assertNotRegularFile(kimiCliDir);
+    const manifest = loadHostManifest(kimiCliDir);
+    assertValidManagedMarkdownTarget(join(kimiCliDir, 'AGENTS.md'), manifest, 'AGENTS.md', sourceRoot);
+    assertSafeSkillsMountTarget(sourceRoot, join(kimiCliDir, 'skills'), manifest);
+    const kimiWorkDir = join(homeDir, '.kimi-work');
+    if (existsSync(kimiWorkDir)) {
+      assertNotRegularFile(kimiWorkDir);
+      const workManifest = loadHostManifest(kimiWorkDir);
+      assertValidManagedMarkdownTarget(join(kimiWorkDir, 'AGENTS.md'), workManifest, 'AGENTS.md', sourceRoot);
+      assertSafeSkillsMountTarget(sourceRoot, join(kimiWorkDir, 'skills'), workManifest);
+    }
+    return;
+  }
+  if (target === 'trae') {
+    const traeDir = resolveTraeRoot(homeDir, projectDir);
+    assertNotRegularFile(traeDir);
+    const manifest = loadHostManifest(traeDir);
+    assertNotDirectory(join(traeDir, 'rules', 'mengren-master-studio.md'));
+    assertSafeSkillsMountTarget(sourceRoot, join(traeDir, 'skills'), manifest);
+    return;
+  }
+  if (target === 'workbuddy') {
+    const wbDir = join(homeDir, '.workbuddy-ai');
+    assertNotRegularFile(wbDir);
+    const manifest = loadHostManifest(wbDir);
+    assertNotDirectory(join(wbDir, 'rules', 'mengren-master-studio.md'));
+    assertSafeSkillsMountTarget(sourceRoot, join(wbDir, 'skills'), manifest);
+    return;
+  }
+  if (target === 'copilot') {
+    const copilotDir = resolveCopilotRoot(homeDir, projectDir);
+    assertNotRegularFile(copilotDir);
+    const manifest = loadHostManifest(copilotDir);
+    assertValidManagedMarkdownTarget(
+      join(copilotDir, 'copilot-instructions.md'),
+      manifest,
+      'copilot-instructions.md',
+      sourceRoot,
+    );
+    assertSafeSkillsMountTarget(sourceRoot, join(copilotDir, 'skills'), manifest);
+    return;
+  }
+  if (target === 'agents') {
+    const agentsRoot = resolveAgentsStandardRoot(homeDir, projectDir);
+    assertNotRegularFile(agentsRoot);
+    const manifest = loadHostManifest(agentsRoot);
+    assertSafeSkillsMountTarget(sourceRoot, join(agentsRoot, 'skills'), manifest);
+    if (projectDir) {
+      assertValidManagedMarkdownTarget(join(projectDir, 'AGENTS.md'), manifest, 'AGENTS.md', sourceRoot);
+    }
+  }
+}
+
+function capturePathEntry(absPath) {
+  let st;
+  try {
+    st = lstatSync(absPath);
+  } catch {
+    return { path: absPath, kind: 'absent' };
+  }
+  if (st.isSymbolicLink()) {
+    const linkTarget = readlinkSync(absPath);
+    let linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    try {
+      const targetStat = statSync(absPath);
+      if (!targetStat.isDirectory()) linkType = 'file';
+    } catch {}
+    return { path: absPath, kind: 'symlink', linkTarget, linkType };
+  }
+  if (st.isFile()) {
+    return { path: absPath, kind: 'file', data: readFileSync(absPath) };
+  }
+  if (st.isDirectory()) {
+    const children = readdirSync(absPath)
+      .sort()
+      .map((name) => capturePathEntry(join(absPath, name)));
+    return { path: absPath, kind: 'dir', children };
+  }
+  return { path: absPath, kind: 'absent' };
+}
+
+function restorePathEntry(entry) {
+  if (entry.kind === 'absent') {
+    if (existsSync(entry.path) || isSymlink(entry.path)) {
+      removeEntrySafely(entry.path);
+    }
+    return;
+  }
+  if (entry.kind === 'symlink') {
+    if (existsSync(entry.path) || isSymlink(entry.path)) {
+      removeEntrySafely(entry.path);
+    }
+    ensureDir(dirname(entry.path));
+    symlinkSync(entry.linkTarget, entry.path, entry.linkType);
+    return;
+  }
+  if (entry.kind === 'file') {
+    if (existsSync(entry.path) || isSymlink(entry.path)) {
+      let curSt = null;
+      try {
+        curSt = lstatSync(entry.path);
+      } catch {}
+      if (curSt && (curSt.isDirectory() || curSt.isSymbolicLink())) {
+        removeEntrySafely(entry.path);
+      }
+    }
+    ensureDir(dirname(entry.path));
+    writeFileSync(entry.path, entry.data);
+    return;
+  }
+  if (entry.kind === 'dir') {
+    let isRealDir = false;
+    try {
+      const st = lstatSync(entry.path);
+      isRealDir = st.isDirectory() && !st.isSymbolicLink();
+    } catch {}
+    if (!isRealDir) {
+      if (existsSync(entry.path) || isSymlink(entry.path)) removeEntrySafely(entry.path);
+      ensureDir(entry.path);
+    }
+    const expectedNames = new Set(entry.children.map((c) => relative(entry.path, c.path)));
+    for (const curName of readdirSync(entry.path)) {
+      if (!expectedNames.has(curName)) {
+        removeEntrySafely(join(entry.path, curName));
+      }
+    }
+    for (const child of entry.children) {
+      restorePathEntry(child);
+    }
+  }
+}
+
+function collectTargetTxPaths(target, { sourceRoot, homeDir, projectDir }) {
+  const skills = listSourceSkills(sourceRoot);
+  const agents = listSourceAgents(sourceRoot);
+  const skillEntries = (dir) => skills.map((n) => join(dir, n));
+  const agentEntries = (dir) => agents.map((f) => join(dir, f));
+
+  if (target === 'antigravity') {
+    const pluginsDir = join(homeDir, '.gemini', 'config', 'plugins');
+    const targetDir = join(pluginsDir, 'mengren-master-studio');
+    return {
+      rootDirs: [join(homeDir, '.gemini'), join(homeDir, '.gemini', 'config'), pluginsDir],
+      entries:
+        !isSymlink(targetDir) && samePhysicalPath(sourceRoot, targetDir)
+          ? []
+          : [targetDir, getAntigravityManifestPath(homeDir), getAntigravityBackupRoot(homeDir)],
+    };
+  }
+  if (target === 'claude') {
+    const d = join(homeDir, '.claude');
+    return {
+      rootDirs: [d, join(d, 'skills'), join(d, 'agents'), join(d, 'tools')],
+      entries: [
+        ...skillEntries(join(d, 'skills')),
+        ...agentEntries(join(d, 'agents')),
+        join(d, 'CLAUDE.md'),
+        join(d, 'settings.json'),
+        join(d, 'tools', 'studio-delivery-gate-hook.mjs'),
+        join(d, 'tools', 'studio-resolve-root.mjs'),
+        join(d, 'tools', 'studio-probes.mjs'),
+        join(d, UNIVERSAL_MANIFEST_NAME),
+        join(d, '.studio-pre-multi-backup'),
+      ],
+    };
+  }
+  if (target === 'codex') {
+    const d = join(homeDir, '.codex');
+    return {
+      rootDirs: [d, join(d, 'skills')],
+      entries: [
+        ...skillEntries(join(d, 'skills')),
+        join(d, 'AGENTS.md'),
+        join(d, UNIVERSAL_MANIFEST_NAME),
+        join(d, '.studio-pre-multi-backup'),
+      ],
+    };
+  }
+  if (target === 'cursor') {
+    const d = resolveCursorRoot(homeDir, projectDir);
+    return {
+      rootDirs: [d, join(d, 'skills'), join(d, 'agents'), join(d, 'rules'), join(d, 'tools')],
+      entries: [
+        ...skillEntries(join(d, 'skills')),
+        ...agentEntries(join(d, 'agents')),
+        join(d, 'rules', 'mengren-master-studio.mdc'),
+        join(d, 'hooks.json'),
+        join(d, 'tools', 'studio-universal-guard.mjs'),
+        join(d, 'tools', 'studio-resolve-root.mjs'),
+        join(d, UNIVERSAL_MANIFEST_NAME),
+        join(d, '.studio-pre-multi-backup'),
+      ],
+    };
+  }
+  if (target === 'deepseek') {
+    const d = join(homeDir, '.dsh');
+    const rootDirs = [d, join(d, 'skills')];
+    const entries = [
+      ...skillEntries(join(d, 'skills')),
+      join(d, 'AGENTS.md'),
+      join(d, UNIVERSAL_MANIFEST_NAME),
+      join(d, '.studio-pre-multi-backup'),
+    ];
+    const defaultWs = resolveDeepSeekDefaultWorkspace(homeDir);
+    if (existsSync(defaultWs)) {
+      const wsAgents = join(defaultWs, '.agents');
+      rootDirs.push(wsAgents, join(wsAgents, 'skills'));
+      entries.push(
+        ...skillEntries(join(wsAgents, 'skills')),
+        join(defaultWs, 'AGENTS.md'),
+        join(wsAgents, UNIVERSAL_MANIFEST_NAME),
+        join(wsAgents, '.studio-pre-multi-backup'),
+      );
+    }
+    return { rootDirs, entries };
+  }
+  if (target === 'kimi') {
+    const cli = join(homeDir, '.kimi');
+    const work = join(homeDir, '.kimi-work');
+    const rootDirs = [cli, join(cli, 'skills')];
+    const entries = [
+      ...skillEntries(join(cli, 'skills')),
+      join(cli, 'AGENTS.md'),
+      join(cli, UNIVERSAL_MANIFEST_NAME),
+      join(cli, '.studio-pre-multi-backup'),
+    ];
+    if (existsSync(work)) {
+      rootDirs.push(join(work, 'skills'));
+      entries.push(
+        ...skillEntries(join(work, 'skills')),
+        join(work, 'AGENTS.md'),
+        join(work, UNIVERSAL_MANIFEST_NAME),
+        join(work, '.studio-pre-multi-backup'),
+      );
+    }
+    return { rootDirs, entries };
+  }
+  if (target === 'trae') {
+    const d = resolveTraeRoot(homeDir, projectDir);
+    return {
+      rootDirs: [d, join(d, 'skills'), join(d, 'rules')],
+      entries: [
+        ...skillEntries(join(d, 'skills')),
+        join(d, 'rules', 'mengren-master-studio.md'),
+        join(d, UNIVERSAL_MANIFEST_NAME),
+        join(d, '.studio-pre-multi-backup'),
+      ],
+    };
+  }
+  if (target === 'workbuddy') {
+    const d = join(homeDir, '.workbuddy-ai');
+    return {
+      rootDirs: [d, join(d, 'skills'), join(d, 'rules')],
+      entries: [
+        ...skillEntries(join(d, 'skills')),
+        join(d, 'rules', 'mengren-master-studio.md'),
+        join(d, UNIVERSAL_MANIFEST_NAME),
+        join(d, '.studio-pre-multi-backup'),
+      ],
+    };
+  }
+  if (target === 'copilot') {
+    const d = resolveCopilotRoot(homeDir, projectDir);
+    return {
+      rootDirs: [d, join(d, 'skills')],
+      entries: [
+        ...skillEntries(join(d, 'skills')),
+        join(d, 'copilot-instructions.md'),
+        join(d, UNIVERSAL_MANIFEST_NAME),
+        join(d, '.studio-pre-multi-backup'),
+      ],
+    };
+  }
+  if (target === 'agents') {
+    const d = resolveAgentsStandardRoot(homeDir, projectDir);
+    return {
+      rootDirs: [d, join(d, 'skills')],
+      entries: [
+        ...skillEntries(join(d, 'skills')),
+        join(d, UNIVERSAL_MANIFEST_NAME),
+        join(d, '.studio-pre-multi-backup'),
+        ...(projectDir ? [join(projectDir, 'AGENTS.md')] : []),
+      ],
+    };
+  }
+  return { rootDirs: [], entries: [] };
+}
+
+function captureTargetSnapshot(target, ctx) {
+  const { rootDirs, entries } = collectTargetTxPaths(target, ctx);
+  return {
+    target,
+    entries: entries.map((p) => capturePathEntry(p)),
+    absentDirsBefore: rootDirs.filter((d) => !existsSync(d) && !isSymlink(d)),
+  };
+}
+
+function restoreTargetSnapshot(snap) {
+  for (const entry of [...snap.entries].reverse()) {
+    restorePathEntry(entry);
+  }
+  for (const dirPath of [...snap.absentDirsBefore].reverse()) {
+    pruneEmptyDirs(dirPath);
+  }
+}
+
 export function runUniversalInstaller({
   action = 'install',
   target = 'auto',
@@ -1749,21 +2980,58 @@ export function runUniversalInstaller({
       ? [...SUPPORTED_TARGETS]
       : resolveTargets(target, { homeDir: resolvedHome, projectDir: resolvedProject });
 
-  const results = targets.map((t) => {
+  const ctx = {
+    sourceRoot: resolvedSource,
+    homeDir: resolvedHome,
+    projectDir: resolvedProject,
+    mode,
+    guardScript,
+    deliveryGateScript,
+    probesScript,
+  };
+
+  for (const t of targets) {
     const adapter = TARGET_ADAPTERS[t];
     if (!adapter || !adapter[action]) {
       throw new Error(`UNSUPPORTED_ACTION:${action} for target ${t}`);
     }
-    return adapter[action]({
-      sourceRoot: resolvedSource,
-      homeDir: resolvedHome,
-      projectDir: resolvedProject,
-      mode,
-      guardScript,
-      deliveryGateScript,
-      probesScript,
-    });
-  });
+  }
+
+  if (action === 'install') {
+    for (const t of targets) {
+      preflightInstallTarget(t, ctx);
+    }
+  }
+
+  const results = [];
+  const snapshots = [];
+  try {
+    for (const t of targets) {
+      if (action === 'install') {
+        snapshots.push(captureTargetSnapshot(t, ctx));
+      }
+      const res = TARGET_ADAPTERS[t][action](ctx);
+      results.push(res);
+    }
+  } catch (err) {
+    if (action === 'install' && snapshots.length > 0) {
+      const rollbackErrors = [];
+      for (const snap of [...snapshots].reverse()) {
+        try {
+          restoreTargetSnapshot(snap);
+        } catch (rbErr) {
+          rollbackErrors.push({
+            target: snap.target,
+            error: rbErr instanceof Error ? rbErr.message : String(rbErr),
+          });
+        }
+      }
+      if (rollbackErrors.length > 0 && err && typeof err === 'object') {
+        err.rollbackErrors = rollbackErrors;
+      }
+    }
+    throw err;
+  }
 
   const payload = {
     ok: results.every((r) => r.ok !== false),

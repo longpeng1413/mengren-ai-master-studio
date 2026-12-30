@@ -212,6 +212,8 @@ export async function runInstall(options = {}) {
   const backup = backupCurrentEnvironment(paths, { isPristine: isFirstPristine });
   const pristineBackupDir = existingPristine || backup.backupDir;
   let installResult = null;
+  let didRunMultiAiSync = false;
+  let syncedMultiAiTargets = Array.isArray(prevState?.syncedMultiAiTargets) ? [...prevState.syncedMultiAiTargets] : [];
 
   try {
     mkdirSync(paths.pluginsDir, { recursive: true });
@@ -324,6 +326,7 @@ export async function runInstall(options = {}) {
       withRecommendedRules,
       installedOptionalRules: mergedOptionalRules,
       geminiMdAction: effectiveGeminiMdAction,
+      syncedMultiAiTargets,
     };
     mkdirSync(dirname(paths.installStatePath), { recursive: true });
     writeFileSync(paths.installStatePath, JSON.stringify(stateDoc, null, 2) + '\n', 'utf8');
@@ -343,6 +346,7 @@ export async function runInstall(options = {}) {
 
     let multiAiSync = null;
     if (syncMultiAi) {
+      didRunMultiAiSync = true;
       multiAiSync = runUniversalInstaller({
         action: 'install',
         target: 'auto',
@@ -350,6 +354,12 @@ export async function runInstall(options = {}) {
         sourceRoot: paths.targetPluginDir,
         homeDir: paths.homeDir,
       });
+      const newlySynced = Array.isArray(multiAiSync?.targets)
+        ? multiAiSync.targets.filter((t) => t !== 'antigravity')
+        : [];
+      syncedMultiAiTargets = [...new Set([...syncedMultiAiTargets, ...newlySynced])];
+      stateDoc.syncedMultiAiTargets = syncedMultiAiTargets;
+      writeFileSync(paths.installStatePath, JSON.stringify(stateDoc, null, 2) + '\n', 'utf8');
     }
 
     installResult = {
@@ -376,6 +386,8 @@ export async function runInstall(options = {}) {
       rollbackResult = restoreFromBackup({
         backupDir: backup.backupDir,
         targetHome: paths.homeDir,
+        rollbackMultiAi: didRunMultiAiSync,
+        multiAiTargets: didRunMultiAiSync ? syncedMultiAiTargets : [],
       });
       if (existsSync(paths.installStatePath)) rmSync(paths.installStatePath, { force: true });
     } catch (rbErr) {

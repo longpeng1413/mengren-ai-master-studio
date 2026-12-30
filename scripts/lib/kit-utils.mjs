@@ -14,6 +14,10 @@ import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
+
+export const MICROKERNEL_GZIP_BUDGET_BYTES = 290 * 1024;
+export const MICROKERNEL_EXPECTED_FILE_COUNT = 32;
 
 export const KIT_ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const MANIFEST_DIR_NAME = '05-校验清单与安全声明';
@@ -636,4 +640,63 @@ export function parseCliArgs(argv, allowedFlags = null) {
     }
   }
   return { flags, positional, targetHome };
+}
+
+export function measureMicrokernelGzipBudget(kitRoot = KIT_ROOT_DIR, { pluginDir = '' } = {}) {
+  const root = resolve(kitRoot);
+  const modeBase = join(
+    pluginDir ? resolve(pluginDir) : join(root, PLUGIN_DIR_NAME, 'mengren-master-studio'),
+    'skills',
+    'pstack-mode',
+  );
+  const mjsFiles = [];
+  for (const sub of ['core', 'hooks', 'probes', 'profiles', 'scripts']) {
+    const dirPath = join(modeBase, sub);
+    if (!existsSync(dirPath)) continue;
+    for (const ent of readdirSync(dirPath, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (ent.isFile() && ent.name.endsWith('.mjs')) {
+        mjsFiles.push({ abs: join(dirPath, ent.name), label: `${sub}/${ent.name}` });
+      }
+    }
+  }
+  for (const toolName of ['studio-delivery-gate-hook.mjs', 'studio-probes.mjs']) {
+    const abs = join(root, '02-全局自动化配套层', 'tools', toolName);
+    if (existsSync(abs)) mjsFiles.push({ abs, label: `tools/${toolName}` });
+  }
+  let totalLines = 0;
+  let totalGzipBytes = 0;
+  const minifiedWallLines = [];
+  const files = [];
+  for (const item of mjsFiles) {
+    const content = readFileSync(item.abs, 'utf8');
+    const lines = content.split(/\r?\n/);
+    const gzipBytes = gzipSync(content).length;
+    totalLines += lines.length;
+    totalGzipBytes += gzipBytes;
+    files.push({ label: item.label, lines: lines.length, gzipBytes });
+    for (let idx = 0; idx < lines.length; idx++) {
+      const line = lines[idx];
+      if (
+        line.length > 360 &&
+        /;\s*\S/.test(line) &&
+        !/^\s*(?:const\s+[A-Z0-9_]+_RE\s*=|\/.*\/[a-z]*[,;]?\s*$)/.test(line)
+      ) {
+        minifiedWallLines.push(`${item.label}:${idx + 1}(len=${line.length})`);
+      }
+    }
+  }
+  return {
+    ok:
+      mjsFiles.length === MICROKERNEL_EXPECTED_FILE_COUNT &&
+      totalGzipBytes > 0 &&
+      totalGzipBytes <= MICROKERNEL_GZIP_BUDGET_BYTES &&
+      minifiedWallLines.length === 0,
+    fileCount: mjsFiles.length,
+    expectedFileCount: MICROKERNEL_EXPECTED_FILE_COUNT,
+    totalLines,
+    totalGzipBytes,
+    maxGzipBytes: MICROKERNEL_GZIP_BUDGET_BYTES,
+    minifiedWallLines,
+    files,
+  };
 }

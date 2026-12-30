@@ -1,9 +1,9 @@
 ---
 name: pstack-mode
-description: 猛人大师研发总管主控技能（v3.0.2 微内核确定性状态机版）。凡接到非琐碎的新功能开发、疑难 Bug 根治、性能优化、跨模块重构、视觉精修或过夜无人值守大任务时激活，按 3 道硬底线、五大确定性状态机与 Quick/Release 双轨统筹五岗大师闭环交付。
+description: 猛人大师研发总管主控技能（v3.0.3 微内核确定性状态机版）。凡接到非琐碎的新功能开发、疑难 Bug 根治、性能优化、跨模块重构、视觉精修或过夜无人值守大任务时激活，按 3 道硬底线、五大确定性状态机与 Quick/Release 双轨统筹五岗大师闭环交付。
 ---
 
-# 大师总管主控模式 (`pstack-mode` · v3.0.2)
+# 大师总管主控模式 (`pstack-mode` · v3.0.3)
 
 当老板交代正式研发任务时，按以下剧本选型并建立清晰进度清单，统筹五岗与确定性治理引擎直至真机实测通过。
 
@@ -29,7 +29,7 @@ description: 猛人大师研发总管主控技能（v3.0.2 微内核确定性状
   2. **源码冻结、三层指纹隔离与三层部署状态机**：`productCodeDigest` 守产品源码零漂移，`testScriptDigest` 与 `docsDigest` 独立隔离；部署命令按 `candidate_build → preprod_deploy → prod_release` 分层裁决（预发部署放行并刷新待验水印，正式发布与 `git push` 死守硬锁）；脚本防篡改精准绑定静态写/删目标路径。
   3. **语义早停、单一真源熔断自解锁与经验闭环**：同一语义身份（剥离动态外壳/参数/目标切换）零改码连败 2 次早停；`report-blocker` 合法阻塞直通免误熔断；`reconcileCircuitBreaker` 在纯缺门禁 9 经 `read_file` 看图后免重跑当场解锁、硬失败全齐即自动清零；`TaskId` 精确隔离定时器与验证任务；红→绿自动写 `.audit/lessons.jsonl`；上下文偏重自动写 `.audit/handoff-latest.md` 供续跑；`sweep-zombies` 清理孤儿测试进程。
 
-### 最常用命令速查（`--help` / `-h` 查全量 23 条子命令）
+### 最常用命令速查（`--help` / `-h` 查全量 19 条子命令）
 - **开工立合同**：`node studio-engine.mjs intake --project <dir> "需求描述"`（中途追加加 `--amend --contract <path>`，分期加 `--defer REQ-2 --reason "..." --phase phase-2`）
 - **冻结源码并跑真实验证**：`node studio-engine.mjs freeze-and-verify --project <dir> --contract <path> --cmd node --arg --test`
 - **一键 GUI 真图+零乱码探针**：`node ~/.gemini/config/tools/studio-probes.mjs --project <dir> --platform desktop --mode file --screenshot <png> --text "页面可见中文"`（支持 `cdp` / `adb` / `playwright`）

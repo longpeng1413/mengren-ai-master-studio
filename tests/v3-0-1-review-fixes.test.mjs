@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import {
+  MICROKERNEL_EXPECTED_FILE_COUNT,
+  MICROKERNEL_GZIP_BUDGET_BYTES,
+  measureMicrokernelGzipBudget,
+} from '../scripts/lib/kit-utils.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const KIT_ROOT = resolve(__dirname, '..');
@@ -822,12 +826,15 @@ test('V301-P1-AND-D4: 合同判定、checkNodeClause、三层指纹、去硬编�
   for (const deadCmd of ['amend-intake', 'verify-frozen', 'check-comments', 'auto-cycle']) {
     assert.equal(engSrc.includes(`'${deadCmd}'`), false, `D4: 死 CLI 命令 ${deadCmd} 必须已删除`);
   }
-  let totalGzip = 0;
-  for (const sub of ['core', 'hooks', 'probes', 'profiles', 'scripts']) {
-    for (const f of readdirSync(join(MODE_ROOT, sub))) {
-      if (!f.endsWith('.mjs')) continue;
-      totalGzip += gzipSync(readFileSync(join(MODE_ROOT, sub, f), 'utf8')).length;
-    }
-  }
-  assert.ok(totalGzip <= 290 * 1024, `D4: 微内核 gzip 体积 ${totalGzip}B 超出 290KB (${290 * 1024}B) 上限`);
+  const budget = measureMicrokernelGzipBudget(KIT_ROOT);
+  assert.equal(
+    budget.fileCount,
+    MICROKERNEL_EXPECTED_FILE_COUNT,
+    `D4: 应统计全部 ${MICROKERNEL_EXPECTED_FILE_COUNT} 个文件，实际=${budget.fileCount}`,
+  );
+  assert.ok(
+    budget.totalGzipBytes <= MICROKERNEL_GZIP_BUDGET_BYTES,
+    `D4: 32 文件微内核 gzip 体积 ${budget.totalGzipBytes}B 超出 290 KiB (${MICROKERNEL_GZIP_BUDGET_BYTES}B) 上限`,
+  );
+  assert.deepEqual(budget.minifiedWallLines, [], `D4: 不得出现压行超长单行墙: ${budget.minifiedWallLines.join(', ')}`);
 });

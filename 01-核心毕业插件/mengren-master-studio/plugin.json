@@ -1,8 +1,8 @@
 {
   "name": "mengren-master-studio",
   "displayName": "猛人大师研发工坊 (pstack 定制版)",
-  "version": "3.0.2",
-  "description": "基于土豆姐 (Lauren Tan / pstack) 深度汉化与本土化的 v3.0.2 通用微内核与分层信任根研发治理套件：采用「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」分层信任模型，具备 P0 安全加固（间接脚本扫描/随机密钥/Fail-Closed/Token 化危险护栏）、通用内核零垂类词与可选领域 Profile（chart-kline）、跨 7 技术栈零误杀适配、事件级按需动态加载与 50MB 流式增量性能优化、Prettier + gzip 字节预算（废除行数红线）以及 .audit 自动 GC。",
+  "version": "3.0.3",
+  "description": "基于土豆姐 (Lauren Tan / pstack) 深度汉化与本土化的 v3.0.3 通用微内核与分层信任根研发治理套件：采用「本地护栏 + 事后快照篡改检出 + 服务端 CI 分支保护终审」分层信任模型，具备 P0 安全加固（间接脚本扫描/随机密钥/Fail-Closed/Token 化危险护栏）、通用内核零垂类词与可选领域 Profile（chart-kline）、跨 7 技术栈低误杀适配、事件级按需动态加载与 50MB 流式增量性能优化、Prettier + gzip 字节预算（废除行数红线）以及 .audit 自动 GC。",
   "author": {
     "name": "Mengren Studio (adapted from Lauren Tan pstack)"
   },

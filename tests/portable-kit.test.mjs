@@ -767,15 +767,27 @@ test('15. 跨平台行尾锁定：.gitattributes 兜底 * text=auto eol=lf + *.b
   assert.match(gitattrs, /^\*\s+text=auto\s+eol=lf\s*$/m, '.gitattributes 必须以 * text=auto eol=lf 兜底全部非批处理文本文件');
   assert.match(gitattrs, /^\*\.bat\s+text\s+eol=crlf\s*$/m, '.gitattributes 必须锁定 *.bat 为 CRLF');
 
-  const lsRes = spawnSync('git', ['-c', 'core.quotepath=false', 'ls-files'], {
-    cwd: KIT_ROOT,
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  assert.equal(lsRes.status, 0, lsRes.stderr);
-  const tracked = lsRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  let candidateRels = [];
+  if (existsSync(join(KIT_ROOT, '.git'))) {
+    const lsRes = spawnSync('git', ['-c', 'core.quotepath=false', 'ls-files'], {
+      cwd: KIT_ROOT,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(lsRes.status, 0, lsRes.stderr);
+    candidateRels = lsRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  } else {
+    const sumsPath = join(KIT_ROOT, '05-校验清单与安全声明', 'PACKAGE-SHA256SUMS.txt');
+    if (existsSync(sumsPath)) {
+      for (const rawLine of readFileSync(sumsPath, 'utf8').split(/\r?\n/)) {
+        const m = rawLine.trim().match(/^[0-9a-f]{64}\s+(.+)$/i);
+        if (m) candidateRels.push(m[1].trim().replace(/\\/g, '/'));
+      }
+    }
+    assert.ok(candidateRels.length > 0, '非 Git 发布包（Release ZIP）缺少 PACKAGE-SHA256SUMS.txt 校验列表');
+  }
   const badCrlf = [];
-  for (const rel of tracked) {
+  for (const rel of candidateRels) {
     if (/\.bat$/i.test(rel)) continue;
     const abs = join(KIT_ROOT, ...rel.split('/'));
     if (!existsSync(abs)) continue;

@@ -373,6 +373,161 @@ describe('v2.1.0 组 A：三层部署环境状态机（candidate_build -> prepro
       rmSync(sb, { recursive: true, force: true });
     }
   });
+
+  it('A3 安卓隔离测试包（debuggable + 隔离包名）归类 preprod_deploy 放行刷水印，正式/非 debuggable APK 仍按 live_install 拦截', () => {
+    const sb = makeSandbox('v21-a3-adb-');
+    const stateDir = join(sb, 'states');
+    const proj = join(sb, 'android-demo');
+    try {
+      mkdirSync(join(proj, 'android', 'app', 'build'), { recursive: true });
+      mkdirSync(join(proj, 'scripts'), { recursive: true });
+      mkdirSync(join(proj, '.agents', 'skills', 'verify-android-demo'), { recursive: true });
+      writeFileSync(join(proj, 'package.json'), JSON.stringify({ name: 'android-demo', scripts: { test: 'node -e "0"' } }) + '\n', 'utf8');
+      writeFileSync(join(proj, 'android', 'app', 'build.gradle'), 'android {}\n', 'utf8');
+      writeFileSync(join(proj, 'scripts', 'robot-android.mjs'), 'console.log("ok");\n', 'utf8');
+      writeFileSync(join(proj, '.agents', 'skills', 'verify-android-demo', 'SKILL.md'), '# verify\n', 'utf8');
+      writeFileSync(
+        join(proj, '.agents', 'studio-project.json'),
+        JSON.stringify(
+          {
+            schema: 1,
+            projectName: 'android-demo',
+            platforms: ['Android'],
+            commands: { fullAccept: ['node scripts/robot-android.mjs'], robot: { android: ['node scripts/robot-android.mjs'] } },
+            verifySkill: { name: 'verify-android-demo', skillMdRel: '.agents/skills/verify-android-demo/SKILL.md' },
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      initGit(proj);
+
+      const mkManifest = (pkg, debuggable) => {
+        const ns = 'http://schemas.android.com/apk/res/android';
+        const strs = ['debuggable', 'android', ns, 'manifest', 'package', pkg, 'application'];
+        const chunks = [];
+        const offs = [];
+        let p = 0;
+        for (const s of strs) {
+          offs.push(p);
+          const b = Buffer.from(s, 'utf8');
+          chunks.push(Buffer.from([s.length & 0x7f, b.length & 0x7f]), b, Buffer.from([0]));
+          p += b.length + 3;
+        }
+        if (p % 4) chunks.push(Buffer.alloc(4 - (p % 4)));
+        const sd = Buffer.concat(chunks);
+        const sp = Buffer.alloc(28 + strs.length * 4 + sd.length);
+        sp.writeUInt16LE(0x0001, 0);
+        sp.writeUInt16LE(28, 2);
+        sp.writeUInt32LE(sp.length, 4);
+        sp.writeUInt32LE(strs.length, 8);
+        sp.writeUInt32LE(0x0100, 16);
+        sp.writeUInt32LE(28 + strs.length * 4, 20);
+        offs.forEach((o, i) => sp.writeUInt32LE(o, 28 + i * 4));
+        sd.copy(sp, 28 + strs.length * 4);
+        const rm = Buffer.alloc(12);
+        rm.writeUInt16LE(0x0180, 0);
+        rm.writeUInt16LE(8, 2);
+        rm.writeUInt32LE(12, 4);
+        rm.writeUInt32LE(0x0101000f, 8);
+        const se = (nIdx, attrs) => {
+          const b = Buffer.alloc(36 + attrs.length * 20);
+          b.writeUInt16LE(0x0102, 0);
+          b.writeUInt16LE(16, 2);
+          b.writeUInt32LE(b.length, 4);
+          b.writeInt32LE(-1, 12);
+          b.writeInt32LE(-1, 16);
+          b.writeInt32LE(nIdx, 20);
+          b.writeUInt16LE(20, 24);
+          b.writeUInt16LE(20, 26);
+          b.writeUInt16LE(attrs.length, 28);
+          attrs.forEach((a, i) => {
+            const o = 36 + i * 20;
+            b.writeInt32LE(a.ns, o);
+            b.writeInt32LE(a.name, o + 4);
+            b.writeInt32LE(a.raw, o + 8);
+            b.writeUInt16LE(8, o + 12);
+            b.writeUInt8(a.type, o + 15);
+            b.writeUInt32LE(a.data >>> 0, o + 16);
+          });
+          return b;
+        };
+        const ee = (nIdx) => {
+          const b = Buffer.alloc(24);
+          b.writeUInt16LE(0x0103, 0);
+          b.writeUInt16LE(16, 2);
+          b.writeUInt32LE(24, 4);
+          b.writeInt32LE(-1, 12);
+          b.writeInt32LE(-1, 16);
+          b.writeInt32LE(nIdx, 20);
+          return b;
+        };
+        const body = Buffer.concat([
+          sp,
+          rm,
+          se(3, [{ ns: -1, name: 4, raw: 5, type: 0x03, data: 5 }]),
+          se(6, debuggable === null ? [] : [{ ns: 2, name: 0, raw: -1, type: 0x12, data: debuggable ? 0xffffffff : 0 }]),
+          ee(6),
+          ee(3),
+        ]);
+        const hdr = Buffer.alloc(8);
+        hdr.writeUInt16LE(0x0003, 0);
+        hdr.writeUInt16LE(8, 2);
+        hdr.writeUInt32LE(8 + body.length, 4);
+        return Buffer.concat([hdr, body]);
+      };
+      const mkStoredApk = (outPath, pkg, debuggable) => {
+        const data = mkManifest(pkg, debuggable);
+        const name = Buffer.from('AndroidManifest.xml');
+        const lh = Buffer.alloc(30);
+        lh.writeUInt32LE(0x04034b50, 0);
+        lh.writeUInt16LE(20, 4);
+        lh.writeUInt32LE(data.length, 18);
+        lh.writeUInt32LE(data.length, 22);
+        lh.writeUInt16LE(name.length, 26);
+        const cd = Buffer.alloc(46);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE(20, 4);
+        cd.writeUInt16LE(20, 6);
+        cd.writeUInt32LE(data.length, 20);
+        cd.writeUInt32LE(data.length, 24);
+        cd.writeUInt16LE(name.length, 28);
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(0x06054b50, 0);
+        eocd.writeUInt16LE(1, 8);
+        eocd.writeUInt16LE(1, 10);
+        eocd.writeUInt32LE(cd.length + name.length, 12);
+        eocd.writeUInt32LE(lh.length + name.length + data.length, 16);
+        writeFileSync(outPath, Buffer.concat([lh, name, data, cd, name, eocd]));
+      };
+
+      mkStoredApk(join(proj, 'android', 'app', 'build', 'app-autotest.apk'), 'com.example.demo.autotest', true);
+      mkStoredApk(join(proj, 'android', 'app', 'build', 'fake-autotest.apk'), 'com.example.demo', false);
+
+      const profile = JSON.parse(readFileSync(join(proj, '.agents', 'studio-project.json'), 'utf8'));
+      withEnv({ STUDIO_GATE_STATE_DIR: stateDir, STUDIO_HOOK_DISABLE_LOG: '1', STUDIO_AAPT2_BIN: 'none' }, () => {
+        const testCmd = 'adb install -r android/app/build/app-autotest.apk';
+        const fakeCmd = 'adb install -r android/app/build/fake-autotest.apk';
+
+        assert.equal(classifyBuildOrReleaseCommand(testCmd, profile, proj).kind, 'preprod_deploy');
+        assert.equal(classifyBuildOrReleaseCommand(fakeCmd, profile, proj).kind, 'live_install');
+        assert.equal(
+          evaluatePreToolGate({ workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: testCmd } } }).decision,
+          'allow',
+        );
+        assert.equal(
+          evaluatePreToolGate({ workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: fakeCmd } } }).decision,
+          'deny',
+        );
+        evaluatePostToolGate({ workspacePaths: [proj], toolCall: { name: 'run_command', args: { CommandLine: testCmd } } });
+        const st = loadGateState(resolveWorkspaceStatePath(proj), proj);
+        assert.ok(st.lastPreprodDeployAtByPlatform.android > 0);
+      });
+    } finally {
+      rmSync(sb, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('v2.1.0 组 B：语义身份早停追踪（剥离噪声/目标切换/包装器与双处防重）', () => {

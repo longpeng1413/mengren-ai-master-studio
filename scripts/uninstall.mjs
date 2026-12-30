@@ -10,7 +10,7 @@ import {
   stripHooksJsonKey,
   syncDirectoryExact,
 } from './lib/kit-utils.mjs';
-import { runUniversalInstaller, SUPPORTED_TARGETS } from './install-universal.mjs';
+import { listOwnedUniversalTargets, runUniversalInstaller, SUPPORTED_TARGETS } from './install-universal.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const KIT_ROOT = resolve(dirname(THIS_FILE), '..');
@@ -58,11 +58,23 @@ function findLatestBackupDir(paths) {
   return null;
 }
 
-export function restoreFromBackup({ backupDir, targetHome, kitRoot = KIT_ROOT } = {}) {
+export function restoreFromBackup({
+  backupDir,
+  targetHome,
+  kitRoot = KIT_ROOT,
+  rollbackMultiAi = 'auto',
+  multiAiTargets = null,
+} = {}) {
   const paths = resolveKitPaths({ kitRoot, targetHome });
   const chosenBackup = backupDir ? resolve(backupDir) : findLatestBackupDir(paths);
   if (!chosenBackup || !existsSync(join(chosenBackup, 'backup-manifest.json'))) {
     throw new Error(`BACKUP_MANIFEST_NOT_FOUND:${chosenBackup || paths.backupsBaseDir}`);
+  }
+  let prevState = null;
+  if (existsSync(paths.installStatePath)) {
+    try {
+      prevState = JSON.parse(readFileSync(paths.installStatePath, 'utf8'));
+    } catch {}
   }
   const manifest = JSON.parse(readFileSync(join(chosenBackup, 'backup-manifest.json'), 'utf8'));
   const restored = [];
@@ -105,15 +117,26 @@ export function restoreFromBackup({ backupDir, targetHome, kitRoot = KIT_ROOT } 
     }
   } catch {}
   let multiAiUninstall = null;
-  try {
-    const nonAntigravityTargets = SUPPORTED_TARGETS.filter((t) => t !== 'antigravity').join(',');
-    multiAiUninstall = runUniversalInstaller({
-      action: 'uninstall',
-      target: nonAntigravityTargets,
-      homeDir: paths.homeDir,
-    });
-  } catch (err) {
-    multiAiUninstall = { ok: false, error: err instanceof Error ? err.message : String(err) };
+  if (rollbackMultiAi !== false) {
+    try {
+      const ownedTargets = listOwnedUniversalTargets({ homeDir: paths.homeDir });
+      const stateTargets = Array.isArray(prevState?.syncedMultiAiTargets) ? prevState.syncedMultiAiTargets : [];
+      const explicitTargets = Array.isArray(multiAiTargets) ? multiAiTargets : [];
+      const candidateSet = new Set(
+        [...ownedTargets, ...stateTargets, ...explicitTargets].filter(
+          (t) => t !== 'antigravity' && SUPPORTED_TARGETS.includes(t),
+        ),
+      );
+      if (candidateSet.size > 0) {
+        multiAiUninstall = runUniversalInstaller({
+          action: 'uninstall',
+          target: [...candidateSet].join(','),
+          homeDir: paths.homeDir,
+        });
+      }
+    } catch (err) {
+      multiAiUninstall = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   }
   return { ok: true, mode: 'restore-backup', backupDir: chosenBackup, restored, multiAiUninstall };
 }
@@ -180,11 +203,18 @@ export function runUninstall({ kitRoot = KIT_ROOT, targetHome, restoreBackup = f
 
   let multiAiUninstall = null;
   try {
-    multiAiUninstall = runUniversalInstaller({
-      action: 'uninstall',
-      target: 'all',
-      homeDir: paths.homeDir,
-    });
+    const ownedTargets = listOwnedUniversalTargets({ homeDir: paths.homeDir });
+    const stateTargets = Array.isArray(state?.syncedMultiAiTargets) ? state.syncedMultiAiTargets : [];
+    const candidateSet = new Set(
+      [...ownedTargets, ...stateTargets].filter((t) => t !== 'antigravity' && SUPPORTED_TARGETS.includes(t)),
+    );
+    if (candidateSet.size > 0) {
+      multiAiUninstall = runUniversalInstaller({
+        action: 'uninstall',
+        target: [...candidateSet].join(','),
+        homeDir: paths.homeDir,
+      });
+    }
   } catch (err) {
     multiAiUninstall = { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

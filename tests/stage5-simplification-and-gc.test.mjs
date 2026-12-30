@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import {
+  MICROKERNEL_EXPECTED_FILE_COUNT,
+  MICROKERNEL_GZIP_BUDGET_BYTES,
+  measureMicrokernelGzipBudget,
+} from '../scripts/lib/kit-utils.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const KIT_ROOT = resolve(__dirname, '..');
@@ -74,28 +78,17 @@ test('S5-1: 死代码已删除、D4 字节预算与零压行墙达标、常驻�
   const mainFnMatch = robotSrc.match(/export function runFullAcceptRobot\([\s\S]*?\n\}/);
   assert.ok(mainFnMatch && mainFnMatch[0].split('\n').length <= 160, 'runFullAcceptRobot 应为精简调度函数（<=160 行）');
 
-  let totalGzip = 0;
-  const walls = [];
-  for (const sub of ['core', 'hooks', 'probes', 'profiles', 'scripts']) {
-    const dir = join(MODE_ROOT, sub);
-    for (const f of readdirSync(dir)) {
-      if (!f.endsWith('.mjs')) continue;
-      const txt = readFileSync(join(dir, f), 'utf8');
-      totalGzip += gzipSync(txt).length;
-      const lines = txt.split('\n');
-      lines.forEach((l, i) => {
-        if (
-          l.length > 360 &&
-          /;\s*\S/.test(l) &&
-          !/^\s*(?:const\s+[A-Z0-9_]+_RE\s*=|\/.*\/[a-z]*[,;]?\s*$)/.test(l)
-        ) {
-          walls.push(`${sub}/${f}:${i + 1}(len=${l.length})`);
-        }
-      });
-    }
-  }
-  assert.ok(totalGzip <= 296000, `微内核 gzip 体积 ${totalGzip}B 超出收紧预算 296,000B (<=290KB 且 <=实际+5%)`);
-  assert.deepEqual(walls, [], `存在压行超长单行墙: ${walls.join(', ')}`);
+  const budget = measureMicrokernelGzipBudget(KIT_ROOT);
+  assert.equal(
+    budget.fileCount,
+    MICROKERNEL_EXPECTED_FILE_COUNT,
+    `统一口径应统计全部 ${MICROKERNEL_EXPECTED_FILE_COUNT} 个微内核与全局入口文件，实际=${budget.fileCount}`,
+  );
+  assert.ok(
+    budget.totalGzipBytes <= MICROKERNEL_GZIP_BUDGET_BYTES,
+    `32 文件微内核 gzip 体积 ${budget.totalGzipBytes}B 超出 290 KiB (${MICROKERNEL_GZIP_BUDGET_BYTES}B) 预算上限`,
+  );
+  assert.deepEqual(budget.minifiedWallLines, [], `存在压行超长单行墙: ${budget.minifiedWallLines.join(', ')}`);
 
   const agentsMd = readFileSync(join(PLUGIN_ROOT, 'rules', 'AGENTS.md'), 'utf8');
   const lifecycleMd = readFileSync(join(KIT_ROOT, '02-全局自动化配套层', 'rules', 'studio-lifecycle-and-bootstrap.md'), 'utf8');

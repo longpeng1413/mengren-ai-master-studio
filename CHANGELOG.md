@@ -2,6 +2,25 @@
 
 本仓库完整记录「土豆姐 AI 大师研发体系」跨机部署与分享套件的每一次公开演进，方便随时在多台电脑一键同步更新，也方便任意 AI 或开发者审阅历史变更。
 
+## [v3.0.3] - 2026-12-29（全项复审 25 项 A1～D4 根治 + 安卓隔离测试包装机门禁 + 热路径提速 + 32 文件 290 KiB 预算，核心基线 `9c3ec71f3601`）
+
+> **核心基线说明**：`v3.0.3` 核心插件 61 文件纯 LF，整树 SHA-256 `9c3ec71f3601ef388e606ca7a52ee30b467719616f7190da66e6effb258654ef`，引擎 SHA-256 `dcc418f78855e3636df86d95d398086db3f87f895f6f17771257ec03fd4e96ea`，官方回归 `89/89`，全仓套件 `200/200 + 5/5`（Node 20/24 双矩阵由 GitHub Actions CI 复核），32 文件微内核 gzip `296,883 B <= 296,960 B`（`290 KiB`）。
+
+- **全项复审 A 组（A1～A7 · 安装器/卸载/更新/回滚与 GC 边界加固）**：安装器遇损坏 `hooks.json` 或非法配置自动触发原子回滚，无损保留既有 Codex 私有文件与宿主机钩子配置；卸载严格按所有权清单仅清理自有 `pstack-*`/`studio-*` 资产；`update.mjs --dry-run` 跳过 `git pull` 且不改写文件；非交互式 CLI 未知标志一律严格报错并输出准确 JSON；`studio-engine.mjs gc` 预览与执行清单逐项一致，保护用户自定义 `.audit/user-notes.md` 与未完成待办合同。
+- **全项复审 B 组（B1～B8 · QA 报告语义一致性、多端恢复、业务不变量、并发写态与指纹边界）**：`auditQaReport` 严格核查子项失败/跳过、空 `cases`、未解决 `anomalies`、缺失或倒置 `startedAt`/`finishedAt`、负耗时、重复 case ID 与 `expected !== observed`；多端熔断须齐备全部受影响平台新回执方可自解锁；需求契约新增去重、升/降序、折扣比例、固定加减、nullish 与 trim 独立不变量；`GateStateV4` 以 `stateRev` 与新鲜度下限防止过期写者洗白并发红灯并双向合并并发字段；`docs/view.mjs` 等可执行代码归入 `product_code` 层；非 Git 仓超出 4000 文件阈值 Fail-Closed 报错 `NON_GIT_SCAN_LIMIT_EXCEEDED`。
+- **全项复审 C 组（C1～C6 · 只读沙箱、RO→RW 修订、边界替换、作用域隔离与中文租约/断点）**：只读意图与 `--read-only` 在隔离沙箱执行并支持旧版 Node `--test-isolation` 回退；`--amend --writable` 解锁可写合同并清理旧外部只读合同、维护最新修订指针；同方向数值边界修订（如 `5MB → 3MB`）自动替换旧边界，并禁止重复 `taskId` 覆盖；CLI `--project` + `--contract` 严格校验归属作用域（拒跨仓 `CLI_CONTRACT_PROJECT_SCOPE_MISMATCH`）；非 ASCII/中文资源名独立哈希隔离租约与断点；`resumeStudioCheckpoint` 校验 `expectedSha256` 与完工后源码漂移重验。
+- **全项复审 D 组（D1～D4 · 发布预检三态、提交级 CI 排序、Tag Ruleset 与规范化包哈希）**：`scripts/release-preflight.mjs` 的 `releaseEligibility` 在缺 SHA、脏工作区、非激活 Tag 保护或提交 CI 未通过时一律阻断；`evaluateCommitCiProof` 校验 `head_sha` 匹配并按最新尝试时间/ID 裁决（拒旧绿遮蔽新红）；`evaluateTagRulesetProtection` 校验 `include`/`exclude` 覆盖与 `deletion` +（`non_fast_forward` 或 `update`）组合；`verifyDeliveryBundleIntegrity` 采用规范化排序树哈希与纯 LF 校验。
+- **安卓隔离测试包装机门禁与热路径性能提速**：`inspectApkMetadata` 内置零依赖二进制 ZIP/AXML 解析与可选 `aapt2` 双重核验，对真实 `debuggable` 且包名以 `.autotest`/`.debug`/`.test` 等隔离后缀结尾的测试包按 `preprod_deploy` 放行装机以便立即跑通 `--run-verified --scope full-accept --platform android` 真机验收（Stop 门禁仍须拿到新鲜 `android` `schema:5` 回执），同时对正式 `release`、伪装文件名或非 `debuggable` 包维持严格拦截；`studio-delivery-gate-hook.mjs` 新增零重模块 Fail-Closed 写文件快路径，显著降低单文件 `write_file` / `edit_file` 钩子延迟。
+- **永久回归套件与脱敏功能地图**：新增覆盖全部 25 项复审整改的永久回归套件 `tests/v3-0-3-full-reaudit-fixes.test.mjs` 与受 Git 追踪的脱敏功能地图参考版 `04-安装指南与方法论传授手册/架构与可执行功能地图-参考版.md`，统一纳入 `npm test` 主链路；同步更新全套文档、校验清单与三端离线/在线/桌面 HTML 手册。
+- **Finding 01（P0 · 需求契约独立预期匹配）**：重构 `core/blocker-circuit.mjs` 中的契约校验逻辑，不再以“存在非恒真断言”代替需求语义校验；严格匹配契约要求与断言方向（拒绝 `login("a", "") === true` 等相反期望）、校验参数角色绑定（拒绝空用户名冒充空密码）并在多参数角色歧义时以待审拦截。
+- **Finding 02（P0 · 数值边界与单位语义核验）**：为数值上下限类约束（如“最大 5MB”）新增界内/临界允许 + 超界拒绝双向覆盖、开闭区间一致性与 `MB`（10^6）/ `MiB`（2^20）单位一致性检查；同时放行界内与超界按最高优先级阻断，仅测临界值漏测超界拒绝阻断。
+- **Finding 03（P1 · 单文件防越界修改硬约束）**：将「不要动其他模块」触发门槛由多文件收紧至第 1 个改动业务文件（`>= 1`），覆盖单无关文件修改、跨模块重命名（旧路径 + 新路径双校验）与作用域无法唯一归属时的 Fail-Closed 阻断，同时正确排除未跟踪 `.audit/` 目录。
+- **Finding 04（P0 · `recover-state` 持锁原子恢复与 LIFO 回滚）**：`recover-state` 全程持有跨进程状态锁，在验真通过后对旧文件归档、状态重写、回执提交与基线快照刷新执行事务化提交；任一步故障均触发逆序（LIFO）回滚，杜绝半提交残留（经 `_injectFault` 故障注入实测验证）。
+- **Finding 05（P1 · 目标进程独立执行见证）**：区分脚本自报证据（`script_self_reported`）与独立执行器观测证据（`target_process_observed`）；引入 `--exec-target` 独立目标进程见证机制，`recover-state` 拒绝纯脚本自报 JSON，`scripts/full-accept-robot.mjs` 与正例测试升级为真目标进程见证，保留纯自报 JSON 作为负例红队测试。
+- **Finding 06（P1 · 锁竞争显式上报、签名待处理日志与幂等回放）**：`manage_task kill` 与 `edit_file` 等状态写回遇 `.gate-state.lock` 争用时不再静默吞错，显式返回 `statePersistFailed: true`，将带签名与幂等键的待写事件落盘至 pending journal 并在锁竞争/未冲刷期间 Fail-Closed 拦截；锁释放后自动幂等回放且不重复累计计数。
+- **远端策略单一真源与提交级 CI 核验分离**：统一会话探测与 `scripts/release-preflight.mjs` 的有效远端信任策略（`resolveEffectiveRemoteTrustPolicy` + `deriveRequiredChecksFromWorkflows` + 默认 GitHub Actions `app_id=15368`，禁 `app_id=-1` 与空策略 `docs-only`）；增补 Tag Ruleset 详情核验（区分 `unverifiable_low_privilege` 与 `insufficient`）；将远端预检输出明确拆分为 `protectionConfigCheck`、`commitCiCheck` 与 `releaseEligibility`，防止“配置已绿但当前提交未过 CI”误放行。
+- **预算统一、合规瘦身与回归覆盖**：在 `scripts/lib/kit-utils.mjs` 抽出单一真源 `measureMicrokernelGzipBudget`（32 个微内核 `.mjs` 文件总 gzip `<= 290 KiB` = `296,960 B`），统一 `stage5`、`V301` 与机器人 `C8` 三处口径；按单向 DAG 分层合并不改外部兼容路径（全部原路径保留薄 `export *` 垫片，Prettier 3.10.3 全绿、0 压行墙、`profiles/` 严格隔离于 `core/` 外）；新增 `CR-8`～`CR-13` 全正反红队回归并同步更新 `.agents/studio-project.json`、`features/README.md`、全套文档与校验清单。
+
 ## [v3.0.2] - 2026-12-27（热修：GitHub 无 Administration 权限 Fine-grained PAT 真机检测单一真源 + 防跨令牌缓存污染，核心基线 `6f10bba0ab49`）
 
 - **基线与红队覆盖（61 文件纯 LF · 官方 88/88 · 新增 5 组 14+ 场景红队回归）**：

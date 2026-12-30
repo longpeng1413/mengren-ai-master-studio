@@ -34,24 +34,32 @@ const UPDATE_CLI_CONFIG = {
 async function main() {
   const { flags, targetHome } = parseCliArgs(process.argv.slice(2), UPDATE_CLI_CONFIG);
   const skipPull = Boolean(flags['skip-pull']);
+  const dryRun = Boolean(flags['dry-run']);
+  let headSha = null;
 
   if (!skipPull) {
-    process.stderr.write('[update 1/2] 正在从 GitHub 拉取最新版本 (git pull --ff-only)...\n');
     const dirtyCheck = runGit(['status', '--porcelain', '--untracked-files=no']);
     if (dirtyCheck.status !== 0) {
       throw new Error(`GIT_NOT_AVAILABLE_OR_NOT_REPO: ${dirtyCheck.stderr || dirtyCheck.stdout}`);
     }
+    const headRes = runGit(['rev-parse', 'HEAD']);
+    if (headRes.status === 0) headSha = (headRes.stdout || '').trim() || null;
     if ((dirtyCheck.stdout || '').trim()) {
       throw new Error(
         'LOCAL_TRACKED_CHANGES_EXIST: 检测到本地有未提交修改，为防覆盖已中止自动更新，请先处理本地改动后再更新。',
       );
     }
-    const pullRes = runGit(['pull', '--ff-only']);
-    if (pullRes.status !== 0) {
-      throw new Error(`GIT_PULL_FAILED: ${pullRes.stderr || pullRes.stdout}`);
-    }
-    if (pullRes.stdout?.trim()) {
-      process.stderr.write(pullRes.stdout.trim() + '\n');
+    if (dryRun) {
+      process.stderr.write('[update 1/2] dry-run 预览模式：已跳过 git pull，不改动 HEAD 或工作区...\n');
+    } else {
+      process.stderr.write('[update 1/2] 正在从 GitHub 拉取最新版本 (git pull --ff-only)...\n');
+      const pullRes = runGit(['pull', '--ff-only']);
+      if (pullRes.status !== 0) {
+        throw new Error(`GIT_PULL_FAILED: ${pullRes.stderr || pullRes.stdout}`);
+      }
+      if (pullRes.stdout?.trim()) {
+        process.stderr.write(pullRes.stdout.trim() + '\n');
+      }
     }
   }
 
@@ -81,11 +89,21 @@ async function main() {
     withRecommendedRules,
     coreOnly,
     syncMultiAi: Boolean(flags['sync-multi-ai']),
-    dryRun: Boolean(flags['dry-run']),
+    dryRun,
     skipTests: Boolean(flags['skip-tests']),
     upgradeProjectsDir: flags['upgrade-projects'] || null,
   });
-  console.log(JSON.stringify({ updatedFromGit: !skipPull, ...installRes }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        updatedFromGit: !skipPull && !dryRun,
+        ...(dryRun ? { wouldPull: !skipPull, headSha } : {}),
+        ...installRes,
+      },
+      null,
+      2,
+    ),
+  );
   if (!installRes.ok) process.exit(1);
 }
 

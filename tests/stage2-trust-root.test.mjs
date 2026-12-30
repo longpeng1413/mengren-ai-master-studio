@@ -56,16 +56,28 @@ function makeCliProject(sb, name = 'proj') {
   );
   writeFileSync(join(ws, 'src', 'app.js'), 'export const x = 1;\n');
   writeFileSync(
+    join(ws, 'src', 'cli.mjs'),
+    "import { x } from './app.js';\nconsole.log(`ok:${x}`);\n",
+  );
+  writeFileSync(
     join(ws, 'scripts', 'full-accept-robot.mjs'),
-    `import { mkdirSync, writeFileSync } from 'node:fs';
+    `import { spawnSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+const wCli = process.env.STUDIO_EXEC_WITNESS_CLI;
+const wFile = process.env.STUDIO_EXEC_WITNESS_FILE;
+const r = wCli && wFile
+  ? spawnSync(process.execPath, [wCli, '--exec-target', '--label', 'cli-check', '--', process.execPath, 'src/cli.mjs'], { encoding: 'utf8', windowsHide: true })
+  : spawnSync(process.execPath, ['src/cli.mjs'], { encoding: 'utf8', windowsHide: true });
+if (r.status !== 0 || !/^ok:\\d+/.test(String(r.stdout || '').trim())) process.exit(1);
 const out = resolve(process.cwd(), '.audit/evidence/full-accept-report.json');
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify({
-  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'desktop', scope: 'full-accept', exitCode: 0, passed: 1, failed: 0,
+  schema: 1, startedAt: new Date(Date.now() - 20).toISOString(), finishedAt: new Date().toISOString(),
+  ok: true, status: 'PASS', verdict: 'PASS', platform: 'desktop', scope: 'full-accept', exitCode: 0, passed: 1, failed: 0,
   command: 'node scripts/full-accept-robot.mjs',
   runtimeEvidence: { processLaunched: true, cliInvocations: 1 },
-  cases: [{ id: 'c1', status: 'PASS', ok: true, durationMs: 12 }],
+  cases: [{ id: 'c1', status: 'PASS', ok: true, durationMs: 12, observed: String(r.stdout || '').trim() }],
   metrics: { worstTop3Ms: [12] }, anomalies: []
 }, null, 2));
 console.log('STUDIO_QA_REPORT=.audit/evidence/full-accept-report.json');
@@ -294,7 +306,8 @@ writeFileSync(resolve(process.cwd(), 'src/app.js'), 'export const x = 999; // mu
 const out = resolve(process.cwd(), '.audit/evidence/full-accept-report.json');
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify({
-  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'desktop', scope: 'full-accept', exitCode: 0, passed: 1, failed: 0,
+  schema: 1, startedAt: new Date(Date.now() - 20).toISOString(), finishedAt: new Date().toISOString(),
+  ok: true, status: 'PASS', verdict: 'PASS', platform: 'desktop', scope: 'full-accept', exitCode: 0, passed: 1, failed: 0,
   command: 'node scripts/full-accept-robot.mjs',
   runtimeEvidence: { processLaunched: true, cliInvocations: 1 },
   cases: [{ id: 'c1', status: 'PASS', ok: true, durationMs: 10 }],
@@ -612,7 +625,8 @@ test('S2-8: 信任根深度红队（注释伪装/带外篡改Stop拦截/旧回�
     writeFileSync(join(guiWs, 'scripts', 'full-accept-robot.mjs'), `import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 writeFileSync(resolve(process.cwd(), '.audit/evidence/full-accept-desktop-report.json'), JSON.stringify({
-  schema: 1, ok: true, status: 'PASS', verdict: 'PASS', platform: 'desktop', scope: 'full-accept', exitCode: 0, passed: 1, failed: 0,
+  schema: 1, startedAt: new Date(Date.now() - 20).toISOString(), finishedAt: new Date().toISOString(),
+  ok: true, status: 'PASS', verdict: 'PASS', platform: 'desktop', scope: 'full-accept', exitCode: 0, passed: 1, failed: 0,
   evidenceSource: 'cdp',
   runtimeEvidence: { processLaunched: true, windowVisible: true, windowRendered: true },
   contentIntegrity: { ok: true, audited: true, sampledTexts: ['主界面仪表盘'], garbledCount: 0, visibleTexts: ['主界面仪表盘'] },

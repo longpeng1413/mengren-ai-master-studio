@@ -173,6 +173,7 @@ test('S3-2: P1-9/P1-10 审计器降误杀（settings panel/exists:false/ANSI/mqt
       verdict: 'PASS',
       platform: 'desktop',
       startedAt: new Date(now - 2000).toISOString(),
+      finishedAt: new Date(now).toISOString(),
       runtimeEvidence: { processLaunched: true, windowVisible: true },
       stdout: '\x1b[32m✓ settings panel loaded\x1b[0m',
       screenshots: ['.audit/evidence/shot-1.png'],

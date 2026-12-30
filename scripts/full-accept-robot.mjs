@@ -16,13 +16,15 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { spawnSync } from 'node:child_process';
-import { deflateSync, gzipSync } from 'node:zlib';
+import { deflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
   EXPECTED_OFFICIAL_TEST_COUNT,
   EXPECTED_PLUGIN_FILE_COUNT,
   isCliArgError,
   isMainEntry,
+  measureMicrokernelGzipBudget,
+  MICROKERNEL_GZIP_BUDGET_BYTES,
   OPEN_SOURCE_PRIVACY_PATTERNS,
   parseCliArgs,
   PATH_ADAPTABLE_FILES,
@@ -634,7 +636,7 @@ export function runCaseC4DeliveryGateRedteamProbe({ kitRoot, execSubprocess, rec
     assertions.push({
       name: 'cargo_test_fake_run_verified_rejected',
       ok: r2a.status !== 0 && `${r2a.stdout}\n${r2a.stderr}`.includes('UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY'),
-      exitCode: r2a.status,
+      observedExitCode: r2a.status,
     });
 
     const r2b = execSubprocess(
@@ -658,7 +660,7 @@ export function runCaseC4DeliveryGateRedteamProbe({ kitRoot, execSubprocess, rec
     assertions.push({
       name: 'inline_node_eval_fake_run_verified_rejected',
       ok: r2b.status !== 0 && `${r2b.stdout}\n${r2b.stderr}`.includes('UNIT_TEST_CANNOT_FAKE_RUNTIME_VERIFY'),
-      exitCode: r2b.status,
+      observedExitCode: r2b.status,
     });
 
     const psMultiline = [
@@ -1232,7 +1234,7 @@ export function runCaseC5EngineAntiFakeGreenProbe({ engineScript, execSubprocess
         fakeJson?.ok === false &&
         fakeCodes.has('UNIT_ONLY_FAKE_QA_REPORT') &&
         fakeCodes.has('CLI_SKIP_FILTER_IN_ACCEPTANCE'),
-      exitCode: fakeRun.status,
+      observedExitCode: fakeRun.status,
       detectedCodes: [...fakeCodes],
     });
 
@@ -1293,7 +1295,7 @@ export function runCaseC5EngineAntiFakeGreenProbe({ engineScript, execSubprocess
         accidentCodes.has('RENDERED_TEXT_GARBLED_OR_CORRUPTED') &&
         accidentCodes.has('GUI_CONTENT_INTEGRITY_UNAUDITED') &&
         recoveredGold,
-      exitCode: accidentRun.status,
+      observedExitCode: accidentRun.status,
       detectedCodes: [...accidentCodes],
       recoveredGold,
     });
@@ -1721,55 +1723,32 @@ export function runCaseC8AutonomyProbesAndBloatGuard({
   const subprocesses = [];
   let exitCode = 1;
   try {
-    let coreTotalLines = 0;
-    let coreTotalGzipBytes = 0;
-    let coreFileCount = 0;
-    const minifiedWallLines = [];
-    const MAX_GZIP_BYTES = 290 * 1024;
-    if (pluginMeta) {
-      const modeBase = join(pluginMeta.pluginDir, 'skills', 'pstack-mode');
-      const mjsFiles = [];
-      for (const sub of ['core', 'hooks', 'probes', 'profiles', 'scripts']) {
-        const dirPath = join(modeBase, sub);
-        if (!existsSync(dirPath)) continue;
-        for (const f of walkFilesPure(dirPath)) {
-          if (f.rel.endsWith('.mjs')) mjsFiles.push({ abs: f.abs, label: `${sub}/${f.rel}` });
-        }
-      }
-      mjsFiles.push({ abs: gateScript, label: 'tools/studio-delivery-gate-hook.mjs' });
-      mjsFiles.push({ abs: probesScript, label: 'tools/studio-probes.mjs' });
-      coreFileCount = mjsFiles.length;
-      for (const item of mjsFiles) {
-        if (!existsSync(item.abs)) continue;
-        const content = readFileSync(item.abs, 'utf8');
-        const lines = content.split(/\r?\n/);
-        coreTotalLines += lines.length;
-        coreTotalGzipBytes += gzipSync(content).length;
-        for (let idx = 0; idx < lines.length; idx++) {
-          const line = lines[idx];
-          if (
-            line.length > 360 &&
-            /;\s*\S/.test(line) &&
-            !/^\s*(?:const\s+[A-Z0-9_]+_RE\s*=|\/.*\/[a-z]*[,;]?\s*$)/.test(line)
-          ) {
-            minifiedWallLines.push(`${item.label}:${idx + 1}(len=${line.length})`);
-          }
-        }
-      }
-    }
+    const budget = pluginMeta
+      ? measureMicrokernelGzipBudget(kitRoot, { pluginDir: pluginMeta.pluginDir })
+      : {
+          ok: false,
+          fileCount: 0,
+          totalLines: 0,
+          totalGzipBytes: 0,
+          maxGzipBytes: MICROKERNEL_GZIP_BUDGET_BYTES,
+          minifiedWallLines: [],
+        };
     assertions.push({
       name: 'core_microkernel_gzip_byte_budget',
-      ok: coreTotalGzipBytes > 0 && coreTotalGzipBytes <= MAX_GZIP_BYTES,
-      coreFileCount,
-      coreTotalLines,
-      coreTotalGzipBytes,
-      maxAllowedGzipBytes: MAX_GZIP_BYTES,
+      ok:
+        budget.fileCount === budget.expectedFileCount &&
+        budget.totalGzipBytes > 0 &&
+        budget.totalGzipBytes <= budget.maxGzipBytes,
+      coreFileCount: budget.fileCount,
+      coreTotalLines: budget.totalLines,
+      coreTotalGzipBytes: budget.totalGzipBytes,
+      maxAllowedGzipBytes: budget.maxGzipBytes,
     });
     assertions.push({
       name: 'core_no_minified_wall_lines',
-      ok: minifiedWallLines.length === 0,
-      violationCount: minifiedWallLines.length,
-      violations: minifiedWallLines.slice(0, 10),
+      ok: budget.minifiedWallLines.length === 0,
+      violationCount: budget.minifiedWallLines.length,
+      violations: budget.minifiedWallLines.slice(0, 10),
     });
 
     const probesProj = join(sb, 'c8-probes-proj');
@@ -1951,6 +1930,16 @@ export function runCaseC8AutonomyProbesAndBloatGuard({
       { env: gateEnv, collector: subprocesses },
     );
     const fpBefore = captureLayeredGitFingerprint(layerProj);
+    writeFileSync(join(layerProj, 'README.md'), '# c8 doc update\n', 'utf8');
+    writeFileSync(join(layerProj, 'tests', 'desktop-only.test.mjs'), 'export const d = 1;\n', 'utf8');
+    const fpAfterIsolated = captureLayeredGitFingerprint(layerProj);
+    const proofAfterIsolatedEdit = inspectValidRuntimeProofOnDisk(layerProj, {
+      platform: 'full-accept-server',
+      sinceMs: 0,
+      fp: fpAfterIsolated,
+      currentTreeDigest: fpAfterIsolated.productCodeDigest,
+      invalidatedAt: 0,
+    });
     writeFileSync(join(layerProj, 'tests', 'sample.test.mjs'), 'export const t = 2;\n', 'utf8');
     execSubprocess(process.execPath, [gateScript, '--event', 'post-tool'], {
       input: JSON.stringify({
@@ -1961,7 +1950,7 @@ export function runCaseC8AutonomyProbesAndBloatGuard({
       collector: subprocesses,
     });
     const fpAfter = captureLayeredGitFingerprint(layerProj);
-    const proofAfterTestEdit = inspectValidRuntimeProofOnDisk(layerProj, {
+    const proofAfterGeneralTestEdit = inspectValidRuntimeProofOnDisk(layerProj, {
       platform: 'full-accept-server',
       sinceMs: 0,
       fp: fpAfter,
@@ -1969,15 +1958,19 @@ export function runCaseC8AutonomyProbesAndBloatGuard({
       invalidatedAt: 0,
     });
     assertions.push({
-      name: 'layered_fingerprint_test_edit_preserves_product_receipt',
+      name: 'layered_fingerprint_isolation_and_general_test_drift',
       ok:
         rvLayer.status === 0 &&
         Boolean(fpBefore.productCodeDigest) &&
+        fpAfterIsolated.productCodeDigest === fpBefore.productCodeDigest &&
+        proofAfterIsolatedEdit.ok === true &&
         fpAfter.productCodeDigest === fpBefore.productCodeDigest &&
         fpAfter.testScriptDigest !== fpBefore.testScriptDigest &&
-        proofAfterTestEdit.ok === true,
-      receiptOk: proofAfterTestEdit.ok,
-      receiptReason: proofAfterTestEdit.reason || null,
+        proofAfterGeneralTestEdit.ok === false &&
+        /RECEIPT_TEST_SCRIPT_DRIFT/.test(String(proofAfterGeneralTestEdit.reason || '')),
+      isolatedReceiptOk: proofAfterIsolatedEdit.ok,
+      generalTestDriftOk: proofAfterGeneralTestEdit.ok,
+      generalTestDriftReason: proofAfterGeneralTestEdit.reason || null,
     });
 
     const blockerProj = join(sb, 'c8-blocker-proj');
@@ -2531,6 +2524,26 @@ export const CASE_RUNNERS = Object.freeze({
   C8_v2_autonomy_probes_and_bloat_guard: runCaseC8AutonomyProbesAndBloatGuard,
 });
 
+function wrapForTargetWitnessIfActive(bin, args, opts, kitRoot, alreadyWitnessed) {
+  if (alreadyWitnessed || opts?.input !== undefined || opts?.env) return { bin, args, witnessed: false };
+  if (opts?.cwd && resolve(opts.cwd) !== resolve(kitRoot)) return { bin, args, witnessed: false };
+  const witnessCli = String(process.env.STUDIO_EXEC_WITNESS_CLI || '').trim();
+  const witnessFile = String(process.env.STUDIO_EXEC_WITNESS_FILE || '').trim();
+  const witnessRoot = String(process.env.STUDIO_EXEC_WITNESS_ROOT || kitRoot).trim();
+  if (!witnessCli || !witnessFile || !existsSync(witnessCli)) return { bin, args, witnessed: false };
+  const isTargetCli =
+    Array.isArray(args) &&
+    args.some((a) =>
+      /(?:studio-engine\.mjs|studio-probes\.mjs|verify-install\.mjs|install\.mjs)$/i.test(String(a || '')),
+    );
+  if (!isTargetCli) return { bin, args, witnessed: false };
+  return {
+    bin: process.execPath,
+    args: [witnessCli, '--exec-target', '--project', witnessRoot, '--label', 'full-accept-target', '--', bin, ...args],
+    witnessed: true,
+  };
+}
+
 export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds = null } = {}) {
   const startedAt = new Date().toISOString();
   const suiteStartMs = performance.now();
@@ -2544,6 +2557,7 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
 
   let totalSubprocessCalls = 0;
   let realSubprocessesExecuted = 0;
+  let targetWitnessedCount = 0;
   const cases = [];
   const anomalies = [];
 
@@ -2553,7 +2567,9 @@ export function runFullAcceptRobot({ kitRoot = KIT_ROOT, outPath = '', caseIds =
     const t0 = performance.now();
     const cleanEnv = { ...(opts.env || process.env) };
     delete cleanEnv.NODE_TEST_CONTEXT;
-    const res = spawnSync(bin, args, {
+    const wrapped = wrapForTargetWitnessIfActive(bin, args, opts, kitRoot, targetWitnessedCount >= 3);
+    if (wrapped.witnessed) targetWitnessedCount++;
+    const res = spawnSync(wrapped.bin, wrapped.args, {
       cwd: opts.cwd || kitRoot,
       input: opts.input,
       encoding: 'utf8',

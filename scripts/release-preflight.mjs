@@ -2,11 +2,17 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
+  deriveRequiredChecksFromWorkflows,
+  evaluateCommitCiProof,
   evaluateGitHubProtectionProbe,
+  evaluateTagRulesetProtection,
   parseGhApiProbe,
+  resolveEffectiveRemoteTrustPolicy,
   shouldProbeBranchFallback,
 } from '../01-核心毕业插件/mengren-master-studio/skills/pstack-mode/core/remote-trust.mjs';
 import { isMainEntry, parseCliArgs } from './lib/kit-utils.mjs';
+
+export { deriveRequiredChecksFromWorkflows };
 
 function parseGitHubRepoFromRemote(remoteUrl) {
   const s = String(remoteUrl || '').trim();
@@ -32,21 +38,45 @@ export function evaluateReleasePreflight({
   protectionResp = null,
   repoPermResp = null,
   branchResp = null,
+  tagRulesetResp = null,
+  tagRulesetDetailById = null,
+  commitCheckRunsResp = null,
   branch = 'main',
+  expectedBranch = '',
+  targetTagRef = 'refs/tags/v*',
+  requiredChecks = [],
+  allowedAppIds = [],
+  targetCommitSha = null,
+  workingTreeClean = true,
   allowUnprotected = false,
 } = {}) {
-  const issues = [];
+  const configIssues = [];
   if (!repoInfo || !repoInfo.owner || !repoInfo.repo) {
-    issues.push({ code: 'REMOTE_REPO_UNRESOLVED', detail: '无法解析 GitHub 远端仓库 owner/repo' });
+    configIssues.push({ code: 'REMOTE_REPO_UNRESOLVED', detail: '无法解析 GitHub 远端仓库 owner/repo' });
   }
 
   const verdict = evaluateGitHubProtectionProbe({
     branch,
+    expectedBranch,
+    requiredChecks,
+    allowedAppIds,
     repoResp: repoPermResp,
     protectionResp,
     branchResp,
   });
-  issues.push(...verdict.issues);
+  configIssues.push(...verdict.issues);
+  const advisories = [...(verdict.advisories || [])];
+
+  const tagEval = evaluateTagRulesetProtection(tagRulesetResp, { targetTagRef, detailById: tagRulesetDetailById });
+  configIssues.push(...tagEval.issues);
+  advisories.push(...tagEval.advisories);
+
+  const commitCiCheck = evaluateCommitCiProof({
+    targetCommitSha,
+    requiredChecks,
+    allowedAppIds,
+    checkRunsResp: commitCheckRunsResp,
+  });
 
   const forbidForcePushes =
     verdict.forcePushPolicy === 'forbidden'
@@ -55,15 +85,66 @@ export function evaluateReleasePreflight({
         ? null
         : false;
 
-  const passed = issues.length === 0 && verdict.ok;
+  const configOk = configIssues.length === 0 && verdict.ok && tagEval.ok;
+  const commitCiRequired = Boolean(commitCiCheck.targetCommitSha);
+  const commitCiOk = !commitCiRequired || commitCiCheck.ok === true;
+  const issues = [...configIssues, ...(commitCiRequired ? commitCiCheck.issues : [])];
+  const passed = configOk && commitCiOk;
+  const unverifiedReasons = [
+    ...(verdict.forcePushPolicy === 'unverifiable_low_privilege'
+      ? ['FORCE_PUSH_POLICY_UNVERIFIABLE_LOW_PRIVILEGE']
+      : []),
+    ...(tagEval.status === 'unverifiable_low_privilege' ? ['TAG_RULESET_UNVERIFIABLE_LOW_PRIVILEGE'] : []),
+    ...(tagEval.status === 'not_checked' ? ['TAG_RULESET_NOT_CHECKED'] : []),
+    ...(commitCiCheck.status === 'unverifiable_low_privilege' ? ['TARGET_COMMIT_CI_UNVERIFIABLE_LOW_PRIVILEGE'] : []),
+  ];
+  const releaseBlockers = [
+    ...issues.map((i) => i.code),
+    ...(!commitCiCheck.targetCommitSha ? ['TARGET_COMMIT_SHA_MISSING'] : []),
+    ...(workingTreeClean === false ? ['LOCAL_UNCOMMITTED_CHANGES'] : []),
+    ...(tagEval.status !== 'verified_active'
+      ? [`TAG_PROTECTION_${String(tagEval.status || 'UNKNOWN').toUpperCase()}`]
+      : []),
+  ];
+  const releasable =
+    configOk &&
+    commitCiCheck.ok === true &&
+    Boolean(commitCiCheck.targetCommitSha) &&
+    workingTreeClean !== false &&
+    tagEval.status === 'verified_active';
+  const releaseEligibility = {
+    releasable,
+    status: releasable ? (unverifiedReasons.length ? 'releasable_with_advisories' : 'releasable') : 'blocked',
+    blockingReasons: [...new Set(releaseBlockers)],
+    unverifiedReasons,
+  };
+  const protectionConfigCheck = {
+    ok: configOk,
+    verificationState: configOk ? verdict.verificationState : 'failed',
+    source: verdict.source,
+    branchProtected: verdict.protectedBranch,
+    hasRequiredStatusChecks: verdict.hasRequiredChecks,
+    enforceAdmins: verdict.enforceAdmins,
+    forcePushPolicy: verdict.forcePushPolicy,
+    tagProtection: tagEval.tagProtection,
+    tagProtectionStatus: tagEval.status,
+    matchedTagRulesets: tagEval.matchedRulesets,
+    issues: configIssues,
+    advisories,
+  };
+
   return {
     ok: passed || Boolean(allowUnprotected),
     passed,
     overridden: !passed && Boolean(allowUnprotected),
+    verificationState: passed ? verdict.verificationState : 'failed',
     branch,
+    targetCommitSha: commitCiCheck.targetCommitSha,
     repo: repoInfo && repoInfo.owner && repoInfo.repo ? `${repoInfo.owner}/${repoInfo.repo}` : null,
     source: verdict.source,
     tokenPrivilegeProof: verdict.tokenPrivilegeProof,
+    observedChecks: verdict.observedChecks || [],
+    tagProtection: tagEval.tagProtection,
     checks: {
       branchProtected: verdict.protectedBranch,
       hasRequiredStatusChecks: verdict.hasRequiredChecks,
@@ -71,9 +152,13 @@ export function evaluateReleasePreflight({
       forbidForcePushes,
       forcePushPolicy: verdict.forcePushPolicy,
       tokenLeastPrivilege: verdict.tokenAdmin === false,
+      targetCommitCiPassed: commitCiRequired ? commitCiCheck.ok === true : null,
     },
+    protectionConfigCheck,
+    commitCiCheck,
+    releaseEligibility,
     issues,
-    advisories: verdict.advisories,
+    advisories,
   };
 }
 
@@ -86,15 +171,45 @@ export function runReleasePreflight({ projectDir = process.cwd(), branch = 'main
     timeout: 5000,
   });
   if (gitRemote.status === 0) remoteUrl = (gitRemote.stdout || '').trim();
-  if (!remoteUrl && existsSync(join(root, 'package.json'))) {
+  const gitHead = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 5000,
+  });
+  const targetCommitSha = gitHead.status === 0 ? (gitHead.stdout || '').trim() || null : null;
+  const gitDirty = spawnSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=no'], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 5000,
+  });
+  const workingTreeClean = gitDirty.status === 0 ? !(gitDirty.stdout || '').trim() : false;
+  let targetTagRef = 'refs/tags/v*';
+  if (existsSync(join(root, 'package.json'))) {
     try {
       const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-      remoteUrl = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url || '';
+      if (!remoteUrl) remoteUrl = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url || '';
+      if (typeof pkg.version === 'string' && /^\d+\.\d+\.\d+/.test(pkg.version.trim())) {
+        targetTagRef = `refs/tags/v${pkg.version.trim()}`;
+      }
     } catch {}
   }
+  const policy = resolveEffectiveRemoteTrustPolicy(root);
+  const expectedBranch = policy.expectedBranch || '';
+  const requiredChecks = policy.requiredChecks || [];
+  const allowedAppIds = policy.allowedAppIds || [];
   const repoInfo = parseGitHubRepoFromRemote(remoteUrl);
   if (!repoInfo) {
-    return evaluateReleasePreflight({ repoInfo: null, branch, allowUnprotected });
+    return evaluateReleasePreflight({
+      repoInfo: null,
+      branch,
+      expectedBranch,
+      targetTagRef,
+      requiredChecks,
+      allowedAppIds,
+      targetCommitSha,
+      workingTreeClean,
+      allowUnprotected,
+    });
   }
   const slug = `${repoInfo.owner}/${repoInfo.repo}`;
   const repoPermResp = runGhApiJson(`repos/${slug}`, root);
@@ -102,7 +217,46 @@ export function runReleasePreflight({ projectDir = process.cwd(), branch = 'main
   const branchResp = shouldProbeBranchFallback(repoPermResp, protectionResp)
     ? runGhApiJson(`repos/${slug}/branches/${encodeURIComponent(branch)}`, root)
     : null;
-  return evaluateReleasePreflight({ repoInfo, protectionResp, repoPermResp, branchResp, branch, allowUnprotected });
+  const tagRulesetResp = runGhApiJson(`repos/${slug}/rulesets`, root);
+  const tagRulesetDetailById = {};
+  if (tagRulesetResp?.ok && Array.isArray(tagRulesetResp.data)) {
+    for (const r of tagRulesetResp.data) {
+      if (r?.target === 'tag' && r?.enforcement === 'active' && r?.id && (!r.conditions || !Array.isArray(r.rules))) {
+        const det = runGhApiJson(`repos/${slug}/rulesets/${r.id}`, root);
+        if (det?.ok && det.data) tagRulesetDetailById[r.id] = det.data;
+      }
+    }
+  }
+  const commitCheckRunsResp = targetCommitSha
+    ? runGhApiJson(`repos/${slug}/commits/${encodeURIComponent(targetCommitSha)}/check-runs`, root)
+    : null;
+  return {
+    ...evaluateReleasePreflight({
+      repoInfo,
+      protectionResp,
+      repoPermResp,
+      branchResp,
+      tagRulesetResp,
+      tagRulesetDetailById,
+      commitCheckRunsResp,
+      branch,
+      expectedBranch,
+      targetTagRef,
+      requiredChecks,
+      allowedAppIds,
+      targetCommitSha,
+      workingTreeClean,
+      allowUnprotected,
+    }),
+    effectivePolicy: {
+      expectedBranch: expectedBranch || branch,
+      targetTagRef,
+      workingTreeClean,
+      requiredChecks,
+      allowedAppIds,
+      derivedFromWorkflows: Boolean(policy.derivedFromWorkflows),
+    },
+  };
 }
 
 if (isMainEntry(import.meta.url)) {
@@ -116,5 +270,5 @@ if (isMainEntry(import.meta.url)) {
     allowUnprotected: Boolean(flags['allow-unprotected']),
   });
   console.log(JSON.stringify(res, null, 2));
-  if (!res.ok) process.exit(1);
+  if ((!res.ok || !res.releaseEligibility?.releasable) && !flags['allow-unprotected']) process.exit(1);
 }

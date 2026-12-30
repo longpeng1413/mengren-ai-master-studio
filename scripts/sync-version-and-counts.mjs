@@ -133,7 +133,9 @@ function detectExistingCurrentRefs(root, { prevVersion = '', prevShortId = '' } 
   }
   const readmeTxt = readTextIfExists(join(root, 'README.md'));
   if (readmeTxt) {
-    const rm = readmeTxt.match(/当前正式版本\*\*：\*\*`v(\d+\.\d+\.\d+)[^`]*核心基线 `([0-9a-f]{12})`/);
+    const rm = readmeTxt.match(
+      /(?:当前正式版本|当前本地候选版本)\*\*：\*\*`v(\d+\.\d+\.\d+)[^`]*核心基线 `([0-9a-f]{12})`/,
+    );
     if (rm) {
       addVer(rm[1]);
       addShort(rm[2]);
@@ -341,7 +343,7 @@ export function syncOuterVersionAndCounts({
     }
     if (rel === 'README.md') {
       nextTxt = nextTxt.replace(
-        /(当前正式版本\*\*：\*\*`)v\d+\.\d+\.\d+(（[^`]*核心基线 `)[0-9a-f]{12}(`)/,
+        /((?:当前正式版本|当前本地候选版本)\*\*：\*\*`)v\d+\.\d+\.\d+(（[^`]*核心基线 `)[0-9a-f]{12}(`)/,
         `$1v${effVersion}$2${effShortId}$3`,
       );
     }

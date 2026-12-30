@@ -1,205 +1,253 @@
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 
-const FAST_READ_TOOLS = new Set(['read_file', 'view_file', 'read']);
-const FAST_PRE_SAFE_TOOLS = new Set([
-  'read_file',
-  'view_file',
-  'read',
-  'grep_search',
-  'find_by_name',
-  'list_dir',
-  'glob',
-  'grep',
-  'ls',
-]);
-const FAST_EXEC_TOOLS = new Set(['run_command', 'bash', 'shell', 'execute_command']);
+const sp = (s) => new Set(s.split(' '));
+const FAST_READ = sp('read_file view_file read');
+const FAST_WRITE = sp('edit_file write_file write_to_file replace_file_content multi_replace_file_content');
+const FAST_PRE_SAFE = sp('read_file view_file read grep_search find_by_name list_dir glob grep ls');
+const FAST_EXEC = sp('run_command bash shell execute_command');
 const FAST_IMG_RE = /\.(?:png|jpe?g|webp|gif|bmp|ico|avif|heic|heif)$/i;
-const FAST_UNSAFE_CMD_RE = /[;|&><`$(){}\r\n"'\\]|(?:^|\/)\.\.(?:\/|$)/;
+const FAST_SRC_RE = /\.(?:[cm]?[jt]sx?|py|rs|go|java|kt|dart|c|cpp|h|cs|rb|php|swift|vue|svelte|css|html)$/i;
+const FAST_NON_PROD_RE =
+  /(?:^|\/)(?:\.|tests?|__tests__|spec|docs?|dist|build|target|node_modules)\b|\.(?:test|spec)\.|_test\./i;
+const FAST_PLAT_DIRS =
+  '.audit .agents/studio-project.json src-tauri android ios apps server backend frontend web'.split(' ');
+const FAST_UNSAFE_RE = /[;|&><`$(){}\r\n"'\\]|(?:^|\/)\.\.(?:\/|$)/;
 const FAST_RO_GIT_RE = /^git\s+(?:status|diff|log|show|rev-parse|ls-files)(?:\s+--?[A-Za-z0-9._=-]+)*$/;
-const FAST_PLAIN_TEST_RE =
+const FAST_TEST_RE =
   /^(?:(?:npm|pnpm|yarn)\s+(?:test|run\s+(?:test|lint|typecheck|check|format:check))|cargo\s+(?:test|check|clippy)|pytest|npx\s+(?:vitest\s+run|tsc\s+--noEmit))$/;
+const readText = (p) => {
+  try {
+    return readFileSync(p, 'utf8');
+  } catch {
+    return '';
+  }
+};
+const parseJson = (raw) => {
+  const t = String(raw || '')
+    .replace(/^\uFEFF/, '')
+    .trim();
+  try {
+    return t ? JSON.parse(t) : null;
+  } catch {
+    return null;
+  }
+};
+const rmQuiet = (p) => {
+  try {
+    unlinkSync(p);
+  } catch {}
+};
+const hasGuard = (s) => Boolean(s.circuitBreaker?.tripped || s.stateTamperDetected || s.snapshotTamperDetected);
+const FAST_SKIP_KEYS =
+  'conversationId conversation_id sessionId session_id isSubagent parentConversationId subagentName subagentType transcriptPath transcript_path'.split(
+    ' ',
+  );
+const FAST_CMD_KEYS = 'CommandLine command cmd verify'.split(' ');
+const canon = (v) =>
+  v && typeof v === 'object'
+    ? Array.isArray(v)
+      ? v.map(canon)
+      : Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .filter((k) => v[k] !== undefined)
+            .map((k) => [k, canon(v[k])]),
+        )
+    : v;
 
+const env0 = process.env;
 if (
   process.argv[1] &&
   /(?:^|[\\/])studio-delivery-gate-hook\.mjs$/i.test(process.argv[1]) &&
-  process.env.STUDIO_HOOK_SIMULATE_FAILURE !== '1'
+  env0.STUDIO_HOOK_SIMULATE_FAILURE !== '1'
 ) {
   const argv0 = process.argv.slice(2);
-  let evt0 = '';
-  let isRunVer = false;
+  let [evt0, isRv] = ['', false];
   for (let i = 0; i < argv0.length; i++) {
-    if (argv0[i] === '--run-verified') {
-      isRunVer = true;
+    const a = argv0[i];
+    if (a === '--run-verified' || a === '--exec-target') {
+      isRv = true;
       break;
     }
-    if (argv0[i] === '--event' && argv0[i + 1]) evt0 = argv0[i + 1];
-    else if (argv0[i].startsWith('--event=')) evt0 = argv0[i].slice(8);
+    if (a === '--event' && argv0[i + 1]) evt0 = argv0[++i];
+    else if (a.startsWith('--event=')) evt0 = a.slice(8);
   }
-  if ((evt0 === 'post-tool' || evt0 === 'pre-tool') && !isRunVer) {
-    let raw0 = '';
-    try {
-      raw0 = readFileSync(0, 'utf8');
-    } catch {}
-    const trimmed0 = raw0.replace(/^\uFEFF/, '').trim();
-    if (trimmed0) {
-      try {
-        const p0 = JSON.parse(trimmed0);
-        const name0 = String(p0?.toolCall?.name || p0?.tool_name || p0?.toolName || '').toLowerCase();
-        const args0 = p0?.toolCall?.args || p0?.tool_input || p0?.toolInput || {};
-        if (evt0 === 'post-tool' && FAST_READ_TOOLS.has(name0)) {
-          const rawPath0 = String(
-            args0?.Path ?? args0?.path ?? args0?.file_path ?? args0?.AbsolutePath ?? args0?.filePath ?? '',
-          ).trim();
-          if (!rawPath0 || !FAST_IMG_RE.test(rawPath0)) {
-            process.stdout.write('{}\n');
-            process.exit(0);
-          }
-        } else if (evt0 === 'pre-tool' && FAST_PRE_SAFE_TOOLS.has(name0)) {
-          const rawPath0 = String(
-            args0?.Path ?? args0?.path ?? args0?.file_path ?? args0?.AbsolutePath ?? args0?.filePath ?? '',
-          ).trim();
-          const sealEnv = String(process.env.STUDIO_GATE_SEAL_KEY_FILE || '').trim();
-          const sealBase = sealEnv ? sealEnv.split(/[\\/]/).pop().toLowerCase() : '';
-          const sensitiveRead =
-            /\.studio-seal\.key|studio-gate-states|snap-[0-9a-f]+\.json/i.test(rawPath0) ||
-            (sealBase && rawPath0.toLowerCase().includes(sealBase));
-          if (!sensitiveRead) {
-            process.stdout.write('{}\n');
-            process.exit(0);
-          }
-        } else if (evt0 === 'pre-tool' && FAST_EXEC_TOOLS.has(name0)) {
-          const cmd0 = String(args0?.CommandLine ?? args0?.command ?? args0?.cmd ?? '').trim();
-          const ws0 = String((Array.isArray(p0?.workspacePaths) ? p0.workspacePaths[0] : '') || p0?.cwd || '').trim();
-          if (cmd0 && cmd0.length <= 120 && ws0 && !FAST_UNSAFE_CMD_RE.test(cmd0)) {
-            const isRoGit = FAST_RO_GIT_RE.test(cmd0);
-            const isPlainTest = !isRoGit && FAST_PLAIN_TEST_RE.test(cmd0);
-            if ((isRoGit || isPlainTest) && !existsSync(`${ws0}/.audit/gate-circuit-breaker.json`)) {
-              let fastAllow = isRoGit;
-              if (isPlainTest) {
-                const sd0 =
-                  process.env.STUDIO_GATE_STATE_DIR ||
-                  `${process.env.STUDIO_GEMINI_DIR || `${process.env.USERPROFILE || process.env.HOME || ''}/.gemini`}/antigravity/scratch/studio-gate-states`;
-                if (!existsSync(sd0)) {
-                  fastAllow = true;
-                } else {
-                  const [{ createHash }, { resolve: resP }] = await Promise.all([
-                    import('node:crypto'),
-                    import('node:path'),
-                  ]);
-                  const absW = resP(ws0);
-                  const wKey = process.platform === 'win32' ? absW.toLowerCase() : absW;
-                  const sFile = `${sd0}/ws-${createHash('sha256').update(wKey).digest('hex').slice(0, 16)}.json`;
-                  if (!existsSync(sFile)) {
-                    fastAllow = true;
-                  } else {
-                    const st0 = JSON.parse(readFileSync(sFile, 'utf8'));
-                    fastAllow = Boolean(
-                      st0 &&
-                      typeof st0 === 'object' &&
-                      !st0.circuitBreaker?.tripped &&
-                      !st0.snapshotTamperDetected &&
-                      !st0.stateTamperDetected &&
-                      Object.keys(st0.consecutiveFailures || {}).length === 0,
-                    );
-                  }
-                }
-              }
-              if (fastAllow) {
-                process.stdout.write('{"decision":"allow"}\n');
-                process.exit(0);
+  if ((evt0 === 'post-tool' || evt0 === 'pre-tool') && !isRv) {
+    const raw0 = readText(0);
+    const p0 = parseJson(raw0);
+    if (p0) {
+      const name0 = String(p0.toolCall?.name || p0.tool_name || p0.toolName || '').toLowerCase();
+      const args0 = p0.toolCall?.args || p0.tool_input || p0.toolInput || {};
+      const rawP = String(
+        args0.Path ?? args0.path ?? args0.file_path ?? args0.AbsolutePath ?? args0.filePath ?? '',
+      ).trim();
+      const ws0 = String((Array.isArray(p0.workspacePaths) ? p0.workspacePaths[0] : '') || p0.cwd || '').trim();
+      const gDir0 = env0.STUDIO_GEMINI_DIR || `${env0.USERPROFILE || env0.HOME || ''}/.gemini`;
+      const sd0 = env0.STUDIO_GATE_STATE_DIR || `${gDir0}/antigravity/scratch/studio-gate-states`;
+      const stateFileOf = async () => {
+        const [cr, pt] = await Promise.all([import('node:crypto'), import('node:path')]);
+        const h256 = (s) => cr.createHash('sha256').update(s, 'utf8').digest('hex');
+        const aw = pt.resolve(ws0);
+        const sf = `${sd0}/ws-${h256(process.platform === 'win32' ? aw.toLowerCase() : aw).slice(0, 16)}.json`;
+        return { cr, pt, aw, sf, h256 };
+      };
+      const exitJson = (s) => {
+        process.stdout.write(`${s}\n`);
+        process.exit(0);
+      };
+      if (evt0 === 'post-tool' && FAST_READ.has(name0) && (!rawP || !FAST_IMG_RE.test(rawP))) exitJson('{}');
+      if (
+        evt0 === 'post-tool' &&
+        FAST_WRITE.has(name0) &&
+        !p0.error &&
+        rawP &&
+        ws0 &&
+        !Array.isArray(args0.edits) &&
+        !FAST_CMD_KEYS.some((k) => args0[k]) &&
+        !FAST_SKIP_KEYS.some((k) => p0[k]) &&
+        FAST_SRC_RE.test(rawP) &&
+        !FAST_PLAT_DIRS.some((d) => existsSync(`${ws0}/${d}`)) &&
+        existsSync(sd0)
+      ) {
+        try {
+          const { cr, pt, aw, sf, h256 } = await stateFileOf();
+          const ap = pt.isAbsolute(rawP) ? pt.resolve(rawP) : pt.resolve(aw, rawP);
+          const rel = pt.relative(aw, ap).replace(/\\/g, '/');
+          const lp = `${sf}.lock`;
+          if (
+            rel &&
+            !rel.startsWith('..') &&
+            !pt.isAbsolute(rel) &&
+            !FAST_NON_PROD_RE.test(rel) &&
+            !/(?:^|\/)(?:Desktop|桌面)\//i.test(ap.replace(/\\/g, '/')) &&
+            existsSync(ap) &&
+            !lstatSync(ap).isSymbolicLink() &&
+            existsSync(sf) &&
+            !existsSync(lp) &&
+            !existsSync(`${sf}.pending`)
+          ) {
+            const kf = env0.STUDIO_GATE_SEAL_KEY_FILE
+              ? pt.resolve(env0.STUDIO_GATE_SEAL_KEY_FILE)
+              : `${env0.STUDIO_GEMINI_CONFIG_DIR || `${gDir0}/config`}/.studio-seal.key`;
+            const bk = env0.STUDIO_GATE_SEAL_KEY || readText(kf).trim();
+            const key = bk && env0.STUDIO_SEAL_PER_PROJECT === '1' ? h256(`${bk}|${aw}`) : String(bk);
+            const sign = ({ integritySig: _s, ...c }) =>
+              cr
+                .createHmac('sha256', key)
+                .update(JSON.stringify(canon(c)), 'utf8')
+                .digest('hex');
+            const st = key ? parseJson(readText(sf)) : null;
+            if (
+              st?.schema === 4 &&
+              st.integritySig === sign(st) &&
+              !hasGuard(st) &&
+              !(st.approvedStudioProjectGuard || st.preToolGovernanceSnapshot || st.pendingDesktopPreSnapshot) &&
+              Number(st.sessionHealth?.toolCalls || 0) < 20
+            ) {
+              let locked = false;
+              try {
+                closeSync(openSync(lp, 'wx'));
+                locked = true;
+                const now = Date.now();
+                Object.assign(st, {
+                  workspaceDir: aw,
+                  cycleStartAt: st.cycleStartAt || now,
+                  firstCodeMutatedAt: st.firstCodeMutatedAt || now,
+                  codeMutatedAt: now,
+                  mutatedFiles: [...new Set([...(st.mutatedFiles || []), rel])].slice(-80),
+                  freezePassedAt: 0,
+                  deliveryPassedAt: 0,
+                  anyTestPassedAt: 0,
+                  runtimeVerifyPassedAt: 0,
+                  runtimeVerifyPlatforms: {},
+                  stopBlockCount: 0,
+                  bgSuspend: { count: 0, firstAt: 0, lastAt: 0, lastToolAt: now },
+                  stateRev: Number(st.stateRev || 0) + 1,
+                  lastBuildAt: st.lastCandidateBuildAt || 0,
+                  updatedAt: now,
+                  sessionHealth: {
+                    ...(st.sessionHealth || {}),
+                    toolCalls: Number(st.sessionHealth?.toolCalls || 0) + 1,
+                  },
+                });
+                st.integritySig = sign(st);
+                const tmp = `${sf}.${process.pid}.${cr.randomUUID()}.tmp`;
+                writeFileSync(tmp, `${JSON.stringify(st)}\n`, 'utf8');
+                renameSync(tmp, sf);
+                rmQuiet(lp);
+                exitJson('{}');
+              } catch {
+                if (locked) rmQuiet(lp);
               }
             }
           }
+        } catch {}
+      }
+      if (evt0 === 'pre-tool' && FAST_PRE_SAFE.has(name0)) {
+        const sb = String(env0.STUDIO_GATE_SEAL_KEY_FILE || '')
+          .trim()
+          .split(/[\\/]/)
+          .pop()
+          .toLowerCase();
+        if (
+          !/\.studio-seal\.key|studio-gate-states|snap-[0-9a-f]+\.json/i.test(rawP) &&
+          !(sb && rawP.toLowerCase().includes(sb))
+        )
+          exitJson('{}');
+      } else if (evt0 === 'pre-tool' && FAST_EXEC.has(name0)) {
+        const cmd0 = String(args0.CommandLine ?? args0.command ?? args0.cmd ?? '').trim();
+        const isRo = FAST_RO_GIT_RE.test(cmd0);
+        if (
+          cmd0 &&
+          cmd0.length <= 120 &&
+          ws0 &&
+          !FAST_UNSAFE_RE.test(cmd0) &&
+          (isRo || FAST_TEST_RE.test(cmd0)) &&
+          !existsSync(`${ws0}/.audit/gate-circuit-breaker.json`)
+        ) {
+          let ok = isRo || !existsSync(sd0);
+          if (!ok) {
+            const { sf } = await stateFileOf();
+            const st0 = parseJson(readText(sf));
+            ok =
+              !existsSync(sf) || Boolean(st0 && !hasGuard(st0) && !Object.keys(st0.consecutiveFailures || {}).length);
+          }
+          if (ok) exitJson('{"decision":"allow"}');
         }
-      } catch {}
+      }
     }
-    process.env._STUDIO_CACHED_STDIN = raw0;
+    env0._STUDIO_CACHED_STDIN = raw0;
   }
 }
 
-const { basename, dirname, join, resolve } = await import('node:path');
+const { dirname, join, resolve } = await import('node:path');
 const { fileURLToPath, pathToFileURL } = await import('node:url');
 const { realpathSafe, resolveModeRoot: resolveModeRootShared } = await import('./studio-resolve-root.mjs');
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
-const NORM_THIS = THIS_DIR.replace(/\\/g, '/').toLowerCase();
-if (NORM_THIS.endsWith('/.gemini/config/tools')) {
-  if (!process.env.STUDIO_GEMINI_DIR) process.env.STUDIO_GEMINI_DIR = resolve(THIS_DIR, '..', '..');
-  if (!process.env.STUDIO_GEMINI_CONFIG_DIR) process.env.STUDIO_GEMINI_CONFIG_DIR = resolve(THIS_DIR, '..');
+if (THIS_DIR.replace(/\\/g, '/').toLowerCase().endsWith('/.gemini/config/tools')) {
+  env0.STUDIO_GEMINI_DIR ||= resolve(THIS_DIR, '..', '..');
+  env0.STUDIO_GEMINI_CONFIG_DIR ||= resolve(THIS_DIR, '..');
 }
 
-function isMainEntry(metaUrl) {
-  if (!process.argv[1]) return false;
-  const norm = (p) => {
-    const r = realpathSafe(p);
-    return process.platform === 'win32' ? r.toLowerCase() : r;
-  };
-  return norm(process.argv[1]) === norm(fileURLToPath(metaUrl));
-}
-
-function isPostToolArgv(argv) {
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--run-verified') return false;
-    if (argv[i] === '--event' && argv[i + 1] === 'post-tool') return true;
-    if (argv[i] === '--event=post-tool') return true;
-  }
-  return false;
-}
-
-const IS_MAIN = isMainEntry(import.meta.url);
+const normP = (p) => (process.platform === 'win32' ? realpathSafe(p).toLowerCase() : realpathSafe(p));
+const IS_MAIN = Boolean(process.argv[1]) && normP(process.argv[1]) === normP(fileURLToPath(import.meta.url));
+export const resolveModeRoot = (thisDir = THIS_DIR) => resolveModeRootShared(thisDir, join('hooks', 'gate-entry.mjs'));
+const loadHook = (file) => import(pathToFileURL(join(resolveModeRoot(THIS_DIR), 'hooks', file)).href);
 if (IS_MAIN) {
-  if (process.env.STUDIO_HOOK_SIMULATE_FAILURE === '1') process.exit(2);
-  const argv = process.argv.slice(2);
-  if (isPostToolArgv(argv)) {
-    const raw =
-      process.env._STUDIO_CACHED_STDIN !== undefined
-        ? process.env._STUDIO_CACHED_STDIN
-        : (() => {
-            try {
-              return readFileSync(0, 'utf8');
-            } catch {
-              return '';
-            }
-          })();
-    delete process.env._STUDIO_CACHED_STDIN;
-    const trimmed = raw.replace(/^\uFEFF/, '').trim();
-    const modeRoot = resolveModeRoot(THIS_DIR);
-    const { evaluatePostToolGate } = await import(pathToFileURL(join(modeRoot, 'hooks', 'post-tool.mjs')).href);
-    let payload = {};
-    if (trimmed) {
-      try {
-        payload = JSON.parse(trimmed);
-      } catch {}
-    }
-    try {
-      evaluatePostToolGate(payload);
-    } catch (err) {
-      try {
-        const { recordHookErrorAlertLight } = await import(
-          pathToFileURL(join(modeRoot, 'hooks', 'cli-dispatch.mjs')).href
-        );
-        const ws = payload?.cwd || (Array.isArray(payload?.workspacePaths) ? payload.workspacePaths[0] : '') || '';
-        recordHookErrorAlertLight(ws, {
-          event: 'post-tool-exception',
-          error: err instanceof Error ? err.message : String(err),
-        });
-      } catch {}
-    }
-    process.stdout.write('{}\n');
-    process.exit(0);
-  }
-  const modeRoot = resolveModeRoot(THIS_DIR);
-  const { runGateCliAsync } = await import(pathToFileURL(join(modeRoot, 'hooks', 'cli-dispatch.mjs')).href);
-  await runGateCliAsync(argv);
+  if (env0.STUDIO_HOOK_SIMULATE_FAILURE === '1') process.exit(2);
+  await (await loadHook('cli-dispatch.mjs')).runGateCliAsync(process.argv.slice(2));
 }
-
-export function resolveModeRoot(thisDir = THIS_DIR) {
-  return resolveModeRootShared(thisDir, join('hooks', 'gate-entry.mjs'));
-}
-
-const entry = IS_MAIN
-  ? {}
-  : await import(pathToFileURL(join(resolveModeRoot(THIS_DIR), 'hooks', 'gate-entry.mjs')).href);
+const entry = IS_MAIN ? {} : await loadHook('gate-entry.mjs');
 
 export const {
   BUILT_IN_PRIVATE_DIR_NAMES,
@@ -247,10 +295,12 @@ export const {
   formatRoleDisplay,
   getFullAcceptCheckTargets,
   getRequiredFreshSince,
+  inspectApkMetadata,
   inspectValidRuntimeProofOnDisk,
   isBuildGeneratedPath,
   isDesktopDeliveryCommand,
   isExcludedOrPrivatePath,
+  isIsolatedTestPackageName,
   isLiveInstallOrDeployCommand,
   isParentSessionFromTranscript,
   isSubagentFromTranscript,
